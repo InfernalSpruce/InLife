@@ -50,10 +50,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: inlife-windows
       - name: Publish Windows release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" InLife-Windows-x64.zip --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "InLife ${GITHUB_REF_NAME}"
+        run: |
+          notes="docs/releases/${GITHUB_REF_NAME}.md"
+          if [ -f "$notes" ]; then
+            gh release create "$GITHUB_REF_NAME" InLife-Windows-x64.zip --repo "$GITHUB_REPOSITORY" --verify-tag --notes-file "$notes" --title "InLife ${GITHUB_REF_NAME}"
+          else
+            gh release create "$GITHUB_REF_NAME" InLife-Windows-x64.zip --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "InLife ${GITHUB_REF_NAME}"
+          fi

@@ -2292,6 +2292,13 @@ tr:is(:hover,:focus-within,[data-selected=true]) .record-select-cell input,
 .inlife-update { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; padding: 6px clamp(8px,2vw,24px); background: var(--tint); border-bottom: 1px solid var(--border); font-size: 13px; }
 .inlife-update > div { flex: 1; min-width: 115px; }
 .inlife-update small { display: block; color: var(--muted); }
+.workspace-settings-button[data-update="true"] { position: relative; color: var(--primary-bg); }
+.settings-update-mark { position: absolute; right: 2px; bottom: 1px; display: grid; place-items: center;
+  width: 14px; height: 14px; border-radius: 50%; color: white; background: var(--primary-bg); }
+.settings-version { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-block: 8px; }
+.release-notes .dialog-top { align-items: flex-start; }
+.release-notes .dialog-top h2 { margin: 0; }
+.release-notes-body { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 55vh; overflow-y: auto; }
 .cloud-setup-steps { display: flex; flex-wrap: wrap; gap: 4px; padding: 0; list-style: none; }
 .cloud-setup-steps [aria-current="step"] button { background: var(--tint); color: var(--text); font-weight: 600; }
 .cloud-setup ol:not(.cloud-setup-steps) { padding-inline-start: 22px; }

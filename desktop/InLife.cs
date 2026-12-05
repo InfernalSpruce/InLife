@@ -30,10 +30,18 @@ internal sealed class InLifeWindow : Form
     private readonly Label status = new Label { Height = 105, TextAlign = ContentAlignment.TopCenter, ForeColor = Color.FromArgb(37, 50, 71) };
     private readonly Timer startupMotion = new Timer { Interval = 36 };
     private int startupPhase;
+    private bool downloading;
+    private string stagedUpdate;
 
     [STAThread]
     private static int Main(string[] args)
     {
+        int previous;
+        if (args.Length == 2 && args[0] == "--after-update" && Int32.TryParse(args[1], out previous))
+        {
+            try { using (var running = Process.GetProcessById(previous)) if (!running.WaitForExit(20000)) return 4; }
+            catch (ArgumentException) { }
+        }
         if (args.Length == 1 && args[0] == "--check-runtime")
         {
             try { return String.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString()) ? 2 : 0; }
@@ -43,6 +51,7 @@ internal sealed class InLifeWindow : Form
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         var smoke = args.Length == 1 && args[0] == "--smoke";
+        if (!smoke && Offline && PortableUpdate.LaunchCurrent()) return 0;
         using (var app = new InLifeWindow(smoke))
             Application.Run(app);
         return smoke ? Environment.ExitCode : 0;
@@ -90,11 +99,17 @@ internal sealed class InLifeWindow : Form
                 if (IsDisposed) return;
                 await web.EnsureCoreWebView2Async(environment);
                 if (IsDisposed) return;
-                web.CoreWebView2.Settings.IsWebMessageEnabled = false;
+                web.CoreWebView2.Settings.IsWebMessageEnabled = Offline && !smoke;
                 web.CoreWebView2.Settings.AreHostObjectsAllowed = false;
                 if (Offline)
                 {
                     web.CoreWebView2.SetVirtualHostNameToFolderMapping(Home.IdnHost, Bundle, CoreWebView2HostResourceAccessKind.Deny);
+                    if (!smoke)
+                    {
+                        await web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
+                            "window.inlifePortableUpdates = location.origin === 'https://inlife.example'");
+                        web.CoreWebView2.WebMessageReceived += ReceiveUpdate;
+                    }
                     if (smoke)
                     {
                         web.CoreWebView2.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
@@ -169,6 +184,37 @@ internal sealed class InLifeWindow : Form
         startupMark.Location = new Point(Math.Max(0, (startup.Width - startupMark.Width) / 2),
             y - (int)(3 + 3 * Math.Sin(startupPhase * .14)));
         status.SetBounds(18, y + 75, Math.Max(0, startup.Width - 36), status.Height);
+    }
+
+    private async void ReceiveUpdate(object sender, CoreWebView2WebMessageReceivedEventArgs message)
+    {
+        if (!OnSite(message.Source) || !Offline) return;
+        string value;
+        try { value = message.TryGetWebMessageAsString(); }
+        catch (ArgumentException) { return; }
+        if (value == "inlife:apply-update" && stagedUpdate != null)
+        {
+            try { PortableUpdate.Restart(stagedUpdate); Close(); }
+            catch { ReportUpdate("failed"); }
+            return;
+        }
+        var match = Regex.Match(value, @"\Ainlife:download-update:(v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})\z");
+        if (!match.Success || downloading) return;
+        downloading = true;
+        stagedUpdate = null;
+        try
+        {
+            await PortableUpdate.Stage(match.Groups[1].Value);
+            stagedUpdate = match.Groups[1].Value;
+            ReportUpdate("ready");
+        }
+        catch { ReportUpdate("failed"); }
+        finally { downloading = false; }
+    }
+
+    private void ReportUpdate(string stage)
+    {
+        if (!IsDisposed && web.CoreWebView2 != null) web.CoreWebView2.PostWebMessageAsString("inlife:update:" + stage);
     }
 
     private async System.Threading.Tasks.Task CheckForUpdates()

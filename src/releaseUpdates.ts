@@ -18,6 +18,7 @@ export async function fetchNewRelease(signal: AbortSignal) {
   return {
     tag,
     version: remote.join('.'),
+    notes: typeof release.body === 'string' ? release.body.trim().slice(0, 12000) : '',
     windows,
     downloadUrl: windows
       ? `https://github.com/${releaseRepository}/releases/download/${tag}/InLife-Windows-x64.zip`

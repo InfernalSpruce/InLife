@@ -16,7 +16,8 @@ import { PageOutline, PageSettings } from './PageSettings'
 import { ResizeGrip } from './ResizeGrip'
 import { backlinksByPage } from './backlinks'
 import { FeedbackButton } from './FeedbackDialog'
-import { Startup, UpdateNotice, WorkspaceBoundary } from './Startup'
+import { Startup, WorkspaceBoundary } from './Startup'
+import { UpdateAction, UpdateNotice, UpdateNotes, useAppUpdates } from './AppUpdates'
 import { CloudSetup } from './CloudSetup'
 import { version } from '../package.json'
 import { blockPlacements } from './editorSchema'
@@ -262,6 +263,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
 }) {
   const copy = isCopyScope(scope)
   const { data, change, status, error, recovered, dismissRecovery, readRecovery, retry, settle } = useWorkspace(scope, spaceId)
+  const updates = useAppUpdates(async () => (await settle()) !== 'failed')
   const lastPageKey = 'listva:last-page:' + workspaceKey(scope, spaceId)
   const tabsKey = lastPageKey + ':tabs'
   function hashPage() {
@@ -936,7 +938,11 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
         {copy ? <div className="brand"><img className="brand-mark inlife-mark" src="/inlife-mark.svg" width="36" height="36" alt="" /><span><strong>InLife</strong><small>Локальная копия</small></span></div>
           : <SpacePicker local={!session} scope={scope} activeId={spaceId} ready={Boolean(data)} switching={switching} switchError={switchError}
             open={spacesOpen} setOpen={setSpacesOpen} choose={goToSpace} />}
-        <button type="button" className="icon-button workspace-settings-button" aria-label="Настройки «InLife»" title="Настройки" popoverTarget="workspace-settings"><Settings size={17} /></button>
+        <button type="button" className="icon-button workspace-settings-button" data-update={updates.available}
+          aria-label={updates.available ? 'Настройки InLife, доступно обновление' : 'Настройки «InLife»'}
+          title={updates.available ? 'Доступно обновление' : 'Настройки'} popoverTarget="workspace-settings">
+          <Settings size={17} />{updates.available && <span className="settings-update-mark" aria-hidden="true"><Download size={10}/></span>}
+        </button>
         <button className="icon-button sidebar-hide" aria-label="Скрыть левое меню" title="Скрыть левое меню"
           onClick={() => { setMobileMenu(false); if (window.innerWidth > 680) saveSidebarHidden(true) }}><ChevronsLeft size={19} /></button>
       </div>
@@ -1021,7 +1027,8 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
       <button type="button" className="button ghost small trash-button" popoverTarget="workspace-trash"><Trash2 size={16} /> Корзина</button>
       <section id="workspace-settings" popover="auto" className="popup workspace-popover" aria-label="Настройки InLife">
         <h2>Настройки «InLife»</h2>
-        <p>Версия InLife {version}</p>
+        <div className="settings-version"><span>Версия InLife {version}</span>{updates.available && <UpdateAction updates={updates}/>}</div>
+        {updates.message && <p role="status">{updates.message}</p>}
         <button type="button" className="view-menu-item theme-menu-item" onClick={toggleTheme}>
           {theme === 'dark' ? <Moon size={16}/> : <Sun size={16}/>} <span>Тема оформления</span>
           <small>{theme === 'dark' ? 'Тёмная' : 'Светлая'}</small>
@@ -1043,8 +1050,8 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
         onResize={setSidebarWidth} onCommit={width => { setSidebarWidth(width); localStorage.setItem('listva-sidebar-width', String(width)) }} />
     </aside>
     <div className="main-shell" ref={mainShell}>
-      <UpdateNotice beforeReload={async () => (await settle()) !== 'failed'} />
       <div className="workspace-chrome" data-export-control>
+        <UpdateNotice updates={updates} />
         <div className="workspace-tabs" id="workspace-tabs" data-mobile-open={mobileTabs} data-export-control>
           <div className="workspace-tab-list" role="group" aria-label="Открытые вкладки">{tabs.map(tab => {
             const tabPage = pageMap.get(tab.pageId) ?? (tab.id === activeTab ? page : undefined)
@@ -1221,6 +1228,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
       signIn={cloud ? () => { setImportOpen(false); setCloudDialog(true) } : undefined}
       merge={archive => change(current => mergeBuildinWorkspace(current, archive))} />}
     {cloudDialog && <CloudDialog session={session} status={status} sync={retry} syncError={error} readRecovery={readRecovery} settle={async () => (await settle()) !== 'failed'} close={() => setCloudDialog(false)} />}
+    {updates.notes && <UpdateNotes release={updates.notes} close={() => updates.setNotes(null)} />}
   </div>
 }
 
