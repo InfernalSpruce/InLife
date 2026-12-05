@@ -1,6 +1,7 @@
 param(
   [string]$Output = (Join-Path $PSScriptRoot 'release'),
-  [string]$SiteUrl = 'https://inlife-notes.vercel.app/'
+  [string]$SiteUrl = 'https://inlife-notes.vercel.app/',
+  [string]$WebDist = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,5 +32,13 @@ Copy-Item -LiteralPath (Join-Path $libs 'Microsoft.Web.WebView2.Core.dll'),(Join
 $license = Get-ChildItem -LiteralPath $package -File | Where-Object { $_.Name -match '^license' } | Select-Object -First 1
 if ($license) { Copy-Item -LiteralPath $license.FullName -Destination (Join-Path $Output 'WebView2-LICENSE.txt') }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.txt'),(Join-Path $PSScriptRoot 'InLife.exe.config') -Destination $Output
+if ($WebDist) {
+  $bundle = Join-Path $Output 'site'
+  if (Test-Path -LiteralPath $bundle) { throw 'Choose a new output directory for the portable build.' }
+  if (!(Test-Path -LiteralPath (Join-Path $WebDist 'cloud-setup.sql'))) { throw 'Run npm run build before packaging.' }
+  Copy-Item -LiteralPath $WebDist -Destination $bundle -Recurse
+  node (Join-Path $PSScriptRoot '../scripts/prepare-desktop-bundle.mjs') $bundle
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 $probe = Start-Process -FilePath $exe -ArgumentList '--check-runtime' -WindowStyle Hidden -PassThru -Wait
 if ($probe.ExitCode -ne 0) { throw 'Microsoft Edge WebView2 Runtime is missing.' }

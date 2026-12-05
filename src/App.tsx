@@ -17,6 +17,7 @@ import { ResizeGrip } from './ResizeGrip'
 import { backlinksByPage } from './backlinks'
 import { FeedbackButton } from './FeedbackDialog'
 import { Startup, UpdateNotice, WorkspaceBoundary } from './Startup'
+import { CloudSetup } from './CloudSetup'
 import { blockPlacements } from './editorSchema'
 import { LinkDatabaseDialog } from './LinkDatabaseDialog'
 import { useCallback, useDeferredValue, useEffect, useMemo, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
@@ -145,9 +146,9 @@ function exportWorkspace(data: Workspace) {
   downloadJson(data, 'listva-' + new Date().toISOString().slice(0, 10) + '.json')
 }
 
-function CloudDialog({ session, close, status, sync, readRecovery, syncError }: {
+function CloudDialog({ session, close, status, sync, readRecovery, syncError, settle }: {
   session: Session | null; close: () => void; status: keyof typeof syncLabels; sync: () => Promise<unknown>
-  readRecovery: () => Promise<Workspace | undefined>; syncError: string
+  readRecovery: () => Promise<Workspace | undefined>; syncError: string; settle: () => Promise<boolean>
 }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -163,9 +164,10 @@ function CloudDialog({ session, close, status, sync, readRecovery, syncError }: 
       <button className="icon-button" aria-label="Закрыть" onClick={close}><X size={20} /></button>
     </div>
     <h2 id="cloud-title">Облачная синхронизация</h2>
-    {!cloud && <p>Сейчас заметки хранятся в этом браузере. Для синхронизации подключите свой проект Supabase по инструкции в README.</p>}
+    {!cloud && <CloudSetup settle={settle} />}
     {cloud && session && <>
       <p>Вы вошли как <strong>{session.user.email}</strong>.</p>
+      <p>Чтобы перенести заметки с устройства, откройте список пространств и выберите «Скопировать заметки с устройства».</p>
       <p role="status">{syncLabels[status]}</p>
       {syncError && <p className="error-text">{syncError}</p>}
       {changingPassword ? <form onSubmit={async event => {
@@ -363,6 +365,14 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
   const [mobileMenu, setMobileMenu] = useState(false)
   const [mobileTabs, setMobileTabs] = useState(false)
   const [cloudDialog, setCloudDialog] = useState(false)
+  useEffect(() => {
+    try {
+      if (cloud && sessionStorage.getItem('inlife:show-cloud-sign-in') === '1') {
+        sessionStorage.removeItem('inlife:show-cloud-sign-in')
+        setCloudDialog(true)
+      }
+    } catch { }
+  }, [])
   const [importOpen, setImportOpen] = useState(false)
   const [notesImportOpen, setNotesImportOpen] = useState(false)
   const [backupOpen, setBackupOpen] = useState(false)
@@ -1070,7 +1080,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
             <ExportIndicator />
             {page && <SharePageButton key={page.id} page={page} space={spaceId} enabled={!!session && !copy} settle={settle} />}
             {copy ? <a className="button ghost small" href={location.pathname}>Основное пространство</a>
-              : <button className="button ghost small sync-button" onClick={() => setCloudDialog(true)}>{session ? <Cloud size={17} /> : <CloudOff size={17} />}<span>{syncLabels[status]}</span></button>}
+              : <button className="button ghost small sync-button" onClick={() => setCloudDialog(true)}>{session ? <Cloud size={17} /> : <CloudOff size={17} />}<span>{session ? syncLabels[status] : 'Войти'}</span></button>}
             {page && data && <>
               <button className="icon-button favorite-button" aria-label={page.favorite ? 'Убрать из избранного' : 'Добавить в избранное'}
                 aria-pressed={!!page.favorite} title={page.favorite ? 'Убрать из избранного' : 'Добавить в избранное'}
@@ -1208,7 +1218,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
       close={() => setImportOpen(false)}
       signIn={cloud ? () => { setImportOpen(false); setCloudDialog(true) } : undefined}
       merge={archive => change(current => mergeBuildinWorkspace(current, archive))} />}
-    {cloudDialog && <CloudDialog session={session} status={status} sync={retry} syncError={error} readRecovery={readRecovery} close={() => setCloudDialog(false)} />}
+    {cloudDialog && <CloudDialog session={session} status={status} sync={retry} syncError={error} readRecovery={readRecovery} settle={async () => (await settle()) !== 'failed'} close={() => setCloudDialog(false)} />}
   </div>
 }
 

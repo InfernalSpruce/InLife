@@ -22,13 +22,38 @@ jobs:
       - run: npm run build
       - run: node --input-type=module -e 'import {assertPublicBuild} from "./scripts/check-public-build.mjs"; await assertPublicBuild("dist")'
 
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Package offline InLife
+        shell: pwsh
+        run: |
+          ./desktop/build.ps1 -WebDist (Resolve-Path dist).Path
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path desktop/release -DestinationPath InLife-Windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inlife-windows
+          path: InLife-Windows-x64.zip
+          if-no-files-found: error
+
   publish:
-    needs: verify
+    needs: [verify, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Publish source release
+      - uses: actions/download-artifact@v4
+        with:
+          name: inlife-windows
+      - name: Publish Windows release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "InLife ${GITHUB_REF_NAME}"
+        run: gh release create "$GITHUB_REF_NAME" InLife-Windows-x64.zip --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "InLife ${GITHUB_REF_NAME}"

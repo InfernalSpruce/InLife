@@ -85,7 +85,7 @@ export function UpdateNotice({ beforeReload }: { beforeReload: () => Promise<boo
     <span className="update-mark"><ArrowDownToLine size={17}/></span>
     <div><strong>InLife {release.version}</strong><small>Новый релиз на GitHub</small></div>
     <a className="button ghost small" href={release.releaseUrl} target="_blank" rel="noopener noreferrer">Что нового</a>
-    <a className="button primary small" href={release.downloadUrl} target="_blank" rel="noopener noreferrer">Скачать исходники</a>
+    <a className="button primary small" href={release.downloadUrl} target="_blank" rel="noopener noreferrer">{release.windows ? 'Скачать для Windows' : 'Скачать исходники'}</a>
     <button className="icon-button" type="button" aria-label="Пропустить эту версию" onClick={() => {
       try { localStorage.setItem('inlife-dismissed-release', release.tag) } catch { }
       setRelease(null)

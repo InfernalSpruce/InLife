@@ -12,7 +12,10 @@ using Microsoft.Web.WebView2.WinForms;
 
 internal sealed class InLifeWindow : Form
 {
-    private static readonly Uri Home = new Uri("https://inlife-notes.vercel.app/");
+    private static readonly Uri RemoteHome = new Uri("https://inlife-notes.vercel.app/");
+    private static readonly string Bundle = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "site");
+    private static readonly bool Offline = File.Exists(Path.Combine(Bundle, "index.html"));
+    private static readonly Uri Home = Offline ? new Uri("https://inlife.example/") : RemoteHome;
     private static readonly HttpClient updates = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
     private static readonly Regex EntryAsset = new Regex("/assets/index-[A-Za-z0-9_-]+[.]js");
     private readonly Timer timer = new Timer { Interval = 120000 };
@@ -82,13 +85,27 @@ internal sealed class InLifeWindow : Form
         {
             try
             {
-                var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InLife", "WebView2");
+                var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InLife", smoke ? "SmokeWebView2" : "WebView2");
                 var environment = await CoreWebView2Environment.CreateAsync(null, profile);
                 if (IsDisposed) return;
                 await web.EnsureCoreWebView2Async(environment);
                 if (IsDisposed) return;
                 web.CoreWebView2.Settings.IsWebMessageEnabled = false;
                 web.CoreWebView2.Settings.AreHostObjectsAllowed = false;
+                if (Offline)
+                {
+                    web.CoreWebView2.SetVirtualHostNameToFolderMapping(Home.IdnHost, Bundle, CoreWebView2HostResourceAccessKind.Deny);
+                    if (smoke)
+                    {
+                        web.CoreWebView2.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+                        web.CoreWebView2.WebResourceRequested += delegate(object sender, CoreWebView2WebResourceRequestedEventArgs e)
+                        {
+                            var uri = new Uri(e.Request.Uri);
+                            if (!OnSite(e.Request.Uri) && (uri.Scheme == "http" || uri.Scheme == "https"))
+                                e.Response = environment.CreateWebResourceResponse(null, 503, "Offline test", "");
+                        };
+                    }
+                }
                 web.CoreWebView2.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs e)
                 {
                     if (OnSite(e.Uri)) return;
@@ -109,20 +126,35 @@ internal sealed class InLifeWindow : Form
                     if (e.IsSuccess)
                     {
                         refresh.Visible = false;
-                        if (!smoke) timer.Start();
+                        if (!smoke && !Offline) timer.Start();
                     }
                     if (smoke)
                     {
-                        var title = e.IsSuccess ? await web.CoreWebView2.ExecuteScriptAsync("document.title") : "";
-                        if (title.IndexOf("InLife", StringComparison.OrdinalIgnoreCase) >= 0) Environment.ExitCode = 0;
+                        Console.Error.WriteLine("WebView navigation: " + e.IsSuccess + " " + e.WebErrorStatus);
+                        for (var attempt = 0; e.IsSuccess && attempt < 50 && !IsDisposed; attempt++)
+                        {
+                            var ready = await web.CoreWebView2.ExecuteScriptAsync("!!document.querySelector('.sync-button')");
+                            if (ready == "true")
+                            {
+                                if (Offline)
+                                {
+                                    await web.CoreWebView2.ExecuteScriptAsync("document.querySelector('.sync-button').click()");
+                                    await System.Threading.Tasks.Task.Delay(300);
+                                    ready = await web.CoreWebView2.ExecuteScriptAsync("!!document.querySelector('dialog[open]')");
+                                }
+                                if (ready == "true") Environment.ExitCode = 0;
+                                break;
+                            }
+                            await System.Threading.Tasks.Task.Delay(160);
+                        }
                         Close();
                     }
                 };
-                web.CoreWebView2.Navigate(Home.AbsoluteUri);
+                web.CoreWebView2.Navigate(Offline ? new Uri(Home, "index.html").AbsoluteUri : Home.AbsoluteUri);
             }
-            catch (Exception)
+            catch (Exception error)
             {
-                if (smoke) { Close(); return; }
+                if (smoke) { Console.Error.WriteLine(error); Close(); return; }
                 status.Text = "Для запуска InLife нужен Microsoft Edge WebView2 Runtime.\r\n\r\n"
                     + "Установите его с сайта Microsoft или откройте InLife в браузере.";
                 status.Cursor = Cursors.Hand;

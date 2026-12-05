@@ -1,9 +1,11 @@
 import { createClient } from '@supabase/supabase-js'
 import type { CachedWorkspace, Workspace } from './model'
+import { readCloudProject } from './cloudConfiguration'
 
 const url = import.meta.env.VITE_SUPABASE_URL?.trim()
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim()
-export const cloud = url && key ? createClient(url, key) : null
+const project = url && key ? { url, key } : readCloudProject()
+export const cloud = project ? createClient(project.url, project.key) : null
 
 let database: Promise<IDBDatabase> | undefined
 

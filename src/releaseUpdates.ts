@@ -13,10 +13,15 @@ export async function fetchNewRelease(signal: AbortSignal) {
   if (!remote || !local || release.draft || release.prerelease) return null
   const difference = remote.findIndex((part, index) => part !== local[index])
   if (difference < 0 || remote[difference] < local[difference]) return null
+  const windows = location.hostname === 'inlife.example' && Array.isArray(release.assets) &&
+    release.assets.some((asset: { name?: string }) => asset?.name === 'InLife-Windows-x64.zip')
   return {
     tag,
     version: remote.join('.'),
-    downloadUrl: `https://github.com/${releaseRepository}/archive/refs/tags/${tag}.zip`,
+    windows,
+    downloadUrl: windows
+      ? `https://github.com/${releaseRepository}/releases/download/${tag}/InLife-Windows-x64.zip`
+      : `https://github.com/${releaseRepository}/archive/refs/tags/${tag}.zip`,
     releaseUrl: `https://github.com/${releaseRepository}/releases/tag/${tag}`,
   }
 }
