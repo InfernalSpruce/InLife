@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.npm-cache/
+.env
+.env.*
+!.env.example
+
+/desktop/release/
+android/release/
+
+.vercel/
+.openai/
+/public/downloads/
+/deploy/

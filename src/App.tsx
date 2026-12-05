@@ -1,0 +1,1258 @@
+import { PageLinkCard } from './PageLinkCard'
+import type { RecordAction } from './RecordActions'
+import { duplicateRecords } from './recordCopies'
+import { updateSyncedPages } from './syncedBlocks'
+import { portableColumnProps } from './columnWidths'
+import { copyTree } from './useBlockRange'
+import { changeRecordBatch, type RecordBatch } from './recordBatch'
+import { PageExportDialog } from './PageExportDialog'
+import { ExportIndicator, PageExports, usePageExports, type ExportOptions } from './pageExportTasks'
+import { readPageState, snapshotPage } from './pageExportSnapshot'
+import { fieldFallback } from './model'
+import { PageQuickDialog, PageRowActions, type PageAction } from './PageRowActions'
+import { SidePage } from './SidePage'
+import { MediaScope, PageCover, PageCoverPreview } from './PageMedia'
+import { PageOutline, PageSettings } from './PageSettings'
+import { ResizeGrip } from './ResizeGrip'
+import { backlinksByPage } from './backlinks'
+import { FeedbackButton } from './FeedbackDialog'
+import { Startup, UpdateNotice, WorkspaceBoundary } from './Startup'
+import { blockPlacements } from './editorSchema'
+import { LinkDatabaseDialog } from './LinkDatabaseDialog'
+import { useCallback, useDeferredValue, useEffect, useMemo, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, Cloud, CloudOff, Download, Ellipsis, FileText, Menu, Moon, PanelsTopLeft, Plus, RotateCcw, Search, Settings, Star, Sun, Trash2, Upload, X } from 'lucide-react'
+import type { Session } from '@supabase/supabase-js'
+import { DatabaseTable, EditableCell } from './DatabaseTable'
+import { Editor } from './Editor'
+import { IconPicker, itemIcon } from './IconPicker'
+import { RecordPreview } from './RecordPreview'
+import { ancestry, createPage, DEFAULT_TABLE_VIEW, HOME_ID, titleOf, changeOption, removeFieldOption, statusOptions, type Cell, type Database, type Page, type RecordTemplate, type ViewLayout, type Workspace } from './model'
+import { cloud, isCopyScope } from './storage'
+import { useWorkspace } from './useWorkspace'
+import { searchBreadcrumb, searchWorkspace, type SearchHit, type SearchMode } from './workspaceSearch'
+import { BuildinImport } from './BuildinImportPanel'
+import { MAIN_SPACE, spaceFromUrl, spaceUrl, workspaceKey } from './spaces'
+import type { OptionActions } from './CellPickers'
+import { SharePageButton, SharedPageView } from './PageShare'
+import { SpacePicker } from './SpacePicker'
+import { canNestPage, movePageInTree, pageDragType, type DropPosition } from './pageMove'
+import { NotesImportDialog } from './NotesImportDialog'
+import { BackupDialog } from './BackupDialog'
+import { clearViewLink, linkedViewId } from './viewLinks'
+import { duplicatePageBranch, restorePages, visibleWorkspacePages } from './pageBranches'
+import { WorkspaceTrash } from './WorkspaceTrash'
+import { mergeBuildinWorkspace } from './buildinImport'
+import { clearDriveAccess } from './googleDrive'
+
+const searchPageSize = 40
+const searchModes: [SearchMode, string][] = [['all', 'Везде'], ['titles', 'По заголовкам'], ['records', 'Записи баз']]
+
+const syncLabels = {
+  loading: 'Загрузка', local: 'На устройстве', saving: 'Сохранение…', saved: 'Синхронизировано',
+  offline: 'Ожидает сети', error: 'Ошибка синхронизации',
+}
+
+type TreeDrag = {
+  source: string | null
+  setSource: (id: string | null) => void
+  move: (id: string, target: string | null, position: DropPosition) => void
+}
+
+function PageTree({ pages, selected, openPage, addChild, act, drag, parent = null }: {
+  pages: Page[]; selected: string; openPage: (id: string) => void; parent?: string | null
+  addChild: (id: string) => void; act: (page: Page, action: PageAction) => void; drag: TreeDrag
+}) {
+  const [toggled, setToggled] = useState<Set<string>>(new Set())
+  const [drop, setDrop] = useState<{ id: string; position: DropPosition } | null>(null)
+  useEffect(() => { if (!drag.source) setDrop(null) }, [drag.source])
+  return <ul className="page-tree">{pages.filter(page => page.parentId === parent).map(page => {
+    const Icon = itemIcon(page.icon)
+    const hasChildren = pages.some(other => other.parentId === page.id)
+    const expanded = hasChildren && (toggled.has(page.id))
+    return <li key={page.id}>
+      <div className={'tree-line' + (page.id === selected ? ' current' : '')}
+        data-page-drop={drop?.id === page.id ? drop.position : undefined}
+        onDragOver={event => {
+          if (!drag.source || drag.source === page.id || !event.dataTransfer.types.includes(pageDragType)) return
+          const rect = event.currentTarget.getBoundingClientRect()
+          const relative = (event.clientY - rect.top) / rect.height
+          const position = relative < .22 ? 'before' : relative > .78 ? 'after' : 'inside'
+          if (!canNestPage(pages, drag.source, position === 'inside' ? page.id : page.parentId)) {
+            setDrop(null)
+            return
+          }
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'move'
+          if (drop?.id !== page.id || drop.position !== position) setDrop({ id: page.id, position })
+        }}
+        onDragLeave={event => {
+          if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDrop(null)
+        }}
+        onDrop={event => {
+          if (!drag.source || drop?.id !== page.id || event.dataTransfer.getData(pageDragType) !== drag.source) return
+          event.preventDefault()
+          drag.move(drag.source, page.id, drop.position)
+          if (drop.position === 'inside') setToggled(previous => {
+            const next = new Set(previous)
+            next.add(page.id)
+            return next
+          })
+          drag.setSource(null)
+          setDrop(null)
+        }}>
+        {hasChildren ? <button className="tree-toggle" aria-label={(expanded ? 'Свернуть ' : 'Развернуть ') + titleOf(page)}
+          aria-expanded={expanded} onClick={() => setToggled(previous => {
+            const next = new Set(previous)
+            if (next.has(page.id)) next.delete(page.id)
+            else next.add(page.id)
+            return next
+          })}>{expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button> : <span className="tree-spacer" />}
+        <button type="button" className="tree-page" draggable aria-current={page.id === selected ? 'page' : undefined}
+          onClick={() => openPage(page.id)}
+          onDragStart={event => {
+            event.dataTransfer.setData(pageDragType, page.id)
+            event.dataTransfer.effectAllowed = 'move'
+            drag.setSource(page.id)
+          }}
+          onDragEnd={() => drag.setSource(null)}>
+          <Icon size={17} /><span>{titleOf(page)}</span>
+        </button>
+        <PageRowActions page={page} act={act} addChild={() => {
+          setToggled(previous => {
+            const next = new Set(previous)
+            next.add(page.id)
+            return next
+          })
+          addChild(page.id)
+        }} />
+      </div>
+      {expanded && <PageTree pages={pages} selected={selected} openPage={openPage} parent={page.id} addChild={addChild} act={act} drag={drag} />}
+    </li>
+  })}</ul>
+}
+
+function downloadJson(data: unknown, name: string) {
+  const file = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(file)
+  const link = document.createElement('a')
+  link.download = name.replace(/[<>:"/\\|?*]/g, '_')
+  link.href = url
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+function exportWorkspace(data: Workspace) {
+  downloadJson(data, 'listva-' + new Date().toISOString().slice(0, 10) + '.json')
+}
+
+function CloudDialog({ session, close, status, sync, readRecovery, syncError }: {
+  session: Session | null; close: () => void; status: keyof typeof syncLabels; sync: () => Promise<unknown>
+  readRecovery: () => Promise<Workspace | undefined>; syncError: string
+}) {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [changingPassword, setChangingPassword] = useState(false)
+  const [dialog, setDialog] = useState<HTMLDialogElement | null>(null)
+  useEffect(() => { if (dialog && !dialog.open) dialog.showModal() }, [dialog])
+  return <dialog ref={setDialog} onClose={close} className="cloud-dialog" aria-labelledby="cloud-title">
+    <div className="dialog-top">
+      <div className="dialog-icon"><Cloud size={22} /></div>
+      <button className="icon-button" aria-label="Закрыть" onClick={close}><X size={20} /></button>
+    </div>
+    <h2 id="cloud-title">Облачная синхронизация</h2>
+    {!cloud && <p>Сейчас заметки хранятся в этом браузере. Для синхронизации подключите свой проект Supabase по инструкции в README.</p>}
+    {cloud && session && <>
+      <p>Вы вошли как <strong>{session.user.email}</strong>.</p>
+      <p role="status">{syncLabels[status]}</p>
+      {syncError && <p className="error-text">{syncError}</p>}
+      {changingPassword ? <form onSubmit={async event => {
+        event.preventDefault()
+        if (!cloud) return
+        const fields = new FormData(event.currentTarget)
+        const nextPassword = String(fields.get('newPassword') ?? '')
+        setNotice('')
+        if (nextPassword !== fields.get('confirmPassword')) {
+          setError('Пароли не совпадают.')
+          return
+        }
+        setBusy(true)
+        setError('')
+        const { error } = await cloud.auth.updateUser({ password: nextPassword })
+        setBusy(false)
+        if (error) {
+          setError(error.code === 'same_password'
+            ? 'Выберите пароль, который отличается от текущего.'
+            : error.code === 'weak_password'
+              ? 'Supabase отклонил этот пароль. Попробуйте более длинный пароль.'
+              : error.message)
+          return
+        }
+        setChangingPassword(false)
+        setNotice('Пароль изменён. Используйте его при входе на других устройствах.')
+      }}>
+        <label>Новый пароль<input name="newPassword" type="password" autoComplete="new-password" minLength={8} required autoFocus /></label>
+        <label>Повторите пароль<input name="confirmPassword" type="password" autoComplete="new-password" minLength={8} required /></label>
+        <div className="cloud-actions">
+          <button className="button primary" disabled={busy}>{busy ? 'Сохранение…' : 'Сохранить пароль'}</button>
+          <button className="button secondary" type="button" disabled={busy} onClick={() => {
+            setError('')
+            setChangingPassword(false)
+          }}>Отмена</button>
+        </div>
+      </form> : <div className="cloud-actions">
+        <button className="button primary" type="button" disabled={status === 'saving' || status === 'loading'}
+          onClick={() => void sync()}>Синхронизировать сейчас</button>
+        <button className="button secondary" disabled={busy} onClick={() => {
+          setError('')
+          setNotice('')
+          setChangingPassword(true)
+        }}>Сменить пароль</button>
+        <button className="button ghost" disabled={busy} onClick={async () => {
+          if (!cloud) return
+          setBusy(true)
+          const { error } = await cloud.auth.signOut()
+          setBusy(false)
+          if (error) setError(error.message)
+          else close()
+        }}>Выйти из аккаунта</button>
+      </div>}
+      {!changingPassword && <button className="button ghost small" type="button" onClick={async () => {
+        try {
+          const copy = await readRecovery()
+          if (copy) exportWorkspace(copy)
+          else setNotice('На этом устройстве пока нет резервной копии несинхронизированных правок.')
+        } catch { setNotice('Не удалось прочитать резервную копию.') }
+      }}>Скачать локальную копию правок</button>}
+    </>}
+    {cloud && !session && <form onSubmit={async event => {
+      event.preventDefault()
+      if (!cloud) return
+      setBusy(true)
+      setError('')
+      const { error } = await cloud.auth.signInWithPassword({ email: email.trim(), password })
+      setBusy(false)
+      if (error) {
+        setError(error.code === 'invalid_credentials'
+          ? 'Почта или пароль не подошли. Если «InLife» уже открыта в другом браузере, там можно проверить почту и сменить пароль.'
+          : error.code === 'email_not_confirmed'
+            ? 'Подтвердите почту для аккаунта «InLife» и повторите вход.'
+            : error.message)
+      } else {
+        close()
+      }
+    }}>
+      <p>Введите почту и пароль аккаунта, созданного для «InLife».</p>
+      <label>Почта<input type="email" autoComplete="username" value={email} required onChange={event => setEmail(event.target.value)} /></label>
+      <label>Пароль<input type="password" autoComplete="current-password" value={password} required onChange={event => setPassword(event.target.value)} /></label>
+      <button className="button primary" disabled={busy}>{busy ? 'Вход…' : 'Войти'}</button>
+    </form>}
+    {notice && <p role="status">{notice}</p>}
+    {error && <p role="alert" className="error-text">{error}</p>}
+  </dialog>
+}
+
+function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPendingSpace, session, theme, toggleTheme }: {
+  scope: string; spaceId: string; switchSpace: (id: string, pending?: string) => void; pendingSpace?: string; clearPendingSpace: () => void; session: Session | null; theme: 'light' | 'dark'; toggleTheme: () => void
+}) {
+  const copy = isCopyScope(scope)
+  const { data, change, status, error, recovered, dismissRecovery, readRecovery, retry, settle } = useWorkspace(scope, spaceId)
+  const lastPageKey = 'listva:last-page:' + workspaceKey(scope, spaceId)
+  const tabsKey = lastPageKey + ':tabs'
+  function hashPage() {
+    try { return decodeURIComponent(location.hash.slice(1)) }
+    catch { return location.hash.slice(1) }
+  }
+  const [initialTabs] = useState(() => {
+    const pageId = hashPage() || sessionStorage.getItem(lastPageKey) || HOME_ID
+    try {
+      const stored = JSON.parse(sessionStorage.getItem(tabsKey) ?? 'null') as { active: string; items: { id: string; pageId: string }[]; closed?: string[] } | null
+      const closed = Array.isArray(stored?.closed) ? stored.closed.filter(id => typeof id === 'string').slice(-10) : []
+      if (stored?.items?.length === 0 && !location.hash) return { active: '', items: [], closed }
+      if (stored?.items?.length && stored.items.every(item => typeof item.id === 'string' && typeof item.pageId === 'string')
+        && stored.items.some(item => item.id === stored.active)) {
+        return { ...stored, closed, items: stored.items.map(item => item.id === stored.active && location.hash ? { ...item, pageId } : item) }
+      }
+    } catch { }
+    return { active: 'first', items: [{ id: 'first', pageId }], closed: [] as string[] }
+  })
+  const [tabs, setTabs] = useState(initialTabs.items)
+  const [activeTab, setActiveTab] = useState(initialTabs.active)
+  const [closedTabs, setClosedTabs] = useState(initialTabs.closed)
+  const selected = tabs.find(tab => tab.id === activeTab)?.pageId ?? HOME_ID
+  const setSelected = useCallback((pageId: string) => setTabs(items => items.map(tab =>
+    tab.id === activeTab && tab.pageId !== pageId ? { ...tab, pageId } : tab)), [activeTab])
+  const scrollByTab = useRef(new Map<string, number>())
+  const pendingTabScroll = useRef<string | null>(null)
+  useEffect(() => { sessionStorage.setItem(tabsKey, JSON.stringify({ active: activeTab, items: tabs, closed: closedTabs })) }, [tabsKey, activeTab, tabs, closedTabs])
+  const [switching, setSwitching] = useState(false)
+  const [spacesOpen, setSpacesOpen] = useState(false)
+  const [switchError, setSwitchError] = useState('')
+  useEffect(() => {
+    if (pendingSpace === spaceId && status === 'saved') clearPendingSpace()
+  }, [pendingSpace, spaceId, status, clearPendingSpace])
+  async function goToSpace(id: string) {
+    if (id === spaceId || switching) return
+    setSwitchError('')
+    setSwitching(true)
+    try {
+      const result = await settle()
+      if (result === 'failed') {
+        setSwitchError('Правки ещё не удалось сохранить. Повторите попытку перед переключением.')
+        return
+      }
+      switchSpace(id, result === 'device' ? spaceId : undefined)
+    } finally { setSwitching(false) }
+  }
+  function pageUrl(id: string) {
+    const url = spaceUrl(spaceId)
+    if (copy) url.searchParams.set('copy', scope)
+    if (id !== HOME_ID) url.hash = encodeURIComponent(id)
+    return url.href
+  }
+  const [query, setQuery] = useState('')
+  const [searchMode, setSearchMode] = useState<SearchMode>('all')
+  const [shownResults, setShownResults] = useState(searchPageSize)
+  const [draggedPage, setDraggedPage] = useState<string | null>(null)
+  function moveTreePage(id: string, target: string | null, position: DropPosition) {
+    change(workspace => {
+      const pages = movePageInTree(workspace.pages, id, target, position)
+      return pages === workspace.pages ? workspace : { ...workspace, pages }
+    })
+  }
+  const deferredQuery = useDeferredValue(query)
+  const searchInput = useRef<HTMLInputElement>(null)
+  const searchResults = useRef<HTMLUListElement>(null)
+  const [reveal, setReveal] = useState<{ pageId: string; path: number[] } | null>(null)
+  const [sidebarHidden, setSidebarHidden] = useState(() => localStorage.getItem('listva-sidebar-hidden') === 'true')
+  const [sidebarWidth, setSidebarWidth] = useState(() => Math.max(200, Math.min(520, Number(localStorage.getItem('listva-sidebar-width')) || 262)))
+  const [pageNotice, setPageNotice] = useState('')
+  const [recentTrash, setRecentTrash] = useState<string[]>([])
+  const [quickDialog, setQuickDialog] = useState<{ id: string; mode: 'rename' | 'move' } | null>(null)
+  const [sidePageId, setSidePageId] = useState('')
+  const [sideWidth, setSideWidth] = useState(() => Math.max(300, Math.min(780, Number(localStorage.getItem('listva-side-width')) || 420)))
+  const [linkDatabase, setLinkDatabase] = useState<{ pageId: string; insert: (id: string) => void } | null>(null)
+  function saveSidebarHidden(hidden: boolean) {
+    setSidebarHidden(hidden)
+    localStorage.setItem('listva-sidebar-hidden', String(hidden))
+  }
+  useEffect(() => {
+    const dismiss = (event: PointerEvent) => {
+      if (!(event.target instanceof Node)) return
+      document.querySelectorAll<HTMLDetailsElement>('details.popover[open]').forEach(details => {
+        if (!details.contains(event.target as Node)) details.open = false
+      })
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !(event.target instanceof Element)) return
+      const details = event.target.closest<HTMLDetailsElement>('details.popover[open]')
+      if (details) {
+        details.open = false
+        details.querySelector('summary')?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [])
+  const [mobileMenu, setMobileMenu] = useState(false)
+  const [mobileTabs, setMobileTabs] = useState(false)
+  const [cloudDialog, setCloudDialog] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
+  const [notesImportOpen, setNotesImportOpen] = useState(false)
+  const [backupOpen, setBackupOpen] = useState(false)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exportSelection, setExportSelection] = useState<{ page: Page; blocks: Page['blocks'] }>()
+  const exports = usePageExports()
+  const [fileError, setFileError] = useState('')
+  const [newPage, setNewPage] = useState('')
+  const [preview, setPreview] = useState<{ pageId: string; databaseId: string; mode: 'side' | 'center' } | null>(null)
+  const [activeViews, setActiveViews] = useState<Record<string, string>>(() => {
+    try { return JSON.parse(sessionStorage.getItem(tabsKey + ':views') ?? '{}') ?? {} } catch { return {} }
+  })
+  useEffect(() => { sessionStorage.setItem(tabsKey + ':views', JSON.stringify(activeViews)) }, [tabsKey, activeViews])
+
+  useEffect(() => {
+    const followHash = () => {
+      const id = hashPage() || HOME_ID
+      if (activeTab) setSelected(id)
+      else if (location.hash) {
+        const tabId = crypto.randomUUID()
+        setTabs([{ id: tabId, pageId: id }])
+        setActiveTab(tabId)
+      }
+      sessionStorage.setItem(lastPageKey, id)
+    }
+    const followHistory = () => {
+      setReveal(null)
+      followHash()
+    }
+    if (location.hash) followHash()
+    window.addEventListener('hashchange', followHistory)
+    window.addEventListener('popstate', followHistory)
+    return () => {
+      window.removeEventListener('hashchange', followHistory)
+      window.removeEventListener('popstate', followHistory)
+    }
+  }, [activeTab, lastPageKey, setSelected])
+
+  const allPages = useMemo(() => data?.pages ?? [], [data?.pages])
+  const pages = useMemo(() => visibleWorkspacePages(allPages), [allPages])
+  const pageMap = useMemo(() => new Map(pages.map(page => [page.id, page])), [pages])
+  const rowIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const database of data?.databases ?? []) for (const row of database.rows) ids.add(row.pageId)
+    return ids
+  }, [data?.databases])
+  const pageTree = useMemo(() => pages.filter(item => !rowIds.has(item.id)), [pages, rowIds])
+  const firstPage = pageTree.find(item => !item.parentId) ?? pageTree[0]
+  const page = activeTab ? pageMap.get(selected) ?? firstPage : undefined
+  const path = page ? ancestry(pages, page.id) : []
+  const placed = useMemo(() => blockPlacements(page?.blocks ?? []), [page?.blocks])
+  const children = pageTree.filter(item => item.parentId === page?.id && !placed.pages.has(item.id))
+  const backlinks = useMemo(() => backlinksByPage(pages), [pages]).get(page?.id ?? '')
+  const favorites = useMemo(() => pages.filter(item => item.favorite), [pages])
+  const sidePage = pageMap.get(sidePageId)
+  const parentsFor = useCallback((id: string) => pageTree.filter(item => {
+    const seen = new Set<string>()
+    let candidate: Page | undefined = item
+    while (candidate && !seen.has(candidate.id)) {
+      if (candidate.id === id) return false
+      seen.add(candidate.id)
+      candidate = candidate.parentId ? pageMap.get(candidate.parentId) : undefined
+    }
+    return true
+  }), [pageTree, pageMap])
+  const pageId = page?.id
+  const moveTargets = useMemo(() => pageId && !rowIds.has(pageId) ? parentsFor(pageId) : undefined, [pageId, rowIds, parentsFor])
+  const matches = useMemo(() => searchWorkspace(pages, data?.databases ?? [], deferredQuery, searchMode), [pages, data?.databases, deferredQuery, searchMode])
+  const searching = query.trim().length > 0
+  const updatingSearch = query !== deferredQuery
+
+  useEffect(() => {
+    function focusSearch(event: KeyboardEvent) {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      const editing = event.target instanceof Element && event.target.closest('.bn-editor')
+      if (!(event.code === 'KeyF' && event.shiftKey) && !(event.code === 'KeyK' && !event.shiftKey && !editing)) return
+      if (document.querySelector('dialog[open], .block-menu-layer:popover-open')) return
+      event.preventDefault()
+      if (window.innerWidth <= 680) setMobileMenu(true)
+      else setSidebarHidden(false)
+      requestAnimationFrame(() => { searchInput.current?.focus(); searchInput.current?.select() })
+    }
+    window.addEventListener('keydown', focusSearch)
+    return () => window.removeEventListener('keydown', focusSearch)
+  }, [])
+
+  function openSearchHit(hit: SearchHit) {
+    openPage(hit.page.id)
+    if (hit.block) setReveal({ pageId: hit.page.id, path: hit.block })
+    setQuery('')
+    setSearchMode('all')
+  }
+
+
+  function openPage(id: string) {
+    setReveal(null)
+    setPreview(null)
+    setSidePageId('')
+    if (activeTab) {
+      const destination = pageUrl(id)
+      if (destination !== location.href) history.pushState(null, '', destination)
+      setSelected(id)
+    } else addTab(id)
+    sessionStorage.setItem(lastPageKey, id)
+    setFileError('')
+    setPageNotice('')
+    setLinkDatabase(null)
+    setMobileMenu(false)
+  }
+
+  function switchTab(id: string, pageId: string) {
+    if (activeTab) scrollByTab.current.set(activeTab, split ? mainShell.current?.scrollTop ?? 0 : window.scrollY)
+    pendingTabScroll.current = id
+    history.replaceState(null, '', pageUrl(pageId))
+    sessionStorage.setItem(lastPageKey, pageId)
+    setActiveTab(id)
+    setPreview(null); setSidePageId(''); setReveal(null); setNewPage('')
+  }
+
+  function addTab(pageId = page?.id ?? firstPage?.id ?? HOME_ID) {
+    const id = crypto.randomUUID()
+    setTabs(items => [...items, { id, pageId }])
+    switchTab(id, pageId)
+  }
+
+  function closeTab(id: string) {
+    const index = tabs.findIndex(tab => tab.id === id)
+    const closed = tabs[index]
+    if (!closed) return
+    setClosedTabs(items => [...items.slice(-9), closed.pageId])
+    if (id === activeTab) {
+      const next = tabs[index + 1] ?? tabs[index - 1]
+      if (next) switchTab(next.id, next.pageId)
+      else {
+        history.replaceState(null, '', pageUrl(HOME_ID))
+        sessionStorage.removeItem(lastPageKey)
+        setActiveTab('')
+        setPreview(null); setSidePageId(''); setReveal(null); setNewPage('')
+      }
+    }
+    scrollByTab.current.delete(id)
+    setTabs(items => items.filter(tab => tab.id !== id))
+    requestAnimationFrame(() => mainShell.current?.querySelector<HTMLButtonElement>(
+      '.workspace-tab[data-active=true] .workspace-tab-select, .workspace-tab-add')?.focus({ preventScroll: true }))
+  }
+
+  function reopenTab() {
+    const previous = closedTabs.at(-1)
+    if (!previous) return
+    setClosedTabs(items => items.slice(0, -1))
+    addTab(previous)
+  }
+
+  function addPage(parentId: string | null, open = true) {
+    const next = createPage(parentId, open ? '' : 'Новая подстраница')
+    change(workspace => ({ ...workspace, pages: [...workspace.pages, next] }))
+    if (open) { setNewPage(next.id); openPage(next.id) }
+    return next.id
+  }
+
+  function updatePage(id: string, update: (page: Page) => Page) {
+    change(workspace => {
+      const original = workspace.pages.find(item => item.id === id)
+      if (!original) return workspace
+      const updated = update(original)
+      if (updated === original) return workspace
+      const pages = updateSyncedPages(workspace.pages, original, updated).map((page, index) => {
+        const item = workspace.pages[index]
+        const next = page === item ? item : { ...page, editedAt: new Date().toISOString(), editedBy: session?.user.email }
+        if (next.blocks === item.blocks) return next
+        const before = blockPlacements(item.blocks).databases
+        const after = blockPlacements(next.blocks).databases
+        if (!before.size && !after.size) return next
+        const databaseIds = [...new Set([...next.databaseIds.filter(db => !before.has(db) || after.has(db)), ...after])]
+        const linkedViews = { ...next.linkedViews }
+        for (const id of after) {
+          if (next.databaseIds.includes(id)) continue
+          const source = workspace.databases.find(database => database.id === id)
+          if (source) linkedViews[id] = structuredClone(source.views ?? [DEFAULT_TABLE_VIEW])
+        }
+        return { ...next, databaseIds, linkedViews }
+      })
+      return { ...workspace, pages }
+    })
+  }
+
+  function updateDatabase(id: string, update: (database: Database) => Database) {
+    change(workspace => ({ ...workspace, databases: workspace.databases.map(database => database.id === id ? update(database) : database) }))
+  }
+
+  function addDatabase(pageId: string, layout?: ViewLayout) {
+    const initialField = layout === 'board' ? { id: crypto.randomUUID(), name: 'Состояние', kind: 'multi-select' as const, options: ['Запланировано', 'В процессе', 'Готово'] }
+      : layout === 'calendar' || layout === 'timeline' ? { id: crypto.randomUUID(), name: 'Дата', kind: 'date' as const } : undefined
+    const database: Database = { id: crypto.randomUUID(), name: 'Новая база', fields: initialField ? [initialField] : [], rows: [],
+      ...(layout ? { views: [{ ...DEFAULT_TABLE_VIEW, layout, name: '', displayFieldId: initialField?.id }] } : {}) }
+    change(workspace => ({
+      ...workspace,
+      databases: [...workspace.databases, database],
+      pages: workspace.pages.map(item => item.id === pageId ? { ...item, databaseIds: [...item.databaseIds, database.id] } : item),
+    }))
+    return database.id
+  }
+
+  function copyPageLink(id: string) {
+    void navigator.clipboard.writeText(pageUrl(id))
+      .then(() => setPageNotice('Ссылка скопирована.')).catch(() => setFileError('Не удалось скопировать ссылку.'))
+  }
+
+  function sendToTrash(ids: string[]) {
+    const selected = new Set(ids)
+    change(workspace => ({ ...workspace, pages: workspace.pages.map(item => selected.has(item.id)
+      ? { ...item, trashed: true } : item) }))
+    setRecentTrash(ids)
+  }
+
+  function restoreFromTrash(ids: string[]) {
+    change(workspace => ({ ...workspace, pages: restorePages(workspace.pages, ids) }))
+    setRecentTrash(current => current.filter(id => !ids.includes(id)))
+  }
+
+  function runPageAction(item: Page, action: PageAction) {
+    switch (action) {
+      case 'favorite':
+        updatePage(item.id, current => ({ ...current, favorite: !current.favorite }))
+        break
+      case 'duplicate': {
+        const id = crypto.randomUUID()
+        change(workspace => duplicatePageBranch(workspace, item.id, id, session?.user.email))
+        openPage(id)
+        break
+      }
+      case 'copy': copyPageLink(item.id); break
+      case 'rename': case 'move': setQuickDialog({ id: item.id, mode: action }); break
+      case 'trash':
+        sendToTrash([item.id])
+        if (page?.id === item.id || path.some(ancestor => ancestor.id === item.id)) openPage(HOME_ID)
+        break
+      case 'side': changeSide(() => { setPreview(null); setSidePageId(item.id); setMobileMenu(false) }); break
+      case 'new-tab': window.open(pageUrl(item.id), '_blank', 'noopener,noreferrer'); break
+    }
+  }
+
+  function optionActions(databaseId: string): OptionActions {
+    return {
+      change: (field, option, name, color) => updateDatabase(databaseId, database => changeOption(database, field.id, option, name, color)),
+      remove: (field, option) => updateDatabase(databaseId, database => removeFieldOption(database, field.id, option)),
+      reorder: (field, source, target) => updateDatabase(databaseId, database => ({
+        ...database, fields: database.fields.map(current => {
+          if (current.id !== field.id) return current
+          const order = [...statusOptions(current)]
+          const from = order.indexOf(source), to = order.indexOf(target)
+          if (from < 0 || to < 0 || from === to) return current
+          order.splice(from, 1)
+          order.splice(to, 0, source)
+          return { ...current, options: order }
+        }),
+      })),
+    }
+  }
+
+  function setCell(databaseId: string, rowId: string, fieldId: string, value: Cell) {
+    setCells(databaseId, rowId, { [fieldId]: value })
+  }
+
+  function setCells(databaseId: string, rowId: string, values: Record<string, Cell>) {
+    change(workspace => {
+      const source = workspace.databases.find(database => database.id === databaseId)
+      const row = source?.rows.find(entry => entry.id === rowId)
+      if (!source || !row) return workspace
+      const editedAt = new Date().toISOString()
+      return { ...workspace, databases: workspace.databases.map(database => database.id === databaseId ? {
+        ...database, rows: database.rows.map(entry => entry.id === rowId ? { ...entry, cells: { ...entry.cells, ...values } } : entry),
+      } : database), pages: workspace.pages.map(page => page.id === row.pageId
+        ? { ...page, editedAt, editedBy: session?.user.email } : page) }
+    })
+  }
+
+  function addRow(databaseId: string, cells: Record<string, Cell> = {}, title?: string, template?: RecordTemplate, parentRowId?: string, afterRowId?: string) {
+    const next = createPage(null, title ?? template?.title ?? '', template?.icon ?? 'file')
+    next.createdAt = next.editedAt = new Date().toISOString()
+    next.createdBy = next.editedBy = session?.user.email
+    if (template) {
+      next.blocks = structuredClone(template.blocks).map(copyTree)
+      next.cover = template.cover
+    }
+    const rowId = crypto.randomUUID()
+    change(workspace => {
+      const database = workspace.databases.find(database => database.id === databaseId)
+      if (!database) return workspace
+      const supplied = { ...template?.cells, ...cells }
+      const values = Object.fromEntries(database.fields.flatMap(field => field.id in supplied ? [[field.id, supplied[field.id]]] : []))
+      const after = afterRowId ? database.rows.findIndex(row => row.id === afterRowId) : -1
+      const rows = [...database.rows]
+      rows.splice(after < 0 ? rows.length : after + 1, 0, { id: rowId, pageId: next.id, parentRowId, cells: values })
+      return { ...workspace, pages: [...workspace.pages, next],
+        databases: workspace.databases.map(database => database.id === databaseId ? { ...database, rows } : database) }
+    })
+    return next.id
+  }
+
+  const previewPage = preview && pageMap.get(preview.pageId)
+  const previewDatabase = preview && data?.databases.find(database => database.id === preview.databaseId)
+  const previewRow = previewDatabase?.rows.find(row => row.pageId === preview?.pageId)
+  const rowDatabase = data?.databases.find(database => database.rows.some(row => row.pageId === page?.id))
+  const activeRow = rowDatabase?.rows.find(row => row.pageId === page?.id)
+  const rowDatabaseHost = rowDatabase && (pages.find(item => item.databaseIds.includes(rowDatabase.id) && !item.linkedViews?.[rowDatabase.id])
+    ?? pages.find(item => item.databaseIds.includes(rowDatabase.id)))
+
+  function renderDatabase(id: string, host = page, exportMode?: 'current' | 'full') {
+    if (!host || !data) return null
+    const database = data.databases.find(item => item.id === id)
+    if (!database) return null
+    const linkedViews = host.linkedViews?.[id]
+    const placement = host.id + '/' + id
+    const explicitView = linkedViewId(placement)
+    const configuredViews = linkedViews ?? database.views
+    const availableViews = configuredViews?.length ? configuredViews : [DEFAULT_TABLE_VIEW]
+    const viewKey = activeTab + '/' + placement
+    const activeId = availableViews.some(view => view.id === explicitView) ? explicitView : activeViews[viewKey]
+    const render = (tab?: string) => <DatabaseTable key={activeTab + '/' + placement + (tab ?? '')} exportMode={exportMode} databases={data.databases} database={linkedViews ? { ...database, views: linkedViews } : database}
+      pages={pageMap} openPage={(pageId, mode) => {
+        if (mode === 'side' || mode === 'center') { changeSide(() => { setSidePageId(''); setPreview({ pageId, databaseId: id, mode }) }) }
+        else openPage(pageId)
+      }} renameRow={(rowPageId, title) => updatePage(rowPageId, item => ({ ...item, title }))}
+      recordAction={(row, action: RecordAction) => {
+        if (action === 'tab') addTab(row.pageId)
+        if (action === 'open') openPage(row.pageId)
+        if (action === 'side') changeSide(() => { setSidePageId(''); setPreview({ pageId: row.pageId, databaseId: id, mode: 'side' }) })
+        if (action === 'copy') copyPageLink(row.pageId)
+        if (action === 'trash') sendToTrash([row.pageId])
+      }}
+      duplicateRecords={pageIds => {
+        change(workspace => duplicateRecords(workspace, id, pageIds, session?.user.email))
+        setPageNotice(pageIds.length === 1 ? 'Копия записи создана.' : 'Копии записей созданы.')
+      }} trashRecords={sendToTrash}
+      updateTitleIcon={icon => updateDatabase(id, item => ({ ...item, titleIcon: icon }))}
+      updateTitleName={titleFieldName => updateDatabase(id, item => ({ ...item, titleFieldName }))}
+      rename={name => updateDatabase(id, item => ({ ...item, name }))}
+      changeTemplates={exportMode ? undefined : update => updateDatabase(id, update)}
+      templateTheme={theme}
+      updateViews={update => {
+        if (linkedViews) {
+          updatePage(host.id, item => ({ ...item, linkedViews: { ...item.linkedViews, [id]: update(item.linkedViews?.[id]) } }))
+        } else {
+          updateDatabase(id, item => ({ ...item, views: update(item.views) }))
+        }
+      }}
+      viewId={tab ?? activeId}
+      copyView={viewId => {
+        const url = new URL(pageUrl(host.id))
+        url.hash = host.id
+        url.searchParams.set('view', placement + '/' + viewId)
+        void navigator.clipboard.writeText(url.href).then(() => setPageNotice('Ссылка на вид скопирована.'))
+          .catch(() => setFileError('Не удалось скопировать ссылку на вид.'))
+      }} selectView={viewId => {
+        clearViewLink(placement)
+        setActiveViews(previous => ({ ...previous, [viewKey]: viewId }))
+      }}
+      scope={scope} addRow={(cells, title, template, parent, after) => addRow(id, cells, title, template, parent, after)}
+      addField={(name, kind, sourceId) => {
+        const idOfField = crypto.randomUUID()
+        updateDatabase(id, item => {
+          const source = item.fields.find(field => field.id === sourceId)
+          const fields = [...item.fields, { ...(source ? structuredClone(source) : {}), id: idOfField, name, kind }]
+          const copyCell = <T extends { cells: Record<string, Cell> }>(row: T): T => sourceId && sourceId in row.cells
+            ? { ...row, cells: { ...row.cells, [idOfField]: structuredClone(row.cells[sourceId]) } } : row
+          if (sourceId === 'title') return { ...item, fields, rows: item.rows.map(row => ({
+            ...row, cells: { ...row.cells, [idOfField]: titleOf(pageMap.get(row.pageId)) },
+          })) }
+          return source ? { ...item, fields, rows: item.rows.map(copyCell), templates: item.templates?.map(copyCell) } : { ...item, fields }
+        })
+        return idOfField
+      }} deleteField={idOfField => updateDatabase(id, item => {
+        const removeCell = <T extends { cells: Record<string, Cell> }>(row: T): T => {
+          if (!(idOfField in row.cells)) return row
+          const cells = { ...row.cells }
+          delete cells[idOfField]
+          return { ...row, cells }
+        }
+        return { ...item, fields: item.fields.filter(field => field.id !== idOfField), rows: item.rows.map(removeCell),
+          templates: item.templates?.map(removeCell) }
+      })}
+      optionActions={optionActions(id)}
+      removeOption={(fieldId, option) => updateDatabase(id, item => removeFieldOption(item, fieldId, option))}
+      updateField={(idOfField, update) => updateDatabase(id, item => ({
+        ...item, fields: item.fields.map(field => field.id === idOfField ? update(field) : field),
+      }))}
+      updateCell={(row, field, value) => setCell(id, row.id, field.id, value)}
+      moveRow={(row, cells) => setCells(id, row.id, cells)}
+      commitBatch={exportMode ? undefined : (batch: RecordBatch, undo = false) => {
+        let applied: RecordBatch['changes'] = []
+        change(workspace => {
+          const result = changeRecordBatch(workspace, id, batch, undo, session?.user.email)
+          applied = result.applied
+          return result.workspace
+        })
+        return applied
+      }}
+    />
+    return exportMode === 'full' ? <div className="export-database-views">{availableViews.map(view => render(view.id))}</div> : render()
+
+  }
+
+  function editorLinks(host: Page, exportMode?: 'current' | 'full') {
+    return {
+      destinations: pages,
+      toSubpage: (title: string, blocks: Page['blocks']) => {
+        const child = createPage(host.id, title)
+        const databaseIds = [...blockPlacements(blocks).databases]
+        change(workspace => ({ ...workspace, pages: [...workspace.pages, { ...child, blocks, databaseIds }] }))
+        return child.id
+      },
+      sendToPage: (id: string, blocks: Page['blocks'], move: boolean) => {
+        const comments: NonNullable<Page['blockComments']> = {}
+        const transfer = (block: Page['blocks'][number]): Page['blocks'][number] => {
+          const newId = move && block.id ? block.id : crypto.randomUUID()
+          const notes = block.id && host.blockComments?.[block.id]
+          if (notes) comments[newId] = [...notes]
+          return { ...block, id: newId, props: move ? block.props : portableColumnProps(block), children: block.children?.map(transfer) } as Page['blocks'][number]
+        }
+        const transferred = blocks.map(transfer)
+        updatePage(id, target => ({ ...target, blocks: [...target.blocks, ...transferred],
+          blockComments: { ...target.blockComments, ...comments },
+        }))
+      },
+      saveComment: (id: string, text: string) => updatePage(host.id, target => ({ ...target,
+        blockComments: { ...target.blockComments, [id]: [...(target.blockComments?.[id] ?? []), text] },
+      })),
+      getPage: (id: string) => pageMap.get(id),
+      pageHref: pageUrl,
+      openPage: exportMode ? undefined : openPage,
+      updateIcon: (id: string, icon: string) => updatePage(id, item => ({ ...item, icon })),
+      renderDatabase: (id: string) => renderDatabase(id, host, exportMode),
+      exportBlocks: exportMode ? undefined : (blocks: Page['blocks']) => {
+        setExportSelection({ page: host, blocks })
+        setExportOpen(true)
+      },
+      renderPageLink: (id: string, style: import('./editorSchema').PageLinkStyle,
+        change?: (props: Partial<import('./editorSchema').PageLinkStyle>) => void) => {
+        const target = pageMap.get(id)
+        if (!target) return <span className="unavailable-page-link">Страница недоступна или перемещена в корзину</span>
+        return <PageLinkCard page={target} style={style} href={pageUrl(id)}
+          navigate={exportMode ? undefined : () => openPage(id)} change={exportMode ? undefined : change}
+          updateIcon={exportMode ? undefined : icon => updatePage(id, item => ({ ...item, icon }))}/>
+      },
+    }
+  }
+  function renderHeading(host: Page, exportMode?: 'current' | 'full') {
+    const database = data?.databases.find(item => item.rows.some(row => row.pageId === host.id))
+    const record = database?.rows.find(row => row.pageId === host.id)
+    return (
+          <div className={'page-heading' + (host.id === HOME_ID ? ' hero' : '')}>
+            <IconPicker value={host.icon} fallback="file" className="page-icon" size={62} label="Изменить иконку страницы"
+              onChange={icon => updatePage(host.id, item => ({ ...item, icon }))} />
+            <h1><input key={host.id} aria-label="Название страницы" placeholder="Без названия" value={host.title}
+              autoFocus={!exportMode && newPage === host.id} onChange={event => {
+                const title = event.target.value
+                updatePage(host.id, item => ({ ...item, title }))
+              }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /></h1>
+            {!!database?.fields.some(field => !host.hiddenPropertyIds?.includes(field.id)) && record && <section className="record-properties" aria-label="Свойства записи">
+              {database.fields.filter(field => !host.hiddenPropertyIds?.includes(field.id)).map(field => <div className="record-property" key={field.id}>
+                <span className="record-property-name">{(() => {
+                  const Icon = itemIcon(field.icon, fieldFallback(field.kind))
+                  return <Icon size={15} aria-hidden="true" />
+                })()}<span className="property-label" title={field.name}>{field.name}</span></span>
+                <EditableCell field={field} value={record.cells[field.id]} context={{ row: record, page: host,
+                  fields: database.fields, databases: data!.databases, pages: pageMap, scope }} options={optionActions(database.id)}
+                  update={value => setCell(database.id, record.id, field.id, value)} />
+              </div>)}
+            </section>}
+            {host.showOutline && <PageOutline page={host} />}
+            <div className="editor-container">
+              <WorkspaceBoundary key={activeTab + '/' + host.id} page leave={exportMode ? undefined : () => {
+                const fallback = pages.find(item => item.id !== host.id)
+                if (fallback) openPage(fallback.id)
+                else closeTab(activeTab)
+              }}>
+              <Editor key={activeTab + '/' + host.id} page={host} readOnly={!!exportMode} reveal={reveal?.pageId === host.id ? reveal : null} scope={scope} theme={exportMode ? 'light' : theme} onError={setFileError}
+                createSubpage={() => addPage(host.id, false)}
+                createDatabase={layout => addDatabase(host.id, layout)}
+                linkablePages={pages.filter(item => item.id !== host.id)}
+                chooseDatabase={data!.databases.some(database => !host.databaseIds.includes(database.id)) ? insert => setLinkDatabase({ pageId: host.id, insert }) : undefined}
+                {...editorLinks(host, exportMode)}
+                onChange={blocks => updatePage(host.id, item => ({ ...item, blocks }))} />
+              </WorkspaceBoundary>
+            </div>
+          </div>
+    )
+  }
+  function exportRender(host: Page, mode: 'current' | 'full') {
+    const placements = blockPlacements(host.blocks)
+    const unlinked = pages.filter(item => item.parentId === host.id && !placements.pages.has(item.id))
+    return <div className="main-shell">
+      {host.cover && <PageCover value={host.cover} change={() => {}}/>}
+      <main className={'content' + (host.fullWidth ? ' content-wide' : '') + (host.smallText ? ' content-small' : '') + (host.cover ? ' has-page-cover' : '')} data-page-font={host.font}>
+        {renderHeading(host, mode)}
+        {!!unlinked.length && <div className="children">{unlinked.map(item =>
+          <button type="button" className="child-page" key={item.id}><FileText size={17}/>{titleOf(item)}<ChevronRight size={15}/></button>)}</div>}
+        {host.databaseIds.filter(id => !placements.databases.has(id)).map(id => <div key={id}>{renderDatabase(id, host, mode)}</div>)}
+      </main>
+    </div>
+  }
+  const split = !!sidePage || !!(previewPage && preview?.mode === 'side')
+  const mainShell = useRef<HTMLDivElement>(null)
+  function startExport({ format, descendants, current, folders }: ExportOptions) {
+    if (!page || !data) return false
+    const fragment = exportSelection
+    const selected = new Set(fragment?.blocks.map(block => block.id))
+    const host = fragment ? { ...fragment.page, blocks: fragment.blocks, cover: undefined, databaseIds: [] } : page
+    const destination = fragment ? 'Блоки — ' + titleOf(host) : titleOf(host)
+    return exports.start(destination, format, async (signal, report) => {
+      const source = fragment ? Array.from(document.querySelectorAll<HTMLElement>('.notes-editor')).find(editor =>
+        editor.querySelector('[data-id="' + CSS.escape(fragment.blocks[0]?.id ?? '') + '"]'))?.closest<HTMLElement>('.main-shell')
+        ?? mainShell.current : mainShell.current
+      const state = current && source ? readPageState(source, fragment?.page ?? host) : undefined
+      if (state && fragment) state.hiddenPaths = new Set()
+      if ((format === 'pdf' || format === 'png') && source) {
+        const width = Math.max(240, source.clientWidth)
+        const hasSelection = !fragment || !!source.querySelector('[data-id="' + CSS.escape(fragment.blocks[0]?.id ?? '') + '"]')
+        const snapshot = current && hasSelection ? snapshotPage(source, width, true, fragment ? selected : undefined) : undefined
+        const { exportVisual } = await import('./pageExportVisual')
+        const render = fragment ? (item: Page, mode: 'current' | 'full') => <div className="main-shell">
+          <main className="content" data-page-font={host.font}><Editor page={item} readOnly scope={scope} theme="light"
+            onError={() => {}} onChange={() => {}} {...editorLinks(item, mode)} /></main></div> : exportRender
+        return exportVisual(format, data, host, descendants && !fragment, scope, width, snapshot, render, current, state, signal, report, destination)
+      }
+      const { exportFile } = await import('./pageExport')
+      return exportFile(format, data, host, descendants && !fragment, scope, state, folders, signal, !!fragment)
+    })
+  }
+  const pendingScroll = useRef<{ top: number; left: number; pageId: string } | null>(null)
+  const changeSide = (action: () => void) => {
+    const shell = mainShell.current
+    if (shell && page && matchMedia('(min-width: 681px)').matches) {
+      pendingScroll.current = { top: split ? shell.scrollTop : window.scrollY, left: split ? shell.scrollLeft : window.scrollX, pageId: page.id }
+    }
+    action()
+  }
+  useLayoutEffect(() => {
+    const position = pendingScroll.current
+    if (!position || position.pageId !== page?.id) return
+    pendingScroll.current = null
+    if (split) mainShell.current?.scrollTo(position.left, position.top)
+    else window.scrollTo(position.left, position.top)
+  }, [split, page?.id])
+  useLayoutEffect(() => {
+    if (pendingTabScroll.current !== activeTab) return
+    pendingTabScroll.current = null
+    const scroll = scrollByTab.current.get(activeTab) ?? 0
+    const frame = requestAnimationFrame(() => window.scrollTo(0, scroll))
+    return () => cancelAnimationFrame(frame)
+  }, [activeTab])
+  const resizeSide = <ResizeGrip className="side-pane-grip" label="Ширина правой панели" size={sideWidth} min={300} max={780} reverse
+    onResize={setSideWidth} onCommit={width => { setSideWidth(width); localStorage.setItem('listva-side-width', String(width)) }} />
+  return <div className={'app-shell' + (sidebarHidden ? ' sidebar-hidden' : '') + (split ? ' has-side-pane' : '')}
+    style={{ '--sidebar-width': sidebarWidth + 'px', '--side-width': sideWidth + 'px' } as CSSProperties}>
+    {mobileMenu && <button className="mobile-backdrop" aria-label="Закрыть меню" onClick={() => setMobileMenu(false)} />}
+    <aside className={'sidebar' + (mobileMenu ? ' shown' : '')}>
+      <div className="sidebar-top">
+        {copy ? <div className="brand"><img className="brand-mark inlife-mark" src="/inlife-mark.svg" width="36" height="36" alt="" /><span><strong>InLife</strong><small>Локальная копия</small></span></div>
+          : <SpacePicker local={!session} scope={scope} activeId={spaceId} ready={Boolean(data)} switching={switching} switchError={switchError}
+            open={spacesOpen} setOpen={setSpacesOpen} choose={goToSpace} />}
+        <button type="button" className="icon-button workspace-settings-button" aria-label="Настройки «InLife»" title="Настройки" popoverTarget="workspace-settings"><Settings size={17} /></button>
+        <button className="icon-button sidebar-hide" aria-label="Скрыть левое меню" title="Скрыть левое меню"
+          onClick={() => { setMobileMenu(false); if (window.innerWidth > 680) saveSidebarHidden(true) }}><ChevronsLeft size={19} /></button>
+      </div>
+      <label className="search"><Search size={17} aria-hidden="true" /><input ref={searchInput} type="search"
+        aria-label="Поиск по пространству" placeholder="Поиск по пространству" value={query} onChange={event => { setQuery(event.target.value); setShownResults(searchPageSize) }}
+        onKeyDown={event => {
+          if (event.key === 'Escape' && searching) {
+            event.preventDefault()
+            setQuery('')
+            setSearchMode('all')
+          } else if (searching && !updatingSearch && event.key === 'Enter' && matches.length) {
+            event.preventDefault()
+            openSearchHit(matches[0])
+          } else if (searching && !updatingSearch && event.key === 'ArrowDown') {
+            event.preventDefault()
+            searchResults.current?.querySelector('button')?.focus()
+          }
+        }} /></label>
+      {searching && <div className="workspace-search-filters" role="group" aria-label="Область поиска">
+        {searchModes.map(([mode, label]) => <button key={mode} className="button ghost small" type="button"
+          aria-pressed={searchMode === mode} onClick={() => { setSearchMode(mode); setShownResults(searchPageSize); searchInput.current?.focus({ preventScroll: true }) }}>{label}</button>)}
+      </div>}
+      <div className="sidebar-scroll">
+      {!query.trim() && favorites.length > 0 && <section className="sidebar-favorites" aria-label="Избранное">
+        <h2>Избранное</h2>
+        <ul className="page-tree">{favorites.map(item => {
+          const Icon = itemIcon(item.icon)
+          return <li className={'tree-line' + (item.id === page?.id ? ' current' : '')} key={item.id}>
+            <button type="button" className="tree-page" onClick={() => openPage(item.id)}><Icon size={16} /><span>{titleOf(item)}</span></button>
+            <PageRowActions page={item} act={runPageAction} addChild={() => addPage(item.id)} />
+          </li>
+        })}</ul>
+      </section>}
+      <div className="sidebar-heading"><h2 aria-live="polite">{searching ? 'Результаты' + (updatingSearch ? '' : ' · ' + matches.length) : 'Страницы'}</h2>
+        <button className="icon-button sidebar-create" aria-label="Новая страница" title="Новая страница" disabled={!data} onClick={() => addPage(null)}><Plus size={19} /></button>
+      </div>
+      <nav aria-label="Страницы">
+        {searching ? <ul ref={searchResults} className="page-tree workspace-search-results" aria-busy={updatingSearch}
+          onKeyDown={event => {
+            if (event.key === 'Escape') { setQuery(''); setSearchMode('all'); searchInput.current?.focus(); return }
+            if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+            const item = (event.target as HTMLElement).closest('li')
+            const adjacent = event.key === 'ArrowUp' ? item?.previousElementSibling : item?.nextElementSibling
+            event.preventDefault()
+            if (adjacent) adjacent.querySelector('button')?.focus()
+            else if (event.key === 'ArrowUp') searchInput.current?.focus()
+          }}>
+          {!updatingSearch && matches.slice(0, shownResults).map(hit => {
+            const item = hit.page
+            const context = searchBreadcrumb(item, pageMap, hit.databases)
+            const Icon = itemIcon(item.icon)
+            return <li className="tree-line" key={item.id}>
+              <button type="button" className="tree-page search-result" onClick={() => openSearchHit(hit)}>
+                <Icon size={16} aria-hidden="true" />
+                <span className="search-result-copy">
+                  <strong>{titleOf(item)}</strong>
+                  {context && <small className="search-result-path" title={context}>{context}</small>}
+                  {hit.snippet && <small>{hit.snippet.before}<mark>{hit.snippet.match}</mark>{hit.snippet.after}</small>}
+                </span>
+              </button>
+            </li>
+          })}
+          {!updatingSearch && matches.length > shownResults && <li className="search-more">
+            <button type="button" className="button ghost small" onClick={() => setShownResults(count => count + searchPageSize)}>Показать ещё</button>
+          </li>}
+          {!updatingSearch && !matches.length && <li className="empty-search">Совпадений нет</li>}
+        </ul> : <PageTree pages={pageTree} selected={page?.id ?? selected} openPage={openPage} addChild={addPage} act={runPageAction}
+          drag={{ source: draggedPage, setSource: setDraggedPage, move: moveTreePage }} />}
+        {draggedPage && <div className="tree-root-drop" onDragOver={event => {
+          if (!event.dataTransfer.types.includes(pageDragType)) return
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'move'
+        }} onDrop={event => {
+          if (event.dataTransfer.getData(pageDragType) !== draggedPage) return
+          event.preventDefault()
+          moveTreePage(draggedPage, null, 'inside')
+          setDraggedPage(null)
+        }}>На верхний уровень</div>}
+      </nav>
+      </div>
+      {!session && !copy && <div className="sidebar-feedback"><FeedbackButton/></div>}
+      <button type="button" className="button ghost small trash-button" popoverTarget="workspace-trash"><Trash2 size={16} /> Корзина</button>
+      <section id="workspace-settings" popover="auto" className="popup workspace-popover" aria-label="Настройки InLife">
+        <h2>Настройки «InLife»</h2>
+        <button type="button" className="view-menu-item theme-menu-item" onClick={toggleTheme}>
+          {theme === 'dark' ? <Moon size={16}/> : <Sun size={16}/>} <span>Тема оформления</span>
+          <small>{theme === 'dark' ? 'Тёмная' : 'Светлая'}</small>
+        </button>
+        <button type="button" className="view-menu-item" disabled={!data} onClick={() => {
+          document.getElementById('workspace-settings')?.hidePopover()
+          setBackupOpen(true)
+        }}><Download size={16} /> Резервная копия</button>
+        <button type="button" className="view-menu-item" disabled={!data || switching} onClick={() => {
+          document.getElementById('workspace-settings')?.hidePopover()
+          setNotesImportOpen(true)
+        }}><Upload size={16}/> Импорт Markdown и CSV</button>
+        {!copy && <button type="button" className="view-menu-item" onClick={() => {
+          document.getElementById('workspace-settings')?.hidePopover(); setImportOpen(true)
+        }}><Upload size={16} /> Импорт Buildin</button>}
+      </section>
+      <WorkspaceTrash pages={allPages} restore={id => restoreFromTrash([id])}/>
+      <ResizeGrip className="sidebar-resize" label="Ширина левого меню" size={sidebarWidth} min={200} max={520}
+        onResize={setSidebarWidth} onCommit={width => { setSidebarWidth(width); localStorage.setItem('listva-sidebar-width', String(width)) }} />
+    </aside>
+    <div className="main-shell" ref={mainShell}>
+      <UpdateNotice beforeReload={async () => (await settle()) !== 'failed'} />
+      <div className="workspace-chrome" data-export-control>
+        <div className="workspace-tabs" id="workspace-tabs" data-mobile-open={mobileTabs} data-export-control>
+          <div className="workspace-tab-list" role="group" aria-label="Открытые вкладки">{tabs.map(tab => {
+            const tabPage = pageMap.get(tab.pageId) ?? (tab.id === activeTab ? page : undefined)
+            const Icon = itemIcon(tabPage?.icon)
+            const title = tabPage ? titleOf(tabPage) : 'Страница недоступна'
+            return <div key={tab.id} className="workspace-tab" data-active={tab.id === activeTab}>
+              <button type="button" className="workspace-tab-select" aria-pressed={tab.id === activeTab} title={title}
+                onClick={() => { if (tab.id !== activeTab) switchTab(tab.id, tab.pageId); setMobileTabs(false) }}><span className="chrome-page-icon" aria-hidden="true"><Icon size={15}/></span><span>{title}</span></button>
+              <button type="button" className="icon-button workspace-tab-close"
+                aria-label={'Закрыть вкладку «' + title + '»'} title="Закрыть вкладку" onClick={() => closeTab(tab.id)}><X size={14}/></button>
+            </div>
+          })}</div>
+          <button type="button" className="icon-button workspace-tab-add" aria-label="Новая вкладка" title="Новая вкладка" onClick={() => addTab()}><Plus size={17}/></button>
+          {!!closedTabs.length && <button type="button" className="icon-button workspace-tab-add"
+            aria-label="Открыть закрытую вкладку" title="Открыть закрытую вкладку" onClick={reopenTab}><RotateCcw size={15}/></button>}
+        </div>
+        <header className="topbar">
+          <button className="icon-button mobile-toggle" aria-label="Открыть меню" onClick={() => setMobileMenu(true)}><Menu size={23} /></button>
+          {sidebarHidden && <button className="icon-button sidebar-show" aria-label="Показать левое меню" title="Показать левое меню"
+            onClick={() => saveSidebarHidden(false)}><ChevronsRight size={19} /></button>}
+          <nav className="breadcrumbs" aria-label="Путь к странице">
+            {rowDatabaseHost && <><button onClick={() => openPage(rowDatabaseHost.id)}>{rowDatabase?.name}</button><ChevronRight size={13} /></>}
+            {path.map((item, index) => {
+              const Icon = itemIcon(item.icon)
+              return <span key={item.id}>
+                {index > 0 && <span className="crumb-slash" aria-hidden="true">/</span>}
+                {item.id === page?.id ? <strong><span className="chrome-page-icon" aria-hidden="true"><Icon size={15}/></span><span>{titleOf(item)}</span></strong>
+                  : <button onClick={() => openPage(item.id)}><span className="chrome-page-icon" aria-hidden="true"><Icon size={15}/></span><span>{titleOf(item)}</span></button>}
+              </span>
+            })}
+          </nav>
+          <div className="top-actions">
+            <button type="button" className="icon-button mobile-tabs-toggle" aria-label="Вкладки"
+              aria-controls="workspace-tabs" aria-expanded={mobileTabs} onClick={() => setMobileTabs(value => !value)}><PanelsTopLeft size={17}/></button>
+            <ExportIndicator />
+            {page && <SharePageButton key={page.id} page={page} space={spaceId} enabled={!!session && !copy} settle={settle} />}
+            {copy ? <a className="button ghost small" href={location.pathname}>Основное пространство</a>
+              : <button className="button ghost small sync-button" onClick={() => setCloudDialog(true)}>{session ? <Cloud size={17} /> : <CloudOff size={17} />}<span>{syncLabels[status]}</span></button>}
+            {page && data && <>
+              <button className="icon-button favorite-button" aria-label={page.favorite ? 'Убрать из избранного' : 'Добавить в избранное'}
+                aria-pressed={!!page.favorite} title={page.favorite ? 'Убрать из избранного' : 'Добавить в избранное'}
+                onClick={() => updatePage(page.id, item => ({ ...item, favorite: !item.favorite }))}><Star size={18} aria-hidden="true" /></button>
+              <details className="popover page-options" key={page.id}>
+                <summary className="icon-button" aria-label="Настройки страницы" title="Настройки страницы"><Ellipsis size={20} aria-hidden="true" /></summary>
+                <PageSettings page={page} fields={rowDatabase?.fields} moveTargets={moveTargets}
+                  update={settings => updatePage(page.id, item => ({ ...item, ...settings }))}
+                  move={parentId => updatePage(page.id, item => ({ ...item, parentId }))}
+                  copy={() => { void navigator.clipboard.writeText(pageUrl(page.id))
+                    .then(() => setPageNotice('Ссылка скопирована.')).catch(() => setFileError('Не удалось скопировать ссылку.')) }}
+                  exportPage={() => {
+                    document.querySelector('.page-options[open]')?.removeAttribute('open')
+                    setExportOpen(true)
+                  }}
+                  exportAll={() => exportWorkspace(data)} />
+              </details>
+            </>}
+          </div>
+        </header>
+      </div>
+      {page?.cover && <PageCover value={page.cover} change={cover => updatePage(page.id, item => ({ ...item, cover }))} />}
+      <main className={'content' + (page?.fullWidth ? ' content-wide' : '') + (page?.smallText ? ' content-small' : '') + (page?.cover ? ' has-page-cover' : '')} data-page-font={page?.font}>
+        {switching && <p className="restore-banner" role="status">Переключаем пространство…</p>}
+        {pendingSpace && pendingSpace !== spaceId && <div className="notice" role="status">
+          <span>Правки в предыдущем пространстве сохранены только в этом браузере.</span>
+          <button type="button" className="button secondary small" disabled={switching} onClick={() => void goToSpace(pendingSpace)}>Вернуться и синхронизировать</button>
+          <button type="button" className="button ghost small" aria-label="Скрыть сообщение" onClick={clearPendingSpace}><X size={15}/></button>
+        </div>}
+        {copy && <p className="restore-banner">Локальная копия · изменения сохраняются в этом браузере</p>}
+        {!!recentTrash.length && <div className="notice trash-notice" role="status">
+          <span>{recentTrash.length === 1 ? 'Перемещено в корзину' : 'Перемещено в корзину · ' + recentTrash.length}</span>
+          <button type="button" className="button secondary small" onClick={() => restoreFromTrash(recentTrash)}>Отменить</button>
+          <button type="button" className="icon-button" aria-label="Скрыть уведомление о корзине" onClick={() => setRecentTrash([])}><X size={15}/></button>
+        </div>}
+        {pageNotice && <div className="notice" role="status"><span>{pageNotice}</span>
+          <button className="button secondary small" onClick={() => setPageNotice('')}>Закрыть</button></div>}
+        {(error || fileError) && <div className="notice" role="alert"><span>{fileError || error}</span>
+          <button className="button secondary small" onClick={() => fileError ? setFileError('') : retry()}>{fileError ? 'Закрыть' : 'Повторить'}</button></div>}
+        {recovered && <div className="notice" role="status">
+          <span>Открыта свежая облачная версия. Правки с этого устройства сохранены в резервной копии.</span>
+          <button className="button secondary small" onClick={() => exportWorkspace(recovered)}>Скачать копию</button>
+          <button className="icon-button" aria-label="Скрыть сообщение" onClick={dismissRecovery}><X size={15}/></button>
+        </div>}
+        {!page && status === 'loading' && <Startup compact />}
+        {!page && data && !pages.length && <button className="button primary" onClick={() => addPage(null)}><Plus size={16} /> Новая страница</button>}
+        {!page && !!pages.length && <section className="workspace-empty-tabs">
+          <h1>Вкладки закрыты</h1>
+          <button type="button" className="button secondary" onClick={() => closedTabs.length ? reopenTab() : addTab(firstPage?.id)}>
+            {closedTabs.length ? 'Открыть закрытую вкладку' : 'Открыть страницу'}
+          </button>
+        </section>}
+        {data && page && <>
+          {!page.cover && <PageCover change={cover => updatePage(page.id, item => ({ ...item, cover }))} />}
+          {renderHeading(page)}
+          {rowDatabase && activeRow && <div className="page-tools">
+            <details className="popover">
+              <summary className="button secondary small">Сохранить как шаблон</summary>
+              <form className="popup template-picker" onSubmit={event => {
+                event.preventDefault()
+                const form = event.currentTarget
+                const name = String(new FormData(form).get('name') ?? '').trim()
+                if (!name) return
+                const template: RecordTemplate = {
+                  id: crypto.randomUUID(), name, title: page.title, icon: page.icon, cover: page.cover,
+                  blocks: structuredClone(page.blocks), cells: { ...activeRow.cells },
+                }
+                updateDatabase(rowDatabase.id, current => ({ ...current, templates: [...(current.templates ?? []), template] }))
+                form.reset()
+                form.closest('details')?.removeAttribute('open')
+              }}>
+                <label>Название шаблона<input name="name" required maxLength={60} /></label>
+                <button className="button primary small">Сохранить шаблон</button>
+              </form>
+            </details>
+          </div>}
+          {!!children.length && <div className="children">{children.map(item =>
+            <button className="child-page" key={item.id} onClick={() => openPage(item.id)}><FileText size={17} />{titleOf(item)}<ChevronRight size={15} /></button>
+          )}</div>}
+          {page.databaseIds.filter(id => !placed.databases.has(id)).map(id => renderDatabase(id))}
+          {!!backlinks?.length && <details className="backlinks" key={page.id}>
+            <summary><ChevronRight size={14} aria-hidden="true" /> Ссылки на эту страницу <span>{backlinks.length}</span></summary>
+            <ul>{backlinks.map(reference => {
+              const Icon = itemIcon(reference.page.icon)
+              return <li key={reference.page.id}><button type="button" className="tree-page" onClick={() => {
+                openPage(reference.page.id)
+                setReveal({ pageId: reference.page.id, path: reference.path })
+              }}><Icon size={16} aria-hidden="true" /><span>{titleOf(reference.page)}</span></button></li>
+            })}</ul>
+          </details>}
+        </>}
+      </main>
+    </div>
+    {exportOpen && page && data && <PageExportDialog key={page.id} start={startExport} running={!!exports.running}
+      blockCount={exportSelection?.blocks.length}
+      close={() => { setExportOpen(false); setExportSelection(undefined) }} downloadData={exportSelection ? undefined : () => {
+        const ids = new Set([...page.databaseIds, ...blockPlacements(page.blocks).databases, rowDatabase?.id])
+        downloadJson({ page, databases: data.databases.filter(database => ids.has(database.id)), record: activeRow }, titleOf(page) + '.json')
+        setExportOpen(false)
+      }} />}
+    {preview && previewPage && previewDatabase && previewRow && <RecordPreview key={preview.pageId}
+      page={previewPage} row={previewRow} context={{ row: previewRow, page: previewPage, fields: previewDatabase.fields,
+        databases: data?.databases ?? [], pages: pageMap, scope, open: () => openPage(previewPage.id) }} fields={previewDatabase.fields.filter(field => !previewPage.hiddenPropertyIds?.includes(field.id))} scope={scope} theme={theme} mode={preview.mode}
+      resize={resizeSide} editorProps={editorLinks(previewPage)} close={() => changeSide(() => setPreview(null))} navigate={() => openPage(preview.pageId)}
+      updatePage={update => updatePage(preview.pageId, update)}
+      optionActions={optionActions(previewDatabase.id)}
+      updateCell={(fieldId, value) => setCell(previewDatabase.id, previewRow.id, fieldId, value)} />}
+    {quickDialog && pageMap.has(quickDialog.id) && <PageQuickDialog key={quickDialog.id + quickDialog.mode}
+      page={pageMap.get(quickDialog.id)!} mode={quickDialog.mode} candidates={parentsFor(quickDialog.id)}
+      close={() => setQuickDialog(null)} save={value => updatePage(quickDialog.id, item => quickDialog.mode === 'rename'
+        ? { ...item, title: value } : { ...item, parentId: value || null })} />}
+    {sidePage && <SidePage key={sidePage.id} label={titleOf(sidePage)} resize={resizeSide} close={() => changeSide(() => setSidePageId(''))} open={() => openPage(sidePage.id)}>
+      <h2>{titleOf(sidePage)}</h2>
+      <Editor page={sidePage} scope={scope} theme={theme} {...editorLinks(sidePage)} onError={setFileError}
+        onChange={blocks => updatePage(sidePage.id, item => ({ ...item, blocks }))} />
+    </SidePage>}
+    {linkDatabase && data && page?.id === linkDatabase.pageId && <LinkDatabaseDialog
+      databases={data.databases.filter(database => !page.databaseIds.includes(database.id))}
+      close={() => setLinkDatabase(null)} choose={database => {
+        updatePage(page.id, item => item.databaseIds.includes(database.id) ? item : {
+          ...item, databaseIds: [...item.databaseIds, database.id],
+          linkedViews: { ...item.linkedViews, [database.id]: (database.views ?? [DEFAULT_TABLE_VIEW]).map(view => ({ ...view })) },
+        })
+        setLinkDatabase(null)
+        linkDatabase.insert(database.id)
+      }} />}
+    {backupOpen && data && <BackupDialog scope={scope} workspace={data} close={() => setBackupOpen(false)} />}
+    {notesImportOpen && <NotesImportDialog scope={scope} close={() => setNotesImportOpen(false)}
+      merge={(archive, first, missing) => {
+        change(current => ({ ...current, pages: [...current.pages, ...archive.pages], databases: [...current.databases, ...archive.databases] }))
+        openPage(first)
+        setPageNotice(missing ? 'Импорт завершён. Не найдено вложений: ' + missing + '.' : 'Импорт завершён.')
+      }}/> }
+    {importOpen && <BuildinImport scope={scope} ready={Boolean(data)}
+      close={() => setImportOpen(false)}
+      signIn={cloud ? () => { setImportOpen(false); setCloudDialog(true) } : undefined}
+      merge={archive => change(current => mergeBuildinWorkspace(current, archive))} />}
+    {cloudDialog && <CloudDialog session={session} status={status} sync={retry} syncError={error} readRecovery={readRecovery} close={() => setCloudDialog(false)} />}
+  </div>
+}
+
+export function App() {
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    const saved = localStorage.getItem('listva-theme')
+    if (saved === 'dark' || saved === 'light') return saved
+    return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  })
+  useEffect(() => { document.documentElement.dataset.theme = theme }, [theme])
+  const [session, setSession] = useState<Session | null>(null)
+  const [ready, setReady] = useState(!cloud)
+  const [spaceId, setSpaceId] = useState(spaceFromUrl)
+  const [pendingSpace, setPendingSpace] = useState<string>()
+  const clearPendingSpace = useCallback(() => setPendingSpace(undefined), [])
+  useEffect(() => { clearPendingSpace(); clearDriveAccess() }, [session?.user.id, clearPendingSpace])
+  useEffect(() => {
+    const followSpace = () => setSpaceId(spaceFromUrl())
+    window.addEventListener('popstate', followSpace)
+    return () => window.removeEventListener('popstate', followSpace)
+  }, [])
+  function switchSpace(id: string, pending?: string) {
+    if (pending) setPendingSpace(pending)
+    history.pushState(null, '', spaceUrl(id))
+    setSpaceId(id)
+  }
+  useEffect(() => {
+    if (!cloud) return
+    const { data } = cloud.auth.onAuthStateChange((_event, next) => {
+      setSession(next)
+      setReady(true)
+    })
+    return () => data.subscription.unsubscribe()
+  }, [])
+
+  const shared = new URLSearchParams(location.search).get('share')
+  if (shared !== null) return <SharedPageView token={shared} />
+  const requestedCopy = new URLSearchParams(location.search).get('copy')
+  const copy = requestedCopy && isCopyScope(requestedCopy) ? requestedCopy : null
+  if (!ready && !copy) return <Startup />
+  const scope = copy ?? session?.user.id ?? 'local'
+  return <PageExports key={scope}><MediaScope.Provider value={scope}><WorkspaceView key={workspaceKey(scope, spaceId)} scope={scope} spaceId={copy ? MAIN_SPACE : spaceId} switchSpace={switchSpace} pendingSpace={pendingSpace} clearPendingSpace={clearPendingSpace} session={isCopyScope(scope) ? null : session} theme={theme} toggleTheme={() => {
+    const next = theme === 'dark' ? 'light' : 'dark'
+    setTheme(next)
+    localStorage.setItem('listva-theme', next)
+  }} /></MediaScope.Provider></PageExports>
+}

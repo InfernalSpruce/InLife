@@ -1,0 +1,140 @@
+import { useEffect, useRef, useState } from 'react'
+import { Check, ChevronsUpDown, Pencil, Plus, X } from 'lucide-react'
+import { LOCAL_GUIDE } from './localGuide'
+import { transferLocalFiles } from './useWorkspace'
+import type { CachedWorkspace, Workspace } from './model'
+import { createSpace, DEFAULT_SPACE_NAME, listSpaces, MAIN_SPACE, renameSpace, type Space } from './spaces'
+import { readLocal, writeLocal } from './storage'
+
+export function SpacePicker({ local, scope, activeId, ready, switching, switchError, open, setOpen, choose }: {
+  local: boolean
+  scope: string
+  activeId: string
+  ready: boolean
+  switching: boolean
+  switchError: string
+  open: boolean
+  setOpen: (open: boolean) => void
+  choose: (id: string) => Promise<void>
+}) {
+  const [spaces, setSpaces] = useState<Space[]>([{ id: MAIN_SPACE, name: DEFAULT_SPACE_NAME }])
+  const [editing, setEditing] = useState<Space | 'new' | 'device' | null>(null)
+  const [name, setName] = useState('')
+  const [deviceData, setDeviceData] = useState<Workspace>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const dialog = useRef<HTMLDialogElement>(null)
+  const input = useRef<HTMLInputElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const cacheKey = scope + ':space-list'
+
+  useEffect(() => {
+    let active = true
+    if (!local) void readLocal<Space[]>('workspaces', cacheKey).then(cached => {
+      if (active && cached) setSpaces(current => current.length > 1 ? current : cached)
+    }).catch(() => undefined)
+    if (!local && open) void readLocal<CachedWorkspace>('workspaces', 'local').then(cache => {
+      if (!active || !cache) return
+      const pages = cache.data.pages.filter(page => !page.id.startsWith(LOCAL_GUIDE)).map(page =>
+        page.parentId?.startsWith(LOCAL_GUIDE) ? { ...page, parentId: null } : page)
+      const databases = cache.data.databases.filter(database => !database.id.startsWith(LOCAL_GUIDE))
+      if (pages.length) setDeviceData({ schema: 1, pages, databases })
+    }).catch(() => undefined)
+    void listSpaces(local).then(items => {
+      if (!active) return
+      setSpaces(items)
+      if (!local) void writeLocal('workspaces', cacheKey, items).catch(() => undefined)
+    }, () => {
+      if (active && open) setError('Не удалось обновить список пространств. Доступны сохранённые в браузере.')
+    })
+    return () => { active = false }
+  }, [cacheKey, local, open])
+
+  useEffect(() => {
+    if (open && dialog.current && !dialog.current.open) dialog.current.showModal()
+  }, [open])
+  useEffect(() => { if (editing) input.current?.focus() }, [editing])
+
+  function close() {
+    setOpen(false)
+    setEditing(null)
+    setError('')
+    trigger.current?.focus()
+  }
+
+  function edit(space: Space | 'new' | 'device') {
+    setEditing(space)
+    setName(space === 'new' ? '' : space === 'device' ? 'Заметки с устройства' : space.name)
+    setError('')
+  }
+
+  async function submit() {
+    const title = name.trim()
+    if (!editing || !title || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      if (editing === 'new' || editing === 'device') {
+        const source = editing === 'device' ? deviceData : undefined
+        if (editing === 'device' && !source) return
+        if (source) await transferLocalFiles(scope, source)
+        const created = await createSpace(local, title, source && { ownerId: scope, workspace: source })
+        const next = [...spaces, created]
+        setSpaces(next)
+        if (!local) await writeLocal('workspaces', cacheKey, next).catch(() => undefined)
+        await choose(created.id)
+      } else {
+        await renameSpace(local, scope, editing.id, title)
+        const next = spaces.map(space => space.id === editing.id ? { ...space, name: title } : space)
+        setSpaces(next)
+        if (!local) await writeLocal('workspaces', cacheKey, next).catch(() => undefined)
+      }
+      setEditing(null)
+    } catch (cause) {
+      const message = cause && typeof cause === 'object' && 'message' in cause ? String(cause.message) : ''
+      setError(message ? 'Не удалось сохранить пространство. ' + message : 'Не удалось сохранить пространство.')
+    } finally { setBusy(false) }
+  }
+
+  const active = spaces.find(space => space.id === activeId)
+  return <>
+    <button ref={trigger} type="button" className="brand space-trigger" aria-haspopup="dialog" aria-expanded={open}
+      aria-label="Переключить пространство" onClick={() => { setError(''); setOpen(true) }}>
+      <img className="brand-mark inlife-mark" src="/inlife-mark.svg" width="36" height="36" alt="" />
+      <span className="space-brand-copy"><strong>InLife</strong><small>{active?.name ?? 'Пространство'}</small></span>
+      <ChevronsUpDown size={15} aria-hidden="true" />
+    </button>
+    {open && <dialog ref={dialog} onClose={close} className="cloud-dialog workspace-picker" aria-labelledby="workspaces-heading"
+      onCancel={event => { if (busy || switching) event.preventDefault() }}>
+      <header className="dialog-top">
+        <h2 id="workspaces-heading">Пространства</h2>
+        <button type="button" className="icon-button" disabled={busy || switching} aria-label="Закрыть" onClick={() => dialog.current?.close()}><X size={18}/></button>
+      </header>
+      <ul className="space-list">
+        {spaces.map(space => <li key={space.id}>
+          <button type="button" className="space-choice" aria-current={space.id === activeId ? 'true' : undefined}
+            disabled={busy || switching} onClick={() => space.id === activeId ? dialog.current?.close() : void choose(space.id)}>
+            <span>{space.name}</span>{space.id === activeId && <Check size={16} aria-hidden="true" />}
+          </button>
+          <button type="button" className="icon-button" aria-label={'Переименовать «' + space.name + '»'} disabled={busy || switching || !ready}
+            onClick={() => edit(space)}><Pencil size={15} /></button>
+        </li>)}
+      </ul>
+      {deviceData && !local && !editing && <button className="button ghost small" type="button" disabled={busy || switching}
+        onClick={() => edit('device')}>Скопировать заметки с устройства</button>}
+      {editing === 'device' && <p className="settings-empty">Страниц к копированию: {deviceData?.pages.length ?? 0}. Они попадут в отдельное облачное пространство. Локальная версия сохранится.</p>}
+      {editing ? <form className="space-form" onSubmit={event => { event.preventDefault(); void submit() }}>
+        <label htmlFor="space-name">Название пространства</label>
+        <input ref={input} id="space-name" required maxLength={70} value={name} onChange={event => setName(event.target.value)} />
+        <div>
+          <button className="button primary small" disabled={busy || !name.trim()}>{editing === 'new' ? 'Создать' : 'Сохранить'}</button>
+          <button type="button" className="button ghost small" disabled={busy} onClick={() => setEditing(null)}>Отмена</button>
+        </div>
+      </form> : <button type="button" className="button secondary small" disabled={busy || switching || !ready} onClick={() => edit('new')}>
+        <Plus size={16}/> Новое пространство
+      </button>}
+      {switching && <p role="status">Переключаем пространство…</p>}
+      {(switchError || error) && <p role="alert" className="error-text">{switchError || error}</p>}
+    </dialog>}
+  </>
+}

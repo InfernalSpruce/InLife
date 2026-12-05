@@ -1,0 +1,112 @@
+import { standaloneEmoji } from './emoji'
+import { HOME_ID, type Page, type Workspace } from './model'
+import { blockPlacements, type NoteBlock } from './editorSchema'
+
+function preparePage(page: Page, databaseIds: Set<string>, pagesById: ReadonlyMap<string, Page>): Page {
+  const imported = page.id.startsWith('buildin-')
+  let icon = page.icon
+  let cover = page.cover
+  let modified = false
+  let blocks = page.blocks
+  if (imported) {
+    for (const block of blocks.slice(0, 2)) {
+      if (block.type !== 'image' || !block.props?.url?.startsWith('listva-')) continue
+      if (block.props.name === 'Иконка' && (!icon || icon === 'file' || icon === 'table')) {
+        icon = 'image:' + block.props.url
+        blocks = blocks.filter(item => item !== block)
+      } else if (block.props.name === 'Обложка' && !cover) {
+        cover = block.props.url
+        blocks = blocks.filter(item => item !== block)
+      }
+    }
+  }
+  modified = blocks !== page.blocks
+  function visit(items: NoteBlock[]): NoteBlock[] {
+    let changed = false
+    const next = items.map(block => {
+      if (imported && block.type === 'quote' && Array.isArray(block.content)) {
+        const [marker, ...content] = block.content
+        if (typeof marker === 'object' && marker?.type === 'text' && /^\p{Extended_Pictographic}[\p{Emoji_Component}\p{Extended_Pictographic}]* $/u.test(marker.text)) {
+          changed = true
+          return { id: block.id, type: 'listvaCallout' as const, props: { ...block.props, icon: marker.text.trim() },
+            children: [{ type: 'paragraph' as const, content }, ...visit(block.children ?? [])] }
+        }
+      }
+      const children = block.children?.length ? visit(block.children) : block.children
+      if (block.type === 'heading' && (block.props?.level ?? 1) > 4) {
+        changed = true
+        block = { ...block, props: { ...block.props, level: 4 } }
+      }
+      if (block.type === 'paragraph' && !children?.length) {
+        const parts = block.content
+        const plain = typeof parts === 'string' ? parts : Array.isArray(parts) && parts.every(part =>
+          typeof part === 'string' || part.type === 'text' && !Object.keys(part.styles ?? {}).length)
+          ? parts.map(part => typeof part === 'string' ? part : 'text' in part ? part.text : '').join('') : undefined
+        const emoji = standaloneEmoji(plain)
+        if (emoji) {
+          changed = true
+          return { id: block.id, type: 'listvaEmoji' as const, props: { ...block.props, emoji } }
+        }
+      }
+      if (!Array.isArray(block.content)) {
+        if (children === block.children) return block
+        changed = true
+        return { ...block, children }
+      }
+      let converted = false
+      const content = block.content.map(part => {
+        if (typeof part !== 'object' || part === null || part.type !== 'link') return part
+        const destination = part.href.startsWith('#') ? part.href.slice(1) : ''
+        if (!pagesById.has(destination)) return part
+        converted = true
+        return { type: 'listvaPageLink' as const, props: { pageId: destination }, content: part.content }
+      })
+      if (imported && block.type === 'paragraph' && !children?.length) {
+        const parts = content.filter(part => typeof part !== 'string'
+          ? part.type !== 'text' || !!part.text.trim() : !!part.trim())
+        const only = parts.length === 1 ? parts[0] : undefined
+        if (typeof only === 'object' && only?.type === 'listvaPageLink' && only.props?.pageId && Array.isArray(only.content)) {
+          const destination = pagesById.get(only.props.pageId)
+          if (destination) {
+            const text = only.content.map(part => part.text).join('').trim()
+            changed = true
+            return { id: block.id, type: 'listvaSubpage' as const,
+              props: { pageId: destination.id, appearance: 'row', label: text === destination.title.trim() ? '' : text } }
+          }
+        }
+      }
+      if (!converted && children === block.children) return block
+      changed = true
+      return { ...block, children, content } as NoteBlock
+    })
+    return changed ? next : items
+  }
+  const normalized = visit(blocks)
+  modified ||= normalized !== blocks
+  blocks = normalized
+  const existing = blockPlacements(blocks).databases
+  const missing = page.databaseIds.filter(id => databaseIds.has(id) && !existing.has(id))
+  if (missing.length) {
+    modified = true
+    blocks = [...blocks, ...missing.map(id => ({
+      id: 'database-' + page.id + '-' + id,
+      type: 'listvaDatabase' as const, props: { databaseId: id },
+    }))]
+  }
+  return modified ? { ...page, blocks, icon, cover } : page
+}
+
+export function prepareWorkspaceBlocks(workspace: Workspace): Workspace {
+  const databaseIds = new Set(workspace.databases.map(database => database.id))
+  const pagesById = new Map(workspace.pages.map(page => [page.id, page]))
+  let changed = false
+  const retireHome = workspace.pages.some(page => page.id === HOME_ID && page.trashed === undefined && /^мо[ёе] пространство$/iu.test(page.title.trim()))
+  const pages = workspace.pages.map(page => {
+    const existing = retireHome && page.id === HOME_ID ? { ...page, trashed: true, favorite: false }
+      : retireHome && page.parentId === HOME_ID ? { ...page, parentId: null } : page
+    const prepared = preparePage(existing, databaseIds, pagesById)
+    changed ||= page !== prepared
+    return prepared
+  })
+  return changed ? { ...workspace, pages } : workspace
+}

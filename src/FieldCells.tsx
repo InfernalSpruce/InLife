@@ -1,0 +1,84 @@
+import { ArrowUpRight, Paperclip, Plus, X } from 'lucide-react'
+import { useRef, useState, type ReactNode } from 'react'
+import { decodeFile, fieldDisplayValue, type FieldContext } from './fieldValues'
+import { titleOf, type Cell, type Field, type Page } from './model'
+import { resolveFile, uploadFile } from './storage'
+import { Picker } from './CellPickers'
+
+function CellMenu({ name, caption, renderPanel }: { name: string; caption: string; renderPanel: () => ReactNode }) {
+  return <Picker label={name} preview={<><span>{caption}</span><Plus size={14}/></>}
+    renderPanel={() => <div className="field-cell-menu">{renderPanel()}</div>}/>
+}
+
+export function RelationCell({ field, value, context, update }: { field: Field; value?: Cell; context?: FieldContext; update: (value: Cell) => void }) {
+  const [query, setQuery] = useState('')
+  const ids = Array.isArray(value) ? value : []
+  const target = context?.databases.find(item => item.id === field.targetDatabaseId)
+  if (!context || !target) return <span className="cell-placeholder">Выберите связанную базу в настройках поля</span>
+  return <CellMenu name={field.name} caption={ids.filter(id => context.pages.has(id)).map(id => titleOf(context.pages.get(id))).join(', ') || 'Добавить связь'} renderPanel={() => {
+    const needle = query.trim().toLocaleLowerCase('ru')
+    const filtered: Page[] = []
+    const seen = new Set<string>()
+    for (const row of target.rows) {
+      const page = context.pages.get(row.pageId)
+      if (!page || page.trashed || seen.has(page.id) || !titleOf(page).toLocaleLowerCase('ru').includes(needle)) continue
+      seen.add(page.id)
+      filtered.push(page)
+      if (filtered.length === 61) break
+    }
+    return <>
+    <input type="search" aria-label="Найти запись" placeholder="Найти запись" value={query} onChange={event => setQuery(event.target.value)} />
+    {filtered.slice(0, 60).map(page => <button key={page.id} className="view-menu-item" type="button"
+      aria-pressed={ids.includes(page.id)} onClick={() => update(ids.includes(page.id) ? ids.filter(id => id !== page.id) : [...ids, page.id])}>{titleOf(page)}</button>)}
+    {!filtered.length && <p className="share-note">Записи не найдены.</p>}
+    {filtered.length > 60 && <p className="share-note">Уточните запрос, чтобы увидеть остальные записи.</p>}
+    </>
+  }} />
+}
+
+export function FilesCell({ field, value, scope, update }: { field: Field; value?: Cell; scope?: string; update: (value: Cell) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const files = Array.isArray(value) ? value : typeof value === 'string' && value ? [value] : []
+  const current = useRef(files)
+  current.current = files
+  if (!scope) return null
+  return <CellMenu name={field.name} caption={files.length ? files.map(value => decodeFile(value).name).join(', ') : 'Добавить файлы'} renderPanel={() => <>
+    {files.map((value, index) => {
+      const { name, source } = decodeFile(value)
+      return <div className="linked-file-row" key={value + index}>
+        <button className="view-menu-item" type="button" onClick={async () => {
+          try {
+            const url = /^listva-(file|chunks):/.test(source) ? await resolveFile(scope, source) : /^https?:\/\//i.test(source) ? source : undefined
+            if (!url) throw new Error()
+            const link = document.createElement('a')
+            link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'
+            if (/^listva-(file|chunks):/.test(source)) link.download = name
+            link.click()
+          } catch { setError('Не удалось открыть файл.') }
+        }}><Paperclip size={14}/><span>{name}</span></button>
+        <button type="button" className="icon-button" disabled={busy} aria-label={'Убрать «' + name + '»'}
+          onClick={() => update(files.filter((_, position) => position !== index))}><X size={14}/></button>
+      </div>
+    })}
+    <label className="file-cell-upload">{busy ? 'Загрузка…' : 'Загрузить файлы'}<input type="file" multiple disabled={busy} onChange={async event => {
+      const selected = [...(event.currentTarget.files ?? [])]
+      event.currentTarget.value = ''
+      if (!selected.length) return
+      setError(''); setBusy(true)
+      const results = await Promise.allSettled(selected.map(async file => JSON.stringify({ name: file.name, source: await uploadFile(scope, file) })))
+      const uploaded = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
+      if (uploaded.length) update([...current.current, ...uploaded])
+      if (uploaded.length !== results.length) setError('Некоторые файлы не загрузились.')
+      setBusy(false)
+    }}/></label>
+    {error && <p role="alert" className="share-note">{error}</p>}
+  </>} />
+}
+
+export function ComputedCell({ field, context }: { field: Field; context?: FieldContext }) {
+  if (field.kind === 'button') return context?.open
+    ? <button className="cell-picker-trigger" type="button" onClick={context.open}><ArrowUpRight size={14}/> Открыть запись</button> : null
+  const value = context && fieldDisplayValue(field, context)
+  return <span className="computed-cell" title={value === undefined ? undefined : String(value)}>{String(value ?? '—')}</span>
+}

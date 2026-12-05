@@ -1,0 +1,413 @@
+import { bookmarkUrl, previewImage, WebBookmark } from './WebBookmark'
+import { LiveEmbed, LinkedVideo } from './EmbeddedMedia'
+import { portableColumnProps } from './columnWidths'
+import { ColumnBoundaries } from './ColumnBoundaries'
+import { EmojiArtwork } from './EmojiCatalog'
+import { standaloneEmoji } from './emoji'
+import { isLiveService, liveServices, liveServiceLink, providerVideo } from './embeddedSources'
+import { codeBlockOptions } from '@blocknote/code-block'
+import { createCodeBlockSpec, createHeadingBlockSpec, createImageBlockConfig, createVideoBlockConfig, defaultProps, imageParse, videoParse } from '@blocknote/core'
+import { DriveDocument } from './DriveDocument'
+import { calendarLink, GoogleCalendar } from './GoogleCalendar'
+import { driveLink } from './driveLink'
+import { IconPicker, itemIcon } from './IconPicker'
+import { MindMap } from './MindMap'
+import type { NoteEditor } from './useBlockRange'
+import { titleOf, type Page } from './model'
+import { BlockNoteSchema, type PartialBlock } from '@blocknote/core'
+import { createReactBlockSpec, createReactInlineContentSpec, useEditorState, ImageBlock, ImageToExternalHTML, VideoBlock, VideoToExternalHTML } from '@blocknote/react'
+import { FileText, Table2 } from 'lucide-react'
+import { createContext, lazy, Suspense, useContext, useEffect, useRef, type ReactNode } from 'react'
+
+export type PageLinkStyle = { appearance: string; showIcon: boolean; showCover: boolean; label?: string; description?: string; cardColor?: string; coverLayout?: string; dimCover?: boolean }
+
+export const PageBlocks = createContext<{
+  publicView?: boolean
+  readOnly?: boolean
+  scope?: string
+  chooseEmoji?: (id: string) => void
+  sharedChecks?: { values: Record<string, boolean>; change: (id: string, value: boolean) => void }
+  pageHref?: (id: string) => string
+  openPage?: (id: string) => void
+  getPage?: (id: string) => Page | undefined
+  updateIcon?: (id: string, icon: string) => void
+  renderDatabase?: (id: string) => ReactNode
+  renderPageLink?: (id: string, style: PageLinkStyle, change?: (props: Partial<PageLinkStyle>) => void) => ReactNode
+}>({})
+
+const driveBlock = createReactBlockSpec({
+  type: 'listvaDrive', content: 'none',
+  propSchema: { url: { default: '' }, name: { default: '' }, mimeType: { default: '' }, width: { default: 0 }, height: { default: 460 } },
+}, {
+  render: ({ block, editor }) => {
+    const { readOnly, publicView, scope } = useContext(PageBlocks)
+    return <DriveDocument file={block.props} readOnly={!!readOnly} publicView={!!publicView} scope={scope ?? 'local'}
+      update={props => editor.updateBlock(block, { props })}/>
+  },
+  toExternalHTML: ({ block }) => {
+    const link = driveLink(block.props.url)
+    return <div data-inlife-drive={link?.original ?? ''} data-name={block.props.name} data-mime={block.props.mimeType}
+      data-drive-width={block.props.width} data-drive-height={block.props.height}>
+      {link ? <a href={link.original}>{block.props.name || 'Документ Google Диска'}</a> : 'Google Диск'}
+    </div>
+  },
+  parse: element => {
+    const link = driveLink(element.dataset.inlifeDrive ?? '')
+    if (!link) return
+    return { url: link.original, name: (element.dataset.name ?? '').slice(0, 150), mimeType: element.dataset.mime || link.mimeType,
+      width: Math.max(0, Math.min(2560, Number(element.dataset.driveWidth) || 0)),
+      height: Math.max(220, Math.min(1200, Number(element.dataset.driveHeight) || 460)) }
+  },
+})
+
+const calendarBlock = createReactBlockSpec({
+  type: 'listvaCalendar', content: 'none', propSchema: { url: { default: '' }, name: { default: '' } },
+}, {
+  render: ({ block, editor }) => {
+    const { readOnly, publicView } = useContext(PageBlocks)
+    return <GoogleCalendar file={block.props} readOnly={!!readOnly} publicView={!!publicView}
+      update={props => editor.updateBlock(block, { props })}/>
+  },
+  toExternalHTML: ({ block }) => {
+    const url = calendarLink(block.props.url)?.href
+    return <div data-inlife-calendar={url ?? ''} data-name={block.props.name}>
+      {url ? <a href={url}>{block.props.name || 'Google Календарь'}</a> : 'Google Календарь'}
+    </div>
+  },
+  parse: element => {
+    const url = calendarLink(element.dataset.inlifeCalendar ?? '')?.href
+    return url ? { url, name: (element.dataset.name ?? '').slice(0, 150) } : undefined
+  },
+})
+
+const imageBlock = createReactBlockSpec(createImageBlockConfig, config => ({
+  meta: { fileBlockAccept: ['image/*'] },
+  runsBefore: ['file'],
+  parse: imageParse(config),
+  render: props => <ImageBlock key={props.block.props.previewWidth} {...props}/>,
+  toExternalHTML: ImageToExternalHTML,
+}))
+
+const videoBlock = createReactBlockSpec(createVideoBlockConfig, config => ({
+  meta: { fileBlockAccept: ['video/*'] },
+  runsBefore: ['file'],
+  parse: element => {
+    const url = element.dataset.inlifeVideo
+    return url && providerVideo(url) ? { url, name: element.dataset.name ?? '', caption: element.dataset.caption ?? '',
+      previewWidth: Number(element.dataset.width) || undefined, showPreview: element.dataset.preview !== 'false' } : videoParse(config)(element)
+  },
+  render: props => {
+    const { readOnly, publicView } = useContext(PageBlocks)
+    const source = providerVideo(props.block.props.url)
+    return source ? <LinkedVideo source={source} original={props.block.props.url} caption={props.block.props.caption}
+      name={props.block.props.name} width={props.block.props.previewWidth ?? 0} showPreview={props.block.props.showPreview}
+      readOnly={!!readOnly && (!publicView || source.privateLink)}
+      resize={readOnly ? undefined : previewWidth => props.editor.updateBlock(props.block, { props: { previewWidth } })}/>
+      : <VideoBlock key={props.block.props.previewWidth} {...props}/>
+  },
+  toExternalHTML: props => {
+    const { url, name, caption, previewWidth, showPreview } = props.block.props
+    return providerVideo(url) ? <div data-inlife-video={url} data-name={name} data-caption={caption}
+      data-width={previewWidth} data-preview={String(showPreview)}><a href={url}>{name || url}</a></div>
+      : <VideoToExternalHTML {...props}/>
+  },
+}))
+
+const liveEmbedBlock = createReactBlockSpec({
+  type: 'listvaLiveEmbed', content: 'none',
+  propSchema: { service: { default: 'figma' }, url: { default: '' }, name: { default: '' } },
+}, {
+  render: ({ block }) => {
+    const { readOnly, publicView } = useContext(PageBlocks)
+    const { service, url, name } = block.props
+    if (!isLiveService(service)) return null
+    if (publicView && service !== 'spotify') return <p>Файл {liveServices[service].name} доступен в рабочем пространстве.</p>
+    return <LiveEmbed service={service} url={url} name={name} readOnly={!!readOnly && !publicView}/>
+  },
+  toExternalHTML: ({ block }) => {
+    const { service, url, name } = block.props
+    const link = liveServiceLink(service, url)
+    return <div data-inlife-live={service} data-url={link?.original ?? ''} data-name={name}>
+      {link && <a href={link.original}>{name || service}</a>}
+    </div>
+  },
+  parse: element => {
+    const service = element.dataset.inlifeLive ?? ''
+    const link = liveServiceLink(service, element.dataset.url ?? '')
+    return link ? { service, url: link.original, name: (element.dataset.name ?? '').slice(0, 120) } : undefined
+  },
+})
+
+const bookmarkBlock = createReactBlockSpec({
+  type: 'listvaBookmark', content: 'none',
+  propSchema: { url: { default: '' }, title: { default: '' }, description: { default: '' }, image: { default: '' }, style: { default: 'wide' } },
+}, {
+  render: ({ block, editor }) => {
+    const { readOnly } = useContext(PageBlocks)
+    return <WebBookmark value={block.props} readOnly={!!readOnly} update={props => editor.updateBlock(block, { props })}/>
+  },
+  toExternalHTML: ({ block }) => {
+    const { url, title, description, image, style } = block.props
+    return <div data-inlife-bookmark={url} data-title={title} data-description={description} data-image={image} data-style={style}>
+      <a href={bookmarkUrl(url)?.href}>{title || url}</a>
+    </div>
+  },
+  parse: element => {
+    const url = bookmarkUrl(element.dataset.inlifeBookmark ?? '')
+    if (!url) return
+    return { url: url.href, title: (element.dataset.title ?? '').slice(0, 180),
+      description: (element.dataset.description ?? '').slice(0, 320), image: previewImage(element.dataset.image ?? ''),
+      style: element.dataset.style === 'card' ? 'card' : 'wide' }
+  },
+})
+
+const syncedBlock = createReactBlockSpec({
+  type: 'listvaSynced', content: 'none', propSchema: { syncId: { default: '' } },
+}, {
+  render: () => <div className="synced-header" contentEditable={false} aria-hidden="true"/>,
+  toExternalHTML: ({ block }) => <div data-inlife-synced={block.props.syncId}>Синхро-блок</div>,
+  parse: element => /^[0-9a-f-]{36}$/i.test(element.dataset.inlifeSynced ?? '') ? { syncId: element.dataset.inlifeSynced! } : undefined,
+})
+
+const databaseBlock = createReactBlockSpec({
+  type: 'listvaDatabase', propSchema: { databaseId: { default: '' } }, content: 'none',
+}, {
+  render: ({ block }) => {
+    const { renderDatabase } = useContext(PageBlocks)
+    const container = useRef<HTMLDivElement>(null)
+    useEffect(() => {
+      const element = container.current
+      if (!element) return
+      const keepControlFocus = (event: MouseEvent) => {
+        event.stopPropagation()
+      }
+      element.addEventListener('mousedown', keepControlFocus)
+      return () => element.removeEventListener('mousedown', keepControlFocus)
+    }, [])
+    return <div ref={container} className="embedded-database" contentEditable={false}>
+      {renderDatabase?.(block.props.databaseId) ?? <span><Table2 size={16} aria-hidden="true" /> База данных</span>}
+    </div>
+  },
+  meta: { selectable: false },
+  toExternalHTML: ({ block }) => <div data-listva-database={block.props.databaseId}>База данных</div>,
+  parse: element => element.dataset.listvaDatabase ? { databaseId: element.dataset.listvaDatabase } : undefined,
+})
+
+const subpageBlock = createReactBlockSpec({
+  type: 'listvaSubpage', propSchema: { pageId: { default: '' }, appearance: { default: 'row' },
+    showIcon: { default: true }, showCover: { default: true }, label: { default: '' }, description: { default: '' },
+    cardColor: { default: 'default' }, coverLayout: { default: 'split' }, dimCover: { default: false } }, content: 'none',
+}, {
+  render: ({ block, editor }) => {
+    const { renderPageLink, readOnly } = useContext(PageBlocks)
+    return <div className="page-link-block-wrapper" contentEditable={false}>{renderPageLink?.(block.props.pageId, block.props,
+      readOnly ? undefined : props => editor.updateBlock(block, { props }))
+      ?? <a href={'#' + block.props.pageId} className="child-page"><FileText size={16} aria-hidden="true" /> Подстраница</a>}</div>
+  },
+  toExternalHTML: ({ block }) => <div data-listva-page-block={block.props.pageId} data-page-link-format={block.props.appearance}
+    data-page-link-icon={String(block.props.showIcon)} data-page-link-cover={String(block.props.showCover)} data-page-link-label={block.props.label} data-page-link-description={block.props.description} data-page-link-color={block.props.cardColor}
+    data-page-link-layout={block.props.coverLayout} data-page-link-dim={String(block.props.dimCover)}>
+    <a href={'#' + block.props.pageId}>{block.props.label || 'Страница'}</a></div>,
+  parse: element => element.dataset.listvaPageBlock ? { pageId: element.dataset.listvaPageBlock,
+    appearance: element.dataset.pageLinkFormat || 'row', showIcon: element.dataset.pageLinkIcon !== 'false',
+    showCover: element.dataset.pageLinkCover !== 'false', label: element.dataset.pageLinkLabel ?? '',
+    description: element.dataset.pageLinkDescription ?? '', cardColor: element.dataset.pageLinkColor ?? 'default',
+    coverLayout: element.dataset.pageLinkLayout ?? 'split', dimCover: element.dataset.pageLinkDim === 'true' } : undefined,
+})
+
+const inlineEmoji = createReactInlineContentSpec({
+  type: 'listvaInlineEmoji', propSchema: { emoji: { default: '😀' } }, content: 'none',
+}, {
+  render: ({ inlineContent }) => <EmojiArtwork emoji={inlineContent.props.emoji} />,
+  toExternalHTML: ({ inlineContent }) => <span data-inlife-inline-emoji={inlineContent.props.emoji}>{inlineContent.props.emoji}</span>,
+  parse: element => {
+    const emoji = standaloneEmoji(element.dataset.inlifeInlineEmoji)
+    return emoji ? { emoji } : undefined
+  },
+})
+
+const pageLink = createReactInlineContentSpec({
+  type: 'listvaPageLink', propSchema: { pageId: { default: '' } }, content: 'styled',
+}, {
+  render: ({ inlineContent, contentRef }) => {
+    const { getPage, updateIcon, pageHref, openPage } = useContext(PageBlocks)
+    const page = getPage?.(inlineContent.props.pageId)
+    return <span className="inline-page-reference">
+      {page?.icon && updateIcon && <span contentEditable={false} onMouseDown={event => event.stopPropagation()}>
+        <IconPicker value={page.icon} fallback="file" className="inline-page-icon" size={16}
+          label={'Изменить иконку страницы «' + titleOf(page) + '»'} onChange={icon => updateIcon(page.id, icon)} />
+      </span>}
+      <a href={pageHref?.(inlineContent.props.pageId) ?? '#' + inlineContent.props.pageId} ref={contentRef} title="Перейти на страницу" onClick={event => {
+        event.stopPropagation()
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
+          (event.detail > 0 && window.getSelection()?.isCollapsed === false)) return
+        event.preventDefault()
+        if (openPage) openPage(inlineContent.props.pageId)
+        else window.location.hash = inlineContent.props.pageId
+      }} />
+    </span>
+  },
+  toExternalHTML: ({ inlineContent, contentRef }) =>
+    <span data-listva-page={inlineContent.props.pageId}><a href={'#' + inlineContent.props.pageId} ref={contentRef} /></span>,
+  parse: element => element.dataset.listvaPage ? { pageId: element.dataset.listvaPage } : undefined,
+})
+
+const calloutBlock = createReactBlockSpec({
+  type: 'listvaCallout', propSchema: { ...defaultProps, icon: { default: '💡' } }, content: 'none',
+}, {
+  render: ({ block, editor }) => {
+    const { publicView } = useContext(PageBlocks)
+    const Icon = itemIcon(block.props.icon, 'idea')
+    return <div className="callout-marker" data-callout-tone={block.props.backgroundColor} contentEditable={false}>
+    {publicView ? <span className="callout-icon"><Icon size={26} aria-hidden="true"/></span>
+      : <IconPicker value={block.props.icon} fallback="idea" className="callout-icon" size={26} label="Выбрать иконку акцентного блока"
+        onChange={icon => editor.updateBlock(block, { props: { icon } })} />}
+    {!publicView && !block.children.length && <button className="callout-write" type="button" onClick={() => {
+      const updated = (editor as unknown as NoteEditor).updateBlock(block.id, { children: [{ type: 'paragraph' }] })
+      editor.setTextCursorPosition(updated.children[0])
+      editor.focus()
+    }}>Добавить текст</button>}
+    </div>
+  },
+  toExternalHTML: ({ block }) => <div data-listva-callout={block.props.icon} data-callout-background={block.props.backgroundColor}>
+    {block.props.icon}</div>,
+  parse: element => element.hasAttribute('data-listva-callout') ? { icon: element.dataset.listvaCallout || '💡',
+    backgroundColor: element.dataset.calloutBackground || 'default' } : undefined,
+})
+
+const FormulaPreview = lazy(() => import('./FormulaPreview'))
+
+const formulaBlock = createReactBlockSpec({
+  type: 'listvaFormula', propSchema: { ...defaultProps }, content: 'inline',
+}, {
+  render: ({ block, contentRef, editor }) => {
+    const source = block.content.map(part => 'text' in part ? part.text : '').join('')
+    return <div className="formula-block">
+      <button type="button" className="formula-preview" contentEditable={false} aria-label="Редактировать формулу"
+        onClick={() => { editor.setTextCursorPosition(block, 'end'); editor.focus() }}>
+        {source ? <Suspense fallback={source}><FormulaPreview source={source} /></Suspense> : 'Введите формулу LaTeX'}
+      </button>
+      <div className="formula-source" ref={contentRef} />
+    </div>
+  },
+  toExternalHTML: ({ contentRef }) => <code data-listva-formula="" ref={contentRef} />,
+  parse: element => element.hasAttribute('data-listva-formula') ? {} : undefined,
+})
+
+const mindMapBlock = createReactBlockSpec({
+  type: 'listvaMindMap', propSchema: { ...defaultProps, height: { default: 300 } }, content: 'inline',
+}, {
+  render: ({ block, contentRef, editor }) => {
+    const { readOnly } = useContext(PageBlocks)
+    return <MindMap block={block} editor={editor as unknown as NoteEditor} contentRef={contentRef} readOnly={!!readOnly}/>
+  },
+  toExternalHTML: ({ block, contentRef }) => <div data-listva-mind-map={block.props.height} ref={contentRef} />,
+  parse: element => element.hasAttribute('data-listva-mind-map') ? { height: Number(element.dataset.listvaMindMap) || 300 } : undefined,
+})
+
+const columnsSpec = createReactBlockSpec({
+  type: 'listvaColumns', propSchema: { widths: { default: '' } }, content: 'none',
+}, {
+  render: ({ block, editor }) => {
+    const { readOnly } = useContext(PageBlocks)
+    const ids = useEditorState({
+      editor, on: 'change',
+      selector: ({ editor }) => (block.id ? editor?.getBlock(block.id)?.children ?? block.children : block.children).map(item => item.id),
+    })
+    return <ColumnBoundaries ids={ids ?? []} stored={block.props.widths}
+      resize={readOnly ? undefined : widths => editor.updateBlock(block, { props: { widths } })}
+      unwrap={readOnly ? undefined : () => {
+        const tools = editor as unknown as NoteEditor
+        const current = tools.getBlock(block.id)
+        if (!current) return
+        const children = current.children.flatMap(column => column.children)
+        tools.replaceBlocks([current], children.length ? children : [{ type: 'paragraph' }])
+      }} />
+  },
+  toExternalHTML: ({ block }) => <div data-listva-column="listvaColumns" data-column-widths={(portableColumnProps(block) as { widths?: string } | undefined)?.widths ?? ''} />,
+  parse: element => element.dataset.listvaColumn === 'listvaColumns'
+    ? { widths: (element.dataset.columnWidths ?? '').slice(0, 1000) } : undefined,
+})
+const columnSpec = createReactBlockSpec({ type: 'listvaColumn', propSchema: {}, content: 'none' }, {
+  render: () => <div contentEditable={false} />,
+  toExternalHTML: () => <div data-listva-column="listvaColumn" />,
+  parse: element => element.dataset.listvaColumn === 'listvaColumn' ? {} : undefined,
+})
+
+const sharedCheckBlock = createReactBlockSpec({
+  type: 'listvaSharedCheck', propSchema: { ...defaultProps, checked: { default: false } }, content: 'inline',
+}, {
+  render: ({ block, contentRef }) => {
+    const { sharedChecks } = useContext(PageBlocks)
+    const checked = sharedChecks?.values[block.id] ?? block.props.checked
+    const label = block.content.map(part => 'text' in part ? part.text
+      : 'content' in part ? typeof part.content === 'string' ? part.content : part.content?.map(text => text.text).join('') ?? '' : '').join('')
+    return <div className="shared-check" data-checked={checked}>
+      <label className="shared-check-target" contentEditable={false}>
+        <input type="checkbox" checked={checked} aria-label={label || 'Отметить задачу'}
+          onChange={event => sharedChecks?.change(block.id, event.currentTarget.checked)} />
+      </label>
+      <p className="shared-check-text" ref={contentRef}/>
+    </div>
+  },
+})
+
+const emojiBlock = createReactBlockSpec({
+  type: 'listvaEmoji', propSchema: { ...defaultProps, emoji: { default: '😀' } }, content: 'none',
+}, {
+  parse: element => {
+    const emoji = standaloneEmoji(element.dataset.inlifeEmoji)
+    return emoji ? { emoji } : undefined
+  },
+  render: ({ block }) => {
+    const { chooseEmoji } = useContext(PageBlocks)
+    return <div className="emoji-block">{chooseEmoji
+      ? <button className="emoji-block-button" type="button" contentEditable={false} aria-label="Заменить эмодзи"
+          onMouseDown={event => event.preventDefault()} onClick={() => chooseEmoji(block.id)}>
+          <EmojiArtwork emoji={block.props.emoji} size={26} />
+        </button>
+      : <EmojiArtwork emoji={block.props.emoji} size={26} />}</div>
+  },
+  toExternalHTML: ({ block }) => <span data-inlife-emoji={block.props.emoji}>{block.props.emoji}</span>,
+})
+
+export const editorSchema = BlockNoteSchema.create().extend({ blockSpecs: {
+  heading: createHeadingBlockSpec({ levels: [1, 2, 3, 4], allowToggleHeadings: true }),
+  codeBlock: createCodeBlockSpec({ ...codeBlockOptions, defaultLanguage: 'text', indentLineWithTab: true,
+    supportedLanguages: { ...codeBlockOptions.supportedLanguages, text: { ...codeBlockOptions.supportedLanguages.text, name: 'Обычный текст' } } }),
+  listvaEmoji: emojiBlock(),
+  listvaSharedCheck: sharedCheckBlock(),
+  listvaMindMap: mindMapBlock(),
+  listvaFormula: formulaBlock(),
+  listvaColumns: columnsSpec(),
+  listvaColumn: columnSpec(),
+  listvaDatabase: databaseBlock(),
+  listvaDrive: driveBlock(),
+  listvaCalendar: calendarBlock(),
+  listvaLiveEmbed: liveEmbedBlock(),
+  video: videoBlock(),
+  image: imageBlock(),
+  listvaCallout: calloutBlock(),
+  listvaSynced: syncedBlock(),
+  listvaBookmark: bookmarkBlock(),
+  listvaSubpage: subpageBlock(),
+}, inlineContentSpecs: { listvaPageLink: pageLink, listvaInlineEmoji: inlineEmoji } })
+export type NoteBlock = PartialBlock<typeof editorSchema.blockSchema, typeof editorSchema.inlineContentSchema, typeof editorSchema.styleSchema>
+
+export function blockPlacements(blocks: NoteBlock[]) {
+  const databases = new Set<string>()
+  const pages = new Set<string>()
+  const visit = (items: NoteBlock[]) => {
+    for (const block of items) {
+      if (block.type === 'listvaDatabase' && block.props?.databaseId) databases.add(block.props.databaseId)
+      if (block.type === 'listvaSubpage' && block.props?.pageId) pages.add(block.props.pageId)
+      if (Array.isArray(block.content)) for (const part of block.content) {
+        if (typeof part === 'object' && part !== null && part.type === 'listvaPageLink' && part.props?.pageId) pages.add(part.props.pageId)
+        if (typeof part === 'object' && part !== null && part.type === 'link' && part.href.startsWith('#')) pages.add(part.href.slice(1))
+      }
+      if (block.children?.length) visit(block.children)
+    }
+  }
+  visit(blocks)
+  return { databases, pages }
+}

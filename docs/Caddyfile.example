@@ -1,0 +1,14 @@
+notes.example.com {
+  import /srv/inlife/deploy/caddy-security.caddy
+  handle /api/bookmark-preview {
+    request_body {
+      max_size 4KB
+    }
+    reverse_proxy 127.0.0.1:8787
+  }
+  handle {
+    root * /srv/inlife/dist
+    encode zstd gzip
+    file_server
+  }
+}

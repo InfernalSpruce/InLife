@@ -1,0 +1,231 @@
+import { isCoverPreset } from './coverPresets'
+import { boardGroups } from './boardGroups'
+import { liveServiceLink, providerVideo } from './embeddedSources'
+import { bookmarkUrl, previewImage } from './WebBookmark'
+import { localDateKey } from './calendarDates'
+import { DEFAULT_TABLE_VIEW, isChoice, migrateStatusFields, titleOf, type Database, type Page, type Workspace } from './model'
+import { filterPlan, filterRules, matchesFilter, matchesFilterPlan } from './databaseRules'
+import { computedKinds, decodeFile, fieldDisplayValue, recordFieldValue } from './fieldValues'
+import { visibleWorkspacePages } from './pageBranches'
+
+export const SHARE_VISIBILITY_VERSION = 3
+
+export type Presentation = { outline: boolean; path: boolean; download: boolean }
+export const defaultPresentation: Presentation = { outline: false, path: true, download: false }
+export type PublishedDocument = {
+  version: 2; visibilityVersion?: number; revision: number; syncId: string; root: string; pages: Page[]
+  databases: Database[]; presentation: Presentation
+}
+
+function privateExternalUrl(value: unknown) {
+  if (typeof value !== 'string') return false
+  try {
+    const url = new URL(value)
+    if (url.username || url.password || providerVideo(value)?.privateLink) return true
+    const secrets = /^(?:access[_-]?token|refresh[_-]?token|token|password|authkey|resourcekey|signature|sig|x-amz-.+|x-goog-.+|key-pair-id)$/i
+    return Array.from(url.searchParams.keys()).some(key => secrets.test(key)) ||
+      Array.from(new URLSearchParams(url.hash.slice(1)).keys()).some(key => secrets.test(key))
+  } catch { return false }
+}
+
+export function publicMedia(value: unknown) {
+  if (typeof value !== 'string') return undefined
+  if (isCoverPreset(value)) return value
+  try {
+    const url = new URL(value)
+    if (url.protocol === 'https:' && !privateExternalUrl(value)) return url.href
+  } catch { return undefined }
+}
+
+export function publishedDocument(workspace: Workspace, root: string, includeChildren: boolean,
+  presentation: Presentation, revision: number): PublishedDocument {
+  const { pages, databases } = migrateStatusFields(workspace)
+  const today = localDateKey()
+  const byId = new Map(visibleWorkspacePages(pages).map(page => [page.id, page]))
+  const included = new Set<string>()
+  if (byId.has(root)) included.add(root)
+  const children = new Map<string, string[]>()
+  if (includeChildren) {
+    for (const page of byId.values()) if (page.parentId) {
+      const siblings = children.get(page.parentId) ?? []
+      siblings.push(page.id)
+      children.set(page.parentId, siblings)
+    }
+    for (const id of included) for (const child of children.get(id) ?? []) included.add(child)
+  }
+  const databaseViews = new Map<string, NonNullable<Database['views']>>()
+  for (const id of included) {
+    const page = byId.get(id)!
+    const ids = new Set(page.databaseIds)
+    function collect(blocks: Page['blocks']) {
+      for (const block of blocks) {
+        if (block.type === 'listvaDatabase' && block.props?.databaseId) ids.add(block.props.databaseId)
+        if (block.children) collect(block.children)
+      }
+    }
+    collect(page.blocks)
+    for (const databaseId of ids) {
+      const database = databases.find(item => item.id === databaseId)
+      if (!database) continue
+      const views = page.linkedViews?.[databaseId] ?? database.views
+      databaseViews.set(databaseId, [...(databaseViews.get(databaseId) ?? []), ...(views?.length ? views : [DEFAULT_TABLE_VIEW])])
+    }
+  }
+  const related = new Map<string, string>()
+  const fieldIdsByDatabase = new Map<string, Set<string>>()
+  const publicDatabases = databases.flatMap<Database>(database => {
+    const views = databaseViews.get(database.id)
+    if (!views) return []
+    const fields = database.fields.filter(field => views.some(view => !view.hiddenFieldIds?.includes(field.id)))
+      .filter(field => field.kind !== 'created-by' && field.kind !== 'edited-by')
+    const allowed = new Set(['title', ...fields.map(field => field.id)])
+    fieldIdsByDatabase.set(database.id, allowed)
+    const fieldMap = new Map(database.fields.map(field => [field.id, field]))
+    const groupFields = database.fields.filter(field => isChoice(field.kind) || ['date', 'checkbox', 'text', 'number'].includes(field.kind))
+    const plans = views.map(view => {
+      const layout = view.layout ?? 'table'
+      const grouping = view.boardGroup
+      const groupedBy = groupFields.find(field => field.id === (grouping?.fieldId ?? (layout === 'board' ? view.displayFieldId : undefined)))
+        ?? (layout === 'board' ? groupFields.find(field => isChoice(field.kind)) ?? groupFields[0] : undefined)
+      const subgroup = layout === 'board' ? groupFields.find(field => field.id === view.boardSubgroup?.fieldId && field.id !== groupedBy?.id) : undefined
+      const hasHidden = (layout === 'table' || layout === 'board') && (!!grouping?.hiddenKeys?.length || !!subgroup && !!view.boardSubgroup?.hiddenKeys?.length)
+      let visible: Set<string> | undefined
+      if (hasHidden) {
+        const entries = (items: Database['rows'], field: NonNullable<typeof groupedBy>, options: typeof grouping) =>
+          boardGroups(items, field, options).filter(group => !options?.hiddenKeys?.includes(group.key)).flatMap(group => group.rows)
+        const rows = subgroup ? entries(database.rows, subgroup, view.boardSubgroup) : database.rows
+        visible = new Set((groupedBy ? entries(rows, groupedBy, grouping) : rows).map(row => row.id))
+      }
+      const filters = view.filtersEnabled === false ? { rules: [], groups: [] }
+        : filterPlan(filterRules(view), view.filterGroups ?? [], id => id === 'title' ? 'text' : fieldMap.get(id)?.kind, today)
+      return { view, filters, visible }
+    })
+    const rows = database.rows.flatMap(row => {
+      const page = byId.get(row.pageId)
+      if (!page) return []
+      const context = { row, page, fields: database.fields, databases, pages: byId, scope: 'local' }
+      if (!plans.some(({ view, filters, visible }) => {
+        if (visible && !visible.has(row.id)) return false
+        return matchesFilterPlan(filters, view.filterMode, rule => {
+          if (rule.fieldId === 'title') return matchesFilter(rule, page.title, 'text')
+          const field = fieldMap.get(rule.fieldId)!
+          const value = computedKinds.has(field.kind) ? recordFieldValue(field, context) : fieldDisplayValue(field, context)
+          return matchesFilter(rule, value, field.kind)
+        })
+      })) return []
+      related.set(row.pageId, database.id)
+      return [{ ...row, cells: Object.fromEntries(fields.flatMap(field => {
+        const value = row.cells[field.id]
+        if (field.kind === 'relation' || computedKinds.has(field.kind)) {
+          const displayed = field.kind === 'relation' ? (Array.isArray(value) ? value.filter(id => included.has(id))
+            .map(id => titleOf(byId.get(id))).join(', ') : undefined)
+            : field.kind === 'rollup' ? undefined : recordFieldValue(field, context)
+          return displayed == null ? [] : [[field.id, displayed]]
+        }
+        if (field.kind === 'files') return [[field.id, (Array.isArray(value) ? value : typeof value === 'string' ? [value] : []).flatMap(entry => {
+          const { name, source } = decodeFile(entry)
+          const url = publicMedia(source)
+          return url ? [JSON.stringify({ name, source: url })] : []
+        })]]
+        if (typeof value === 'string' && privateExternalUrl(value)) return []
+        return value === undefined ? [] : [[field.id, value]]
+      })) }]
+    })
+    const rowIds = new Set(rows.map(row => row.id))
+    return [{
+      id: database.id, name: database.name, titleFieldName: database.titleFieldName, titleIcon: publicIcon(database.titleIcon),
+      fields: fields.map(({ targetDatabaseId: _target, rollupFieldId: _rollup, relationId: _relation, expression: _expression, ...field }) => ({
+        ...field, icon: publicIcon(field.icon), kind: field.kind === 'relation' || field.kind === 'id' ? 'text'
+          : field.kind === 'formula' || field.kind === 'rollup' ? 'number' : field.kind,
+      })),
+      rows: rows.map(row => row.parentRowId && !rowIds.has(row.parentRowId) ? { ...row, parentRowId: undefined } : row),
+      views: [...new Map(views.map(view => [view.id, filteredView(view, allowed)])).values()],
+    }]
+  })
+  const publicIds = new Set([...included, ...related.keys()])
+  const databaseIds = new Set(publicDatabases.map(database => database.id))
+
+  function sanitize(blocks: Page['blocks'], allowDatabases: boolean): Page['blocks'] {
+    return blocks.flatMap<Page['blocks'][number]>(block => {
+      if (block.type === 'listvaCalendar') return [{ id: block.id, type: 'paragraph', content: 'Google Календарь доступен в личном пространстве.' }]
+      if (block.type === 'listvaDrive') return [{
+        id: block.id, type: 'paragraph', content: 'Документ Google Диска доступен в личном пространстве.',
+      }]
+      if (block.type === 'listvaLiveEmbed' && block.props?.service !== 'spotify') return [{
+        id: block.id, type: 'paragraph', content: 'Файл доступен в рабочем пространстве.',
+      }]
+      if (block.props && 'url' in block.props && privateExternalUrl(block.props.url)) return [{
+        id: block.id, type: 'paragraph', content: 'Внешняя ссылка с ограниченным доступом.',
+      }]
+      const props: Record<string, unknown> = { ...block.props }
+      if (block.type === 'listvaLiveEmbed') props.url = liveServiceLink(block.props?.service ?? '', block.props?.url ?? '')?.original ?? ''
+      if (block.type === 'listvaSubpage' && (!block.props?.pageId || !publicIds.has(block.props.pageId))) return []
+      if (block.type === 'listvaDatabase' && (!allowDatabases || !block.props?.databaseId || !databaseIds.has(block.props.databaseId))) return []
+      if (block.type === 'listvaBookmark') {
+        props.url = bookmarkUrl(block.props?.url ?? '')?.href ?? ''
+        props.image = publicMedia(previewImage(block.props?.image ?? '')) ?? ''
+      } else if ('url' in props) props.url = publicMedia(props.url) ?? ''
+      if (block.type === 'listvaSynced') delete props.syncId
+      if ('icon' in props) props.icon = publicIcon(typeof props.icon === 'string' ? props.icon : undefined) ?? 'file'
+      const content = Array.isArray(block.content) ? block.content.flatMap<unknown>(part => {
+        if (typeof part !== 'object' || part === null) return [part]
+        if (part.type === 'listvaPageLink' && (!part.props?.pageId || !publicIds.has(part.props.pageId))) return part.content ?? []
+        if (part.type === 'link') {
+          if (privateExternalUrl(part.href)) return [{ type: 'text', text: 'Внешняя ссылка с ограниченным доступом', styles: {} }]
+          const target = byId.get(part.href.slice(1))
+          if (!(part.href.startsWith('#') ? target && publicIds.has(target.id) : /^(https?:\/\/|mailto:|tel:)/i.test(part.href))) return part.content
+        }
+        return [part]
+      }) : block.content
+      return [{ ...block, props, content, children: block.children && sanitize(block.children, allowDatabases) } as Page['blocks'][number]]
+    })
+  }
+  return {
+    version: 2, visibilityVersion: SHARE_VISIBILITY_VERSION, revision, syncId: crypto.randomUUID(), root, presentation, databases: publicDatabases,
+    pages: [...publicIds].map(id => {
+      const page = byId.get(id)!
+      const allowDatabases = included.has(id)
+      const linkedViews = allowDatabases && page.linkedViews ? Object.fromEntries(Object.entries(page.linkedViews)
+        .flatMap(([databaseId, views]) => {
+          const fields = fieldIdsByDatabase.get(databaseId)
+          return fields ? [[databaseId, views.map(view => filteredView(view, fields))]] : []
+        })) : undefined
+      return { id, title: page.title, icon: publicIcon(page.icon) ?? 'file', cover: publicMedia(page.cover),
+        parentId: id !== root && page.parentId && included.has(page.parentId) ? page.parentId : null,
+        fullWidth: page.fullWidth, smallText: page.smallText, font: page.font, databaseIds: [], linkedViews,
+        blocks: sanitize(page.blocks, allowDatabases),
+      }
+    }),
+  }
+}
+
+function filteredView(view: NonNullable<Database['views']>[number], fields: Set<string>) {
+  const keep = (rule: { fieldId: string }) => fields.has(rule.fieldId)
+  const columnCalculations = view.columnCalculations && Object.fromEntries(
+    Object.entries(view.columnCalculations).filter(([id]) => fields.has(id)),
+  )
+  const boardGroup = view.boardGroup?.fieldId && fields.has(view.boardGroup.fieldId) ? view.boardGroup : undefined
+  const boardSubgroup = view.boardSubgroup?.fieldId && fields.has(view.boardSubgroup.fieldId) ? view.boardSubgroup : undefined
+  const filterGroups = view.filterGroups?.flatMap(group => {
+    const rules = group.rules.filter(keep)
+    return rules.length ? [{ ...group, rules }] : []
+  })
+  const allowedField = (id?: string) => id && fields.has(id) ? id : undefined
+  return {
+    ...view, filters: filterRules(view).filter(keep), filter: undefined, filterGroups, columnCalculations, boardGroup, boardSubgroup,
+    sorts: view.sorts?.filter(keep), sort: view.sort && keep(view.sort) ? view.sort : undefined,
+    displayFieldId: allowedField(view.displayFieldId), endFieldId: view.endFieldId === '' ? '' : allowedField(view.endFieldId),
+    metricFieldId: allowedField(view.metricFieldId), calendarColorFieldId: view.calendarColorFieldId === '' ? '' : allowedField(view.calendarColorFieldId),
+    hiddenFieldIds: view.hiddenFieldIds?.filter(id => fields.has(id)),
+    fieldOrder: view.fieldOrder?.filter(id => fields.has(id)), pinnedFieldIds: view.pinnedFieldIds?.filter(id => fields.has(id)),
+    columnWidths: view.columnWidths && Object.fromEntries(Object.entries(view.columnWidths).filter(([id]) => fields.has(id))),
+  }
+}
+
+function publicIcon(value?: string) {
+  if (value?.startsWith('image:')) {
+    const image = publicMedia(value.slice(6))
+    return image ? 'image:' + image : undefined
+  }
+  return value
+}

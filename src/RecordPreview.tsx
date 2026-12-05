@@ -1,0 +1,60 @@
+import type { FieldContext } from './fieldValues'
+import { fieldFallback } from './model'
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { Maximize2, X } from 'lucide-react'
+import type { OptionActions } from './CellPickers'
+import { EditableCell } from './DatabaseTable'
+import { SidePage } from './SidePage'
+import { Editor } from './Editor'
+import { itemIcon } from './IconPicker'
+import type { Cell, Field, Page, Row } from './model'
+
+export function RecordPreview({ page, row, fields, context, scope, theme, mode, close, navigate, updatePage, updateCell, optionActions, resize, editorProps }: {
+  page: Page
+  row: Row
+  fields: Field[]
+  context: FieldContext
+  scope: string
+  theme: 'light' | 'dark'
+  mode: 'side' | 'center'
+  close: () => void
+  navigate: () => void
+  updatePage: (update: (page: Page) => Page) => void
+  updateCell: (fieldId: string, value: Cell) => void
+  optionActions?: OptionActions
+  resize: ReactNode
+  editorProps: Pick<ComponentProps<typeof Editor>, 'getPage' | 'updateIcon' | 'renderDatabase' | 'renderPageLink'>
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const element = dialog.current
+    if (mode === 'center' && element && !element.open) element.showModal()
+  }, [mode])
+  const Icon = itemIcon(page.icon)
+
+  const content = <>
+    <input className="record-preview-title" aria-label="Название записи" placeholder="Без названия" value={page.title}
+      onChange={event => {
+        const title = event.target.value
+        updatePage(current => ({ ...current, title }))
+      }} />
+    {!!fields.length && <section className="record-properties" aria-label="Свойства записи">
+      {fields.map(field => <div className="record-property" key={field.id}><span className="record-property-name">{(() => { const Icon = itemIcon(field.icon, fieldFallback(field.kind)); return <Icon size={15} aria-hidden="true" /> })()}<span className="property-label" title={field.name}>{field.name}</span></span>
+        <EditableCell context={context} field={field} value={row.cells[field.id]} options={optionActions} update={value => updateCell(field.id, value)} />
+      </div>)}
+    </section>}
+    {error && <p role="alert" className="error-text">{error}</p>}
+    <Editor page={page} scope={scope} theme={theme} {...editorProps} onError={setError}
+      onChange={blocks => updatePage(current => ({ ...current, blocks }))} />
+  </>
+  if (mode === 'side') return <SidePage label="Просмотр записи" resize={resize} close={close} open={navigate}>{content}</SidePage>
+  return <dialog ref={dialog} onClose={close} className="cloud-dialog record-preview record-preview-center" aria-label="Просмотр записи">
+    <header>
+      <Icon aria-hidden="true" size={23} />
+      <button className="icon-button" aria-label="Открыть на всю страницу" title="Открыть на всю страницу" onClick={navigate}><Maximize2 size={17} /></button>
+      <button className="icon-button" aria-label="Закрыть запись" onClick={() => dialog.current?.close()}><X size={19} /></button>
+    </header>
+    {content}
+  </dialog>
+}

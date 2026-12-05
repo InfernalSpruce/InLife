@@ -1,0 +1,14 @@
+@keyframes inlife-breathe {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+.inlife-startup { min-height: 100dvh; display: grid; place-content: center; justify-items: center; gap: 10px; text-align: center; color: var(--ink, #253247); }
+.inlife-startup img { margin-bottom: 5px; border-radius: 15px; animation: inlife-breathe 1.65s ease-in-out infinite; }
+.inlife-startup strong { font: 650 24px/1.2 system-ui, sans-serif; letter-spacing: -.5px; }
+.inlife-startup span { font: 14px/1.4 system-ui, sans-serif; color: var(--muted, #526682); }
+.inlife-startup.startup-compact { min-height: min(460px, 60dvh); }
+@media (prefers-color-scheme: dark) { #root:has(> .inlife-startup) { background: var(--page, #20242b); color-scheme: dark; }
+  #root > .inlife-startup { color: var(--ink, #edf2fb); }
+  #root > .inlife-startup span { color: var(--muted, #b2c2d7); }
+}
+@media (prefers-reduced-motion: reduce) { .inlife-startup img { animation: none; } }

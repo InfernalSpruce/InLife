@@ -1,0 +1,203 @@
+using System.Net.Http;
+using System.Text.RegularExpressions;
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.7")]
+
+internal sealed class InLifeWindow : Form
+{
+    private static readonly Uri Home = new Uri("https://inlife-notes.vercel.app/");
+    private static readonly HttpClient updates = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+    private static readonly Regex EntryAsset = new Regex("/assets/index-[A-Za-z0-9_-]+[.]js");
+    private readonly Timer timer = new Timer { Interval = 120000 };
+    private readonly Button refresh = new Button { Dock = DockStyle.Top, Height = 39, Visible = false,
+        FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(224, 238, 255), ForeColor = Color.FromArgb(19, 61, 110),
+        Text = "↓  Доступно обновление InLife  ·  Перезагрузить" };
+    private bool checking;
+    private readonly bool smoke;
+    private readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill };
+    private readonly Panel startup = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(248, 250, 253) };
+    private readonly PictureBox startupMark = new PictureBox { Size = new Size(62, 62), SizeMode = PictureBoxSizeMode.Zoom };
+    private readonly Label status = new Label { Height = 105, TextAlign = ContentAlignment.TopCenter, ForeColor = Color.FromArgb(37, 50, 71) };
+    private readonly Timer startupMotion = new Timer { Interval = 36 };
+    private int startupPhase;
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        if (args.Length == 1 && args[0] == "--check-runtime")
+        {
+            try { return String.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString()) ? 2 : 0; }
+            catch { return 2; }
+        }
+
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        var smoke = args.Length == 1 && args[0] == "--smoke";
+        using (var app = new InLifeWindow(smoke))
+            Application.Run(app);
+        return smoke ? Environment.ExitCode : 0;
+    }
+
+    private InLifeWindow(bool smoke)
+    {
+        this.smoke = smoke;
+        if (smoke)
+        {
+            Opacity = 0;
+            ShowInTaskbar = false;
+            Environment.ExitCode = 3;
+        }
+        Text = "InLife";
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        StartPosition = FormStartPosition.CenterScreen;
+        AutoScaleDimensions = new SizeF(96, 96);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        WindowState = FormWindowState.Maximized;
+        Size = new Size(1240, 850);
+        MinimumSize = new Size(435, 400);
+        status.Text = "InLife\r\n\r\nОткрываем пространство…";
+        status.Font = new Font("Segoe UI", 13F);
+        refresh.FlatAppearance.BorderSize = 0;
+        startupMark.Image = Icon.ToBitmap();
+        startup.Controls.Add(startupMark);
+        startup.Controls.Add(status);
+        startup.Resize += delegate { PositionStartup(); };
+        startupMotion.Tick += delegate { startupPhase++; PositionStartup(); };
+        if (SystemInformation.IsMenuAnimationEnabled && !smoke) startupMotion.Start();
+        Controls.Add(startup);
+        Controls.Add(web);
+        Controls.Add(refresh);
+        startup.BringToFront();
+        refresh.Click += delegate { web.CoreWebView2.Reload(); };
+        timer.Tick += async delegate { await CheckForUpdates(); };
+        FormClosed += delegate { timer.Dispose(); startupMotion.Dispose(); };
+        Shown += async delegate
+        {
+            try
+            {
+                var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InLife", "WebView2");
+                var environment = await CoreWebView2Environment.CreateAsync(null, profile);
+                if (IsDisposed) return;
+                await web.EnsureCoreWebView2Async(environment);
+                if (IsDisposed) return;
+                web.CoreWebView2.Settings.IsWebMessageEnabled = false;
+                web.CoreWebView2.Settings.AreHostObjectsAllowed = false;
+                web.CoreWebView2.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs e)
+                {
+                    if (OnSite(e.Uri)) return;
+                    e.Cancel = true;
+                    if (e.IsUserInitiated) OpenExternal(e.Uri);
+                };
+                web.CoreWebView2.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs e)
+                {
+                    e.Handled = true;
+                    if (e.IsUserInitiated && OnSite(e.Uri)) web.CoreWebView2.Navigate(e.Uri);
+                    else if (e.IsUserInitiated) OpenExternal(e.Uri);
+                };
+                web.CoreWebView2.NavigationCompleted += async delegate(object sender, CoreWebView2NavigationCompletedEventArgs e)
+                {
+                    startup.Visible = !e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled;
+                    if (!startup.Visible) startupMotion.Stop();
+                    if (startup.Visible) status.Text = "Не удалось открыть InLife. Проверьте подключение и нажмите Ctrl+R.";
+                    if (e.IsSuccess)
+                    {
+                        refresh.Visible = false;
+                        if (!smoke) timer.Start();
+                    }
+                    if (smoke)
+                    {
+                        var title = e.IsSuccess ? await web.CoreWebView2.ExecuteScriptAsync("document.title") : "";
+                        if (title.IndexOf("InLife", StringComparison.OrdinalIgnoreCase) >= 0) Environment.ExitCode = 0;
+                        Close();
+                    }
+                };
+                web.CoreWebView2.Navigate(Home.AbsoluteUri);
+            }
+            catch (Exception)
+            {
+                if (smoke) { Close(); return; }
+                status.Text = "Для запуска InLife нужен Microsoft Edge WebView2 Runtime.\r\n\r\n"
+                    + "Установите его с сайта Microsoft или откройте InLife в браузере.";
+                status.Cursor = Cursors.Hand;
+                status.Click += delegate { OpenExternal("https://developer.microsoft.com/microsoft-edge/webview2/"); };
+            }
+        };
+    }
+
+    private void PositionStartup()
+    {
+        int y = Math.Max(20, (startup.Height - 145) / 2);
+        startupMark.Location = new Point(Math.Max(0, (startup.Width - startupMark.Width) / 2),
+            y - (int)(3 + 3 * Math.Sin(startupPhase * .14)));
+        status.SetBounds(18, y + 75, Math.Max(0, startup.Width - 36), status.Height);
+    }
+
+    private async System.Threading.Tasks.Task CheckForUpdates()
+    {
+        if (checking || IsDisposed || web.CoreWebView2 == null || refresh.Visible || !OnSite(web.Source.AbsoluteUri)) return;
+        checking = true;
+        try
+        {
+            var loaded = EntryAsset.Match(await web.CoreWebView2.ExecuteScriptAsync(
+                "document.querySelector('script[type=module][src]')?.getAttribute('src') || ''"));
+            using (var request = new HttpRequestMessage(HttpMethod.Get, Home))
+            {
+                request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
+                using (var response = await updates.SendAsync(request))
+                {
+                    if (!response.IsSuccessStatusCode) return;
+                    var published = EntryAsset.Match(await response.Content.ReadAsStringAsync());
+                    if (!IsDisposed && loaded.Success && published.Success && loaded.Value != published.Value)
+                    {
+                        var usesWebBanner = await web.CoreWebView2.ExecuteScriptAsync(
+                            "document.documentElement.dataset.inlifeUpdateUi === 'true'");
+                        if (usesWebBanner == "true")
+                            await web.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new Event('inlife-update'))");
+                        else
+                        {
+                            refresh.Visible = true;
+                            refresh.BringToFront();
+                        }
+                    }
+                }
+            }
+        }
+        catch (HttpRequestException) { }
+        catch (System.Threading.Tasks.TaskCanceledException) { }
+        catch (InvalidOperationException) { }
+        finally { checking = false; }
+    }
+
+    protected override bool ProcessCmdKey(ref Message message, Keys keys)
+    {
+        if ((keys == (Keys.Control | Keys.R) || keys == Keys.F5) && web.CoreWebView2 != null)
+        {
+            web.CoreWebView2.Reload();
+            return true;
+        }
+        return base.ProcessCmdKey(ref message, keys);
+    }
+
+    private static bool OnSite(string value)
+    {
+        Uri uri;
+        return Uri.TryCreate(value, UriKind.Absolute, out uri) && uri.Scheme == "https"
+            && uri.IdnHost == Home.IdnHost && uri.IsDefaultPort && String.IsNullOrEmpty(uri.UserInfo);
+    }
+
+    private static void OpenExternal(string value)
+    {
+        Uri uri;
+        if (!Uri.TryCreate(value, UriKind.Absolute, out uri) || (uri.Scheme != "https" && uri.Scheme != "http"
+            && uri.Scheme != "mailto" && uri.Scheme != "tel")) return;
+        try { Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }
+        catch (System.ComponentModel.Win32Exception) { }
+    }
+}
