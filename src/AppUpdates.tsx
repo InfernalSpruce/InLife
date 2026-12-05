@@ -4,6 +4,7 @@ import { fetchNewRelease } from './releaseUpdates'
 
 type Release = NonNullable<Awaited<ReturnType<typeof fetchNewRelease>>>
 type UpdateBridge = EventTarget & { postMessage: (message: string) => void }
+const hiddenReleaseKey = 'inlife:hidden-update-banner'
 
 function getBridge() {
   const host = window as Window & { inlifePortableUpdates?: boolean; chrome?: { webview?: UpdateBridge } }
@@ -13,7 +14,9 @@ function getBridge() {
 export function useAppUpdates(beforeRestart: () => Promise<boolean>) {
   const [webUpdate, setWebUpdate] = useState(false)
   const [release, setRelease] = useState<Release | null>(null)
-  const [hidden, setHidden] = useState('')
+  const [hidden, setHidden] = useState(() => {
+    try { return localStorage.getItem(hiddenReleaseKey) ?? '' } catch { return '' }
+  })
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [notes, setNotes] = useState<Release | null>(null)
@@ -109,7 +112,14 @@ export function useAppUpdates(beforeRestart: () => Promise<boolean>) {
     canInstall: webUpdate || !!(bridge && release?.windows),
     available: webUpdate || !!release,
     bannerVisible: webUpdate ? hidden !== 'web' : !!release && hidden !== release.tag,
-    hideBanner: () => setHidden(webUpdate ? 'web' : release?.tag ?? ''),
+    hideBanner: () => {
+      if (webUpdate) {
+        setHidden('web')
+      } else if (release) {
+        setHidden(release.tag)
+        try { localStorage.setItem(hiddenReleaseKey, release.tag) } catch { }
+      }
+    },
   }
 }
 
