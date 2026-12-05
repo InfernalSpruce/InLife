@@ -18,6 +18,7 @@ import { backlinksByPage } from './backlinks'
 import { FeedbackButton } from './FeedbackDialog'
 import { Startup, UpdateNotice, WorkspaceBoundary } from './Startup'
 import { CloudSetup } from './CloudSetup'
+import { version } from '../package.json'
 import { blockPlacements } from './editorSchema'
 import { LinkDatabaseDialog } from './LinkDatabaseDialog'
 import { useCallback, useDeferredValue, useEffect, useMemo, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
@@ -1020,6 +1021,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
       <button type="button" className="button ghost small trash-button" popoverTarget="workspace-trash"><Trash2 size={16} /> Корзина</button>
       <section id="workspace-settings" popover="auto" className="popup workspace-popover" aria-label="Настройки InLife">
         <h2>Настройки «InLife»</h2>
+        <p>Версия InLife {version}</p>
         <button type="button" className="view-menu-item theme-menu-item" onClick={toggleTheme}>
           {theme === 'dark' ? <Moon size={16}/> : <Sun size={16}/>} <span>Тема оформления</span>
           <small>{theme === 'dark' ? 'Тёмная' : 'Светлая'}</small>
