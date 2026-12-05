@@ -2,10 +2,13 @@ param(
   [Parameter(Mandatory)][string]$BuildTools,
   [Parameter(Mandatory)][string]$Platform,
   [string]$WebDist = (Join-Path $PSScriptRoot '../dist'),
+  [string]$SiteUrl = 'https://inlife-notes.vercel.app/',
   [string]$Output = (Join-Path $PSScriptRoot 'release/InLife-Android.apk')
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../scripts/site-origin.ps1')
+$origin = Get-InLifeSiteOrigin $SiteUrl
 $PSNativeCommandUseErrorActionPreference = $true
 $stage = Join-Path $env:TEMP ('inlife-apk-' + [guid]::NewGuid().ToString('N'))
 $classes = Join-Path $stage 'classes'
@@ -13,6 +16,9 @@ $dex = Join-Path $stage 'dex'
 New-Item -ItemType Directory -Force -Path $classes,$dex | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'res') -Destination $stage -Recurse
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'AndroidManifest.xml'),(Join-Path $PSScriptRoot 'MainActivity.java') -Destination $stage
+$activityFile = Join-Path $stage 'MainActivity.java'
+$activity = [IO.File]::ReadAllText($activityFile)
+[IO.File]::WriteAllText($activityFile, $activity.Replace('inlife-notes.vercel.app', ([Uri]$origin).IdnHost))
 $assets = Join-Path $stage 'assets'
 $site = Join-Path $assets 'site'
 New-Item -ItemType Directory -Force -Path $site | Out-Null
