@@ -2,7 +2,7 @@ import { EmojiArtwork, EmojiCatalog } from './EmojiCatalog'
 import { createPortal } from 'react-dom'
 import { ArrowUpRight, AtSign, Binary, CircleChevronDown, ClockPlus, ExternalLink, Phone, Sigma, UserPlus, UserPen, Workflow, History, MousePointer2 } from 'lucide-react'
 import { ImageAsset, ImageSourceForm } from './PageMedia'
-import { useRef, useState, type ComponentType } from 'react'
+import { useLayoutEffect, useRef, useState, type ComponentType } from 'react'
 import { Activity, Backpack, Bike, Bird, Bug, Calculator, Cat, Coffee, Compass, Crown, Dices, Dog, Film, Flower2, Gamepad2, Gift, Glasses, Headphones, KeyRound, Landmark, Laptop, LockKeyhole, Megaphone, Moon, Mountain, Paintbrush, Palette, Puzzle, Rocket, Ship, ShoppingBasket, ShoppingCart, Sun, Telescope, TreePine, Trophy, Umbrella, Utensils, Video, Watch, Waves, Wrench, Zap } from 'lucide-react'
 import { Archive, Bell, BookOpen, Bookmark, Briefcase, CalendarDays, Camera, CheckSquare, CircleDot, Clock, Code, FileText, Flag, FolderClosed, Globe, GraduationCap, Hash, Heart, House, Image, Leaf, Lightbulb, Link, List, Mail, MapPin, Music, NotebookPen, Paperclip, Pen, Plane, Search, Settings, ShoppingBag, Sparkles, Star, Table2, Tag, Target, Type, User, Wallet, X } from 'lucide-react'
 
@@ -72,6 +72,7 @@ export function IconPicker({ value, fallback, label, onChange, className, size, 
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState<'icons' | 'emoji' | 'image'>('icons')
   const [open, setOpen] = useState(false)
+  useLayoutEffect(() => { if (open && !dialog.current?.open) dialog.current?.showModal() }, [open])
   const Icon = itemIcon(value, fallback)
   const select = (value: string) => { onChange(value); dialog.current?.close() }
   const results = Object.entries(icons).filter(([id, [, name]]) =>
@@ -103,10 +104,10 @@ export function IconPicker({ value, fallback, label, onChange, className, size, 
   )
   return <>
     <button type="button" className={className ?? 'field-icon-button'} aria-label={label} title={label}
-      onClick={() => { setQuery(''); setTab(value?.startsWith('image:') ? 'image' : value && !Object.hasOwn(icons, value) ? 'emoji' : 'icons'); setOpen(true); dialog.current?.showModal() }}>
+      onClick={() => { setQuery(''); setTab(value?.startsWith('image:') ? 'image' : value && !Object.hasOwn(icons, value) ? 'emoji' : 'icons'); setOpen(true) }}>
       <Icon size={size ?? (className ? 29 : 15)} aria-hidden="true" />
     </button>
-    {portal ? createPortal(content, document.body) : content}
+    {open && (portal ? createPortal(content, document.body) : content)}
   </>
 }
 

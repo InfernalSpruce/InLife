@@ -62,15 +62,15 @@ type TreeDrag = {
   move: (id: string, target: string | null, position: DropPosition) => void
 }
 
-function PageTree({ pages, selected, openPage, addChild, act, drag, parent = null }: {
+function PageTree({ pages, selected, openPage, addChild, act, drag, changeIcon, parent = null }: {
   pages: Page[]; selected: string; openPage: (id: string) => void; parent?: string | null
   addChild: (id: string) => void; act: (page: Page, action: PageAction) => void; drag: TreeDrag
+  changeIcon: (id: string, icon: string) => void
 }) {
   const [toggled, setToggled] = useState<Set<string>>(new Set())
   const [drop, setDrop] = useState<{ id: string; position: DropPosition } | null>(null)
   useEffect(() => { if (!drag.source) setDrop(null) }, [drag.source])
   return <ul className="page-tree">{pages.filter(page => page.parentId === parent).map(page => {
-    const Icon = itemIcon(page.icon)
     const hasChildren = pages.some(other => other.parentId === page.id)
     const expanded = hasChildren && (toggled.has(page.id))
     return <li key={page.id}>
@@ -111,7 +111,9 @@ function PageTree({ pages, selected, openPage, addChild, act, drag, parent = nul
             else next.add(page.id)
             return next
           })}>{expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button> : <span className="tree-spacer" />}
-        <button type="button" className="tree-page" draggable aria-current={page.id === selected ? 'page' : undefined}
+        <IconPicker portal value={page.icon} fallback="file" className="tree-page-icon" size={17}
+          label={'Изменить иконку «' + titleOf(page) + '»'} onChange={icon => changeIcon(page.id, icon)}/>
+        <button type="button" className="tree-page tree-page-name" draggable aria-current={page.id === selected ? 'page' : undefined}
           onClick={() => openPage(page.id)}
           onDragStart={event => {
             event.dataTransfer.setData(pageDragType, page.id)
@@ -119,7 +121,7 @@ function PageTree({ pages, selected, openPage, addChild, act, drag, parent = nul
             drag.setSource(page.id)
           }}
           onDragEnd={() => drag.setSource(null)}>
-          <Icon size={17} /><span>{titleOf(page)}</span>
+          <span>{titleOf(page)}</span>
         </button>
         <PageRowActions page={page} act={act} addChild={() => {
           setToggled(previous => {
@@ -130,7 +132,7 @@ function PageTree({ pages, selected, openPage, addChild, act, drag, parent = nul
           addChild(page.id)
         }} />
       </div>
-      {expanded && <PageTree pages={pages} selected={selected} openPage={openPage} parent={page.id} addChild={addChild} act={act} drag={drag} />}
+      {expanded && <PageTree pages={pages} selected={selected} openPage={openPage} parent={page.id} addChild={addChild} act={act} drag={drag} changeIcon={changeIcon} />}
     </li>
   })}</ul>
 }
@@ -688,7 +690,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
   const rowDatabaseHost = rowDatabase && (pages.find(item => item.databaseIds.includes(rowDatabase.id) && !item.linkedViews?.[rowDatabase.id])
     ?? pages.find(item => item.databaseIds.includes(rowDatabase.id)))
 
-  function renderDatabase(id: string, host = page, exportMode?: 'current' | 'full') {
+  function renderDatabase(id: string, host = page, exportMode?: 'current' | 'full', recordPages = pageMap) {
     if (!host || !data) return null
     const database = data.databases.find(item => item.id === id)
     if (!database) return null
@@ -700,7 +702,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
     const viewKey = activeTab + '/' + placement
     const activeId = availableViews.some(view => view.id === explicitView) ? explicitView : activeViews[viewKey]
     const render = (tab?: string) => <DatabaseTable key={activeTab + '/' + placement + (tab ?? '')} exportMode={exportMode} databases={data.databases} database={linkedViews ? { ...database, views: linkedViews } : database}
-      pages={pageMap} openPage={(pageId, mode) => {
+      pages={recordPages} openPage={(pageId, mode) => {
         if (mode === 'side' || mode === 'center') { changeSide(() => { setSidePageId(''); setPreview({ pageId, databaseId: id, mode }) }) }
         else openPage(pageId)
       }} renameRow={(rowPageId, title) => updatePage(rowPageId, item => ({ ...item, title }))}
@@ -843,7 +845,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
               {database.fields.filter(field => !host.hiddenPropertyIds?.includes(field.id)).map(field => <div className="record-property" key={field.id}>
                 <span className="record-property-name">{(() => {
                   const Icon = itemIcon(field.icon, fieldFallback(field.kind))
-                  return <Icon size={15} aria-hidden="true" />
+                  return field.kind !== 'date' || (field.icon && field.icon !== 'date') ? <Icon size={15} aria-hidden="true" /> : null
                 })()}<span className="property-label" title={field.name}>{field.name}</span></span>
                 <EditableCell field={field} value={record.cells[field.id]} context={{ row: record, page: host,
                   fields: database.fields, databases: data!.databases, pages: pageMap, scope }} options={optionActions(database.id)}
@@ -972,13 +974,12 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
       <div className="sidebar-scroll">
       {!query.trim() && favorites.length > 0 && <section className="sidebar-favorites" aria-label="Избранное">
         <h2>Избранное</h2>
-        <ul className="page-tree">{favorites.map(item => {
-          const Icon = itemIcon(item.icon)
-          return <li className={'tree-line' + (item.id === page?.id ? ' current' : '')} key={item.id}>
-            <button type="button" className="tree-page" onClick={() => openPage(item.id)}><Icon size={16} /><span>{titleOf(item)}</span></button>
+        <ul className="page-tree">{favorites.map(item => <li className={'tree-line' + (item.id === page?.id ? ' current' : '')} key={item.id}>
+            <IconPicker portal value={item.icon} fallback="file" className="tree-page-icon" size={16}
+              label={'Изменить иконку «' + titleOf(item) + '»'} onChange={icon => updatePage(item.id, current => ({ ...current, icon }))}/>
+            <button type="button" className="tree-page tree-page-name" onClick={() => openPage(item.id)}><span>{titleOf(item)}</span></button>
             <PageRowActions page={item} act={runPageAction} addChild={() => addPage(item.id)} />
-          </li>
-        })}</ul>
+          </li>)}</ul>
       </section>}
       <div className="sidebar-heading"><h2 aria-live="polite">{searching ? 'Результаты' + (updatingSearch ? '' : ' · ' + matches.length) : 'Страницы'}</h2>
         <button className="icon-button sidebar-create" aria-label="Новая страница" title="Новая страница" disabled={!data} onClick={() => addPage(null)}><Plus size={19} /></button>
@@ -1014,6 +1015,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
           </li>}
           {!updatingSearch && !matches.length && <li className="empty-search">Совпадений нет</li>}
         </ul> : <PageTree pages={pageTree} selected={page?.id ?? selected} openPage={openPage} addChild={addPage} act={runPageAction}
+          changeIcon={(id, icon) => updatePage(id, current => ({ ...current, icon }))}
           drag={{ source: draggedPage, setSource: setDraggedPage, move: moveTreePage }} />}
         {draggedPage && <div className="tree-root-drop" onDragOver={event => {
           if (!event.dataTransfer.types.includes(pageDragType)) return
@@ -1053,14 +1055,27 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
         <div className="settings-version"><span>Версия {version}</span>{updates.available && <UpdateAction updates={updates}/>}</div>
         {updates.message && <p role="status">{updates.message}</p>}
       </section>
-      <WorkspaceTrash pages={allPages} restore={id => restoreFromTrash([id])}/>
+      <WorkspaceTrash pages={allPages} scope={scope} theme={theme} restore={id => restoreFromTrash([id])}
+        renderDatabase={(id, host, records) => renderDatabase(id, host, 'current', records)}
+        renderProperties={(host, records) => {
+          const database = data?.databases.find(item => item.rows.some(row => row.pageId === host.id))
+          const row = database?.rows.find(item => item.pageId === host.id)
+          if (!row || !database?.fields.length) return null
+          return <section className="record-properties" aria-label="Свойства записи" inert>
+            {database.fields.filter(field => !host.hiddenPropertyIds?.includes(field.id)).map(field => <div className="record-property" key={field.id}>
+              <span className="record-property-name">{field.name}</span>
+              <EditableCell field={field} value={row.cells[field.id]} update={() => { }}
+                context={{ row, page: host, fields: database.fields, databases: data!.databases, pages: records, scope }}/>
+            </div>)}
+          </section>
+        }} />
       <ResizeGrip className="sidebar-resize" label="Ширина левого меню" size={sidebarWidth} min={200} max={520}
         onResize={setSidebarWidth} onCommit={width => { setSidebarWidth(width); localStorage.setItem('listva-sidebar-width', String(width)) }} />
     </aside>
     <div className="main-shell" ref={mainShell}>
       <div className="workspace-chrome" data-export-control>
         <UpdateNotice updates={updates} />
-        {!copy && <BuildinImport scope={scope} ready={Boolean(data)} open={importOpen}
+        {!copy && <BuildinImport scope={scope} spaceId={spaceId} ready={Boolean(data)} open={importOpen}
           onOpenChange={setImportOpen} onBusyChange={setImportBusy}
           merge={async (archives, repairDates) => {
             change(current => archives.reduce((next, archive) => mergeBuildinWorkspace(next, archive, repairDates), current))
@@ -1232,7 +1247,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
         setLinkDatabase(null)
         linkDatabase.insert(database.id)
       }} />}
-    {backupOpen && data && <BackupDialog scope={scope} workspace={data} close={() => setBackupOpen(false)} />}
+    {backupOpen && data && <BackupDialog scope={scope} spaceId={spaceId} workspace={data} close={() => setBackupOpen(false)} />}
     {notesImportOpen && <NotesImportDialog scope={scope} close={() => setNotesImportOpen(false)}
       merge={(archive, first, missing) => {
         change(current => ({ ...current, pages: [...current.pages, ...archive.pages], databases: [...current.databases, ...archive.databases] }))

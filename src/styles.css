@@ -2327,6 +2327,20 @@ tr:is(:hover,:focus-within,[data-selected=true]) .record-select-cell input,
 .buildin-import-sources { list-style: none; padding: 0; max-height: 190px; overflow-y: auto; }
 .buildin-import-sources label, .buildin-import .buildin-import-option { display: flex; align-items: flex-start; gap: 8px; }
 .buildin-import-sources small { display: block; color: var(--muted); }
+.buildin-import-step { display: grid; gap: 8px; padding-block: 12px; border-bottom: 1px solid var(--border); }
+.buildin-import-step h3 { margin: 0; font-size: 13px; font-weight: 650; }
+.buildin-import-step p, .buildin-import-step ul { margin-block: 0; }
+.buildin-source-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.buildin-upload { position: relative; cursor: pointer; }
+.buildin-upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.buildin-upload:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+.buildin-import-step > select { width: 100%; }
+.buildin-import-step > button { justify-self: start; }
+.buildin-import-sources label { padding-block: 5px; }
+.backup-folder-settings { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.backup-folder-settings > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.backup-folder-settings input { width: 70px; justify-self: end; }
+.backup-dialog .backup-inspection p { margin: 0; color: var(--muted); }
 .cloud-setup-steps { display: flex; flex-wrap: wrap; gap: 4px; padding: 0; list-style: none; }
 .cloud-setup-steps [aria-current="step"] button { background: var(--tint); color: var(--text); font-weight: 600; }
 .cloud-setup ol:not(.cloud-setup-steps) { padding-inline-start: 22px; }
@@ -2492,3 +2506,41 @@ body:has([data-column-drop]) .prosemirror-dropcursor-block { visibility: hidden;
 
 :is(.workspace-tab-select,.breadcrumbs) .chrome-page-icon { display: grid; place-items: center; flex: 0 0 15px; width: 15px; height: 15px; overflow: visible; line-height: 0; transform: translateY(-.5px); }
 .chrome-page-icon > :is(img,svg) { display: block; }
+.page-heading :is(.page-icon:hover,.page-icon:focus-visible) {
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+.page-heading h1 input:focus, .record-preview .record-preview-title:focus {
+  outline: none;
+  box-shadow: none;
+  border-color: transparent;
+}
+.tree-page-icon, .column-icon-trigger {
+  display: inline-grid; place-items: center; flex: none; width: 25px; height: 25px; min-height: 0;
+  padding: 2px; border: 0; border-radius: 5px; color: var(--muted); background: transparent;
+}
+.tree-page-icon:hover, .column-icon-trigger:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 10%, transparent); }
+.tree-page.tree-page-name { padding-inline-start: 4px; }
+.sidebar-favorites .tree-page-icon { margin-inline-start: 6px; }
+.column-icon-trigger { position: absolute; top: 3px; inset-inline-start: 4px; z-index: 1; }
+.table-scroll .column-heading:has(.column-icon-trigger) .field-menu-trigger { padding-inline-start: 32px; }
+.date-time-setting input { margin-inline: 0; }
+.database { --database-text-size: 16px; }
+.content-small .database { --database-text-size: 13px; }
+.database :is(.table-scroll th, .table-scroll td:not(.column-totals td), .table-scroll td input:not([type=checkbox]),
+  .table-scroll td textarea, .column-title, .row-link, .cell-picker-trigger, .record-link, .view-record-title,
+  .calendar-event, .board-card-fields .board-property) { font-size: var(--database-text-size); }
+.trash-results li { padding: 0 3px; }
+.trash-results .trash-row-open {
+  display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; border: 0;
+  padding: 4px; text-align: start; border-radius: 5px; background: transparent;
+}
+.trash-row-open > :first-child { flex: none; }
+.trash-row-open > span { display: grid; min-width: 0; }
+.trash-row-open :is(strong,small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trash-results .icon-button { min-height: 28px; }
+.trash-preview { width: min(840px, calc(100vw - 24px)); }
+.trash-preview .dialog-top { color: var(--muted); }
+.trash-preview h2 { display: flex; align-items: center; gap: 9px; }
+.trash-preview > .link-card-cover { height: min(160px, 22vh); border-radius: 6px; overflow: hidden; }
+.trash-database :is([data-export-control],.add-row,.add-column-button,.record-select-cell input,.column-resize) { visibility: hidden; }
+.trash-database .database-toolbar { display: none; }

@@ -4,7 +4,7 @@ import { boardGroups } from './boardGroups'
 import { PageCoverPreview } from './PageMedia'
 import { useRef, useState, type ReactNode } from 'react'
 import { CalendarClock, ChevronLeft, ChevronRight, Plus, X } from 'lucide-react'
-import { dateEndValue, dateInputValue, optionColor, titleOf, type Cell, type Field, type Page, type Row, type TableView } from './model'
+import { dateCellText, dateEndValue, dateInputValue, optionColor, titleOf, type Cell, type Field, type Page, type Row, type TableView } from './model'
 
 import { itemIcon } from './IconPicker'
 
@@ -149,7 +149,7 @@ export function StatusBoard({ rows, pages, openPage, showIcons, field, addRow, u
                 if (property.kind === 'multi-select' && Array.isArray(value)) return <span key={property.id} className="board-property">{view.showPropertyNames && property.name + ' · '}{value.map(option =>
                   <span key={option} className="option-chip" data-color={optionColor(property, option)}>{option}</span>)}</span>
                 if (property.kind === 'select') return <span key={property.id} className="option-chip" data-color={optionColor(property, String(value))}>{view.showPropertyNames && property.name + ' · '}{String(value)}</span>
-                return <span className="board-property" key={property.id} title={property.name}>{view.showPropertyNames && property.name + ' · '}{Array.isArray(value) ? value.join(', ') : property.kind === 'date' ? dateInputValue(value) : String(value)}</span>
+                return <span className="board-property" key={property.id} title={property.name}>{view.showPropertyNames && property.name + ' · '}{property.kind === 'date' ? dateCellText(value, property.showTime) : Array.isArray(value) ? value.join(', ') : String(value)}</span>
               })}
             </div>
             {view.showSubitems && <details className="board-subitems">

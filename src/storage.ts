@@ -46,6 +46,26 @@ export async function writeLocal<T>(store: string, key: string, value: T): Promi
   })
 }
 
+export async function updateWorkspaceCache(key: string, update: (current?: CachedWorkspace) => CachedWorkspace | undefined) {
+  const db = await openLocal()
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction('workspaces', 'readwrite')
+    const store = transaction.objectStore('workspaces')
+    const request = store.get(key)
+    transaction.oncomplete = () => resolve()
+    transaction.onabort = () => reject(transaction.error ?? new Error('Не удалось сохранить пространство.'))
+    request.onsuccess = () => {
+      try {
+        const next = update(request.result)
+        if (next && next !== request.result) store.put(next, key)
+      } catch (error) {
+        reject(error)
+        transaction.abort()
+      }
+    }
+  })
+}
+
 export type RestoredCopy = { id: string; createdAt: string; pages: number }
 
 const RESTORE_INDEX = 'listva:restored-copies'

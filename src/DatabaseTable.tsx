@@ -504,9 +504,9 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
     {selection.box && <div className="database-record-marquee" style={selection.box} data-export-control/>}
     {layout === 'table' && !compactRows && <div className="database-row-gutter" data-export-control aria-hidden="true"/>}
     {layout === 'table' && !compactRows && hoveredRow && rowTools && <div className="database-row-tools" style={{ top: rowTools.top }} data-export-control>
-      {renderRecordActions(hoveredRow)}
       <button type="button" className="icon-button" aria-label={'Добавить запись после «' + titleOf(pages.get(hoveredRow.pageId)) + '»'}
         onClick={() => insertAfter(hoveredRow)}><Plus size={14}/></button>
+      {renderRecordActions(hoveredRow)}
     </div>}
     {view.showSourceTitle !== false && <div className="database-top">
       <div className="database-heading">
@@ -656,6 +656,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
               {field ? <NewField field={field} compact triggerLabel={field.name}
                 add={addField} pinned={pinned.includes(id)} onAction={fieldAction} sort={sortByField.get(id)}
                 changeIcon={icon => updateField(id, current => ({ ...current, icon }))}
+                changeDateTime={showTime => updateField(id, current => ({ ...current, showTime }))}
                 apply={(name, kind) => updateField(id, current => name === current.name && kind === current.kind ? current : ({ ...current, name, kind }))} />
                 : <NewField field={primaryField} compact primary triggerLabel={name} add={addField}
                   pinned={pinned.includes('title')} onAction={fieldAction} apply={updateTitleName}

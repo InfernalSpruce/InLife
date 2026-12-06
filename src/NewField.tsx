@@ -9,7 +9,7 @@ const advanced: FieldKind[] = ['formula', 'relation', 'rollup', 'button', 'id', 
 
 export type FieldAction = 'left' | 'right' | 'asc' | 'desc' | 'filter' | 'hide' | 'pin' | 'duplicate' | 'delete'
 type Placement = { beside: string; side: 'left' | 'right' }
-export function NewField({ add, compact = false, field, apply, onAction, pinned = false, placement, triggerLabel, onDismiss, primary = false, changeIcon, sort }: {
+export function NewField({ add, compact = false, field, apply, onAction, pinned = false, placement, triggerLabel, onDismiss, primary = false, changeIcon, changeDateTime, sort }: {
   add: (name: string, kind: FieldKind) => string | void
   compact?: boolean
   field?: Field
@@ -21,6 +21,7 @@ export function NewField({ add, compact = false, field, apply, onAction, pinned 
   onDismiss?: () => void
   primary?: boolean
   changeIcon?: (value: string) => void
+  changeDateTime?: (value: boolean) => void
   sort?: { direction: 'asc' | 'desc'; priority: number }
 }) {
   const id = useId()
@@ -63,6 +64,8 @@ export function NewField({ add, compact = false, field, apply, onAction, pinned 
   ] as const
 
   return <>
+    {field && compact && changeIcon && <IconPicker portal value={field.icon} fallback={fieldFallback(field.kind)}
+      className="column-icon-trigger" size={16} label={'Изменить иконку столбца «' + field.name + '»'} onChange={changeIcon}/>}
     <button ref={trigger} className={field ? 'column-title field-menu-trigger' : compact ? 'icon-button add-column-button' : 'button ghost small view-field-add'}
       type="button" aria-label={triggerLabel ?? 'Добавить поле'} title={field?.name ?? triggerLabel ?? 'Добавить поле'} popoverTarget={id}
       onClick={() => {
@@ -73,7 +76,7 @@ export function NewField({ add, compact = false, field, apply, onAction, pinned 
         requestAnimationFrame(() => { nameInput.current?.focus({ preventScroll: true }); nameInput.current?.select() })
       }}>{field ? <>
         <span className="column-field-heading">
-          <span className="column-field-icon"><Icon size={16} aria-hidden="true"/></span>
+          {(!compact || !changeIcon) && <span className="column-field-icon"><Icon size={16} aria-hidden="true"/></span>}
           <span className="column-field-label">{field.name}</span>
         </span>
         {sort && <span className="column-sort" aria-hidden="true" title={(sort.direction === 'asc' ? 'По возрастанию' : 'По убыванию') + ', приоритет ' + sort.priority}>
@@ -101,6 +104,9 @@ export function NewField({ add, compact = false, field, apply, onAction, pinned 
         {changeIcon && <div className="field-icon-setting">
           <span>Иконка столбца</span><IconPicker portal value={field?.icon} fallback={fieldFallback(kind)} label={'Иконка столбца «' + field?.name + '»'} onChange={changeIcon}/>
         </div>}
+        {field?.kind === 'date' && kind === 'date' && changeDateTime && <label className="field-icon-setting date-time-setting">
+          Показывать время<input type="checkbox" checked={field.showTime !== false} onChange={event => changeDateTime(event.target.checked)}/>
+        </label>}
         {!primary && <><button ref={typeTrigger} type="button" className="new-field-type view-menu-item"
           popoverTarget={id + '-types'} popoverTargetAction="show" onPointerEnter={event => {
             if (event.pointerType === 'mouse') openTypes()

@@ -26,7 +26,7 @@ export type Page = {
 }
 export type FieldKind = 'text' | 'multi-select' | 'date' | 'number' | 'checkbox' | 'place' | 'select' | 'person' | 'files' | 'url' | 'email' | 'phone'
   | 'relation' | 'rollup' | 'formula' | 'button' | 'id' | 'created-at' | 'created-by' | 'edited-at' | 'edited-by'
-export type Field = { id: string; name: string; kind: FieldKind; options?: string[]; optionColors?: Record<string, OptionColor>; icon?: string; targetDatabaseId?: string; relationId?: string; rollupFieldId?: string; expression?: string }
+export type Field = { id: string; name: string; kind: FieldKind; showTime?: boolean; options?: string[]; optionColors?: Record<string, OptionColor>; icon?: string; targetDatabaseId?: string; relationId?: string; rollupFieldId?: string; expression?: string }
 export type Cell = string | number | boolean | string[]
 export type Row = { id: string; pageId: string; parentRowId?: string; cells: Record<string, Cell> }
 export type ViewLayout = 'table' | 'board' | 'calendar' | 'list' | 'gallery' | 'chart' | 'dashboard' | 'timeline' | 'feed' | 'map' | 'form'
@@ -220,6 +220,19 @@ export function dateInputValue(input?: Cell) {
 
 export function dateEndValue(input?: Cell) {
   return typeof input === 'string' ? dateInputValue(input.split('|')[1]) : ''
+}
+
+export function dateCellText(value: Cell | undefined, showTime = true, format = 'dmy') {
+  const [start, end] = typeof value === 'string' ? value.split('|') : []
+  const formatPart = (part?: string) => {
+    const date = dateInputValue(part)
+    if (!date) return ''
+    const time = showTime ? /[T ](\d{2}:\d{2})/.exec(part!)?.[1] : ''
+    return (format === 'iso' ? date : date.split('-').reverse().join('.')) + (time ? ' ' + time : '')
+  }
+  const from = formatPart(start)
+  const to = formatPart(end)
+  return from && to ? from + ' – ' + to : from
 }
 
 export function changeOption(database: Database, fieldId: string, previous: string, name: string, color: OptionColor): Database {

@@ -120,6 +120,12 @@ export function DatabaseFields({ fields, databases, view, updateView, addField, 
               <button type="button" className="icon-button" disabled={index === fields.length - 1} title="Переместить ниже" aria-label="Переместить ниже"
                 onClick={() => move(field.id, fields[index + 1].id, true)}><ArrowDown size={16} /></button>
             </div>
+            {field.kind === 'date' && <label className="field-icon-setting date-time-setting">Показывать время
+              <input type="checkbox" checked={field.showTime !== false} onChange={event => {
+                const showTime = event.target.checked
+                updateField(field.id, current => ({ ...current, showTime }))
+              }}/>
+            </label>}
             {field.kind === 'relation' && <label>Связанная база<SettingsSelect value={field.targetDatabaseId ?? ''} onChange={event => {
               const targetDatabaseId = event.target.value || undefined
               updateField(field.id, current => ({ ...current, targetDatabaseId }))

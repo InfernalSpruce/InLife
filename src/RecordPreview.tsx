@@ -40,7 +40,7 @@ export function RecordPreview({ page, row, fields, context, scope, theme, mode, 
         updatePage(current => ({ ...current, title }))
       }} />
     {!!fields.length && <section className="record-properties" aria-label="Свойства записи">
-      {fields.map(field => <div className="record-property" key={field.id}><span className="record-property-name">{(() => { const Icon = itemIcon(field.icon, fieldFallback(field.kind)); return <Icon size={15} aria-hidden="true" /> })()}<span className="property-label" title={field.name}>{field.name}</span></span>
+      {fields.map(field => <div className="record-property" key={field.id}><span className="record-property-name">{(() => { const Icon = itemIcon(field.icon, fieldFallback(field.kind)); return field.kind !== 'date' || (field.icon && field.icon !== 'date') ? <Icon size={15} aria-hidden="true" /> : null })()}<span className="property-label" title={field.name}>{field.name}</span></span>
         <EditableCell context={context} field={field} value={row.cells[field.id]} options={optionActions} update={value => updateCell(field.id, value)} />
       </div>)}
     </section>}

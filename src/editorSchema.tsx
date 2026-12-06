@@ -256,13 +256,13 @@ const calloutBlock = createReactBlockSpec({
   type: 'listvaCallout', propSchema: { ...defaultProps, icon: { default: '💡' } }, content: 'none',
 }, {
   render: ({ block, editor }) => {
-    const { publicView } = useContext(PageBlocks)
+    const { readOnly } = useContext(PageBlocks)
     const Icon = itemIcon(block.props.icon, 'idea')
     return <div className="callout-marker" data-callout-tone={block.props.backgroundColor} contentEditable={false}>
-    {publicView ? <span className="callout-icon"><Icon size={26} aria-hidden="true"/></span>
+    {readOnly ? <span className="callout-icon"><Icon size={26} aria-hidden="true"/></span>
       : <IconPicker value={block.props.icon} fallback="idea" className="callout-icon" size={26} label="Выбрать иконку акцентного блока"
         onChange={icon => editor.updateBlock(block, { props: { icon } })} />}
-    {!publicView && !block.children.length && <button className="callout-write" type="button" onClick={() => {
+    {!readOnly && !block.children.length && <button className="callout-write" type="button" onClick={() => {
       const updated = (editor as unknown as NoteEditor).updateBlock(block.id, { children: [{ type: 'paragraph' }] })
       editor.setTextCursorPosition(updated.children[0])
       editor.focus()

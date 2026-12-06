@@ -1,6 +1,6 @@
-import { CalendarDays, Check, ChevronLeft, ChevronRight, Ellipsis, GripVertical, Plus, Trash2 } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Ellipsis, GripVertical, Plus, Trash2 } from 'lucide-react'
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { dateInputValue, optionColor, OPTION_COLORS, statusOptions, type Cell, type Field, type OptionColor } from './model'
+import { dateCellText, dateInputValue, optionColor, OPTION_COLORS, statusOptions, type Cell, type Field, type OptionColor } from './model'
 import { useAnchoredPopover } from './useAnchoredPopover'
 
 export function Picker({ label, preview, renderPanel, calendar = false, onOpen }: {
@@ -45,7 +45,8 @@ export function DateCell({ field, value, update }: { field: Field; value?: Cell;
     setInvalid(false)
     if (date) {
       setMonth(new Date(date + 'T12:00:00'))
-      update(date + (time ? 'T' + time : '') + (finish && dateInputValue(finish) >= date ? '|' + finish : ''))
+      const timePart = time ? time === currentTime ? startValue.slice(10) : 'T' + time : ''
+      update(date + timePart + (finish && dateInputValue(finish) >= date ? '|' + finish : ''))
     } else update('')
   }
   function parseText() {
@@ -61,8 +62,7 @@ export function DateCell({ field, value, update }: { field: Field; value?: Cell;
     setFormat(localStorage.getItem('inlife-date-format') ?? 'dmy')
     setText(undefined)
     setInvalid(false)
-  }} preview={<>{start ? displayDate(start, format) + (currentTime ? ' ' + currentTime : '') +
-    (end ? ' – ' + displayDate(end, format) : '') : <span className="cell-placeholder">Пусто</span>}<CalendarDays size={14} /></>} renderPanel={() => <>
+  }} preview={start ? dateCellText(value, field.showTime, format) : <span className="cell-placeholder">Пусто</span>} renderPanel={() => <>
     <input aria-label="Введите дату" placeholder={format === 'iso' ? 'ГГГГ-ММ-ДД' : 'ДД.ММ.ГГГГ'}
       value={text ?? (start ? displayDate(start, format) : '')} onChange={event => { setText(event.target.value); setInvalid(false) }}
       aria-invalid={invalid || undefined}
@@ -86,7 +86,7 @@ export function DateCell({ field, value, update }: { field: Field; value?: Cell;
     }}><option value="dmy">ДД.ММ.ГГГГ</option><option value="iso">ГГГГ-ММ-ДД</option></select></label>
     {start && <>
       <label className="cell-picker-line">Дата окончания<input type="date" min={start} value={end} onChange={event => save(start, currentTime, event.target.value)} /></label>
-      <label className="cell-picker-line">Время<input type="time" value={currentTime} onChange={event => save(start, event.target.value)} /></label>
+      {field.showTime !== false && <label className="cell-picker-line">Время<input type="time" value={currentTime} onChange={event => save(start, event.target.value)} /></label>}
     </>}
     <div className="date-picker-footer">
       {start && <button className="button ghost small" type="button" onClick={() => save('')}>Очистить дату</button>}

@@ -1,5 +1,5 @@
 import { computedKinds } from './fieldValues'
-import { dateInputValue } from './model'
+import { dateCellText, dateInputValue } from './model'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { circleMarker, featureGroup, map, tileLayer, type LatLngTuple } from 'leaflet'
 import 'leaflet/dist/leaflet.css'
@@ -81,7 +81,7 @@ function Cards({ rows, pages, fields, view, scope, openPage, fieldValue, recordA
       {(!gallery || view.showPropertyNames) && <dl>{fields.flatMap(field => {
         const value = fieldValue(row, field)
         if (value === '' || value === undefined || Array.isArray(value) && !value.length) return []
-        return [<div key={field.id}><dt>{field.name}</dt><dd>{Array.isArray(value) ? value.join(', ') : String(value)}</dd></div>]
+        return [<div key={field.id}><dt>{field.name}</dt><dd>{field.kind === 'date' ? dateCellText(value, field.showTime) : Array.isArray(value) ? value.join(', ') : String(value)}</dd></div>]
       })}</dl>}
     </article>
   })}</div>
