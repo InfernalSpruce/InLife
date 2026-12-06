@@ -3,7 +3,7 @@ import { decodeFile } from './fieldValues'
 import { prepareWorkspaceBlocks } from './workspaceBlocks'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { migrateStatusFields, normalizeWorkspaceDates, seedWorkspace, type CachedWorkspace, type Workspace } from './model'
-import { ATTACHMENT_PREFIX, cloud, isCopyScope, isLocalScope, readLocal, writeLocal, type CloudWorkspace } from './storage'
+import { ATTACHMENT_PREFIX, attachmentParts, cloud, isCopyScope, isLocalScope, readLocal, writeLocal, type CloudWorkspace } from './storage'
 
 import { refreshPublications } from './sharedPublication'
 import { MAIN_SPACE, readCloudSpace, saveCloudSpace, workspaceKey } from './spaces'
@@ -18,14 +18,15 @@ export async function transferLocalFiles(scope: string, workspace: Workspace) {
     if (!value || typeof value !== 'object') return
     for (const [key, child] of Object.entries(value)) {
       const value = typeof child === 'string' && (key === 'icon' || key === 'titleIcon') && child.startsWith('image:') ? child.slice(6) : child
-      if ((key === 'url' || key === 'cover' || key === 'icon' || key === 'titleIcon') && typeof value === 'string' && value.startsWith(ATTACHMENT_PREFIX)) {
-        yield value.slice(ATTACHMENT_PREFIX.length)
+      if ((key === 'url' || key === 'cover' || key === 'icon' || key === 'titleIcon') && typeof value === 'string' &&
+        (value.startsWith(ATTACHMENT_PREFIX) || value.startsWith('listva-chunks:'))) {
+        yield value
       } else {
         yield* visit(child)
       }
     }
   }
-  const ids = new Set(visit(workspace))
+  const references = new Set(visit(workspace))
   for (const database of workspace.databases) {
     const fields = database.fields.filter(field => field.kind === 'files')
     if (!fields.length) continue
@@ -34,16 +35,18 @@ export async function transferLocalFiles(scope: string, workspace: Workspace) {
       const entries = Array.isArray(cell) ? cell : typeof cell === 'string' && cell ? [cell] : []
       for (const entry of entries) {
         const { source } = decodeFile(entry)
-        if (source.startsWith(ATTACHMENT_PREFIX)) ids.add(source.slice(ATTACHMENT_PREFIX.length))
+        if (source.startsWith(ATTACHMENT_PREFIX) || source.startsWith('listva-chunks:')) references.add(source)
       }
     }
   }
-  for (const id of ids) {
-    if (!/^[a-z0-9-]+$/i.test(id)) throw new Error('Некорректная ссылка на локальное вложение.')
-    const file = await readLocal<Blob>('attachments', id)
-    if (!file) throw new Error('Одно из локальных вложений недоступно. Копия пространства не создана.')
-    const { error } = await cloud.storage.from('attachments').upload(scope + '/' + id, file)
-    if (error && !('statusCode' in error && String(error.statusCode) === '409')) throw error
+  for (const reference of references) {
+    const parts = attachmentParts('local', reference)
+    const localId = reference.startsWith(ATTACHMENT_PREFIX) ? reference.slice(ATTACHMENT_PREFIX.length) : undefined
+    for (let index = 0; index < parts.count; index++) {
+      const id = localId ?? 'buildin-' + reference.split(':')[1] + '-' + index
+      const { error } = await cloud.storage.from('attachments').upload(scope + '/' + id, await parts.read(index))
+      if (error && !('statusCode' in error && String(error.statusCode) === '409')) throw error
+    }
   }
 }
 

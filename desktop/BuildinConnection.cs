@@ -1,0 +1,213 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+
+internal sealed class BuildinConnection
+{
+    private const string Server = "https://mcp.buildin.ai/message";
+    private const string Origin = "https://api.buildin.ai";
+    private static readonly HashSet<string> ReadTools = new HashSet<string> {
+        "buildin_get_space", "buildin_list_workspace_directory", "buildin_list_pages",
+        "buildin_list_team_pages", "buildin_list_share_pages", "buildin_list_private_pages",
+        "buildin_get_page", "buildin_get_block_children", "buildin_get_database",
+        "buildin_query_database", "buildin_list_database_views", "buildin_get_download_url"
+    };
+    private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+    private readonly HttpClient http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        { Timeout = TimeSpan.FromSeconds(35), MaxResponseContentBufferSize = 16 * 1024 * 1024 };
+    private readonly SemaphoreSlim gate = new SemaphoreSlim(1);
+    private string token, refresh, client, session, redirect;
+    private HashSet<string> available;
+    private string protocol = "2025-03-26";
+    private int sequence;
+
+    internal async Task<object> Execute(string action, Dictionary<string, object> args)
+    {
+        if (!await gate.WaitAsync(0)) throw new InvalidOperationException("Дождитесь ответа Buildin.");
+        try
+        {
+            if (action == "connect")
+            {
+                available = null;
+                token = null;
+                refresh = null;
+                protocol = "2025-03-26";
+                session = null;
+                await Authorize();
+                var initialized = AsObject(await Rpc("initialize", new { protocolVersion = protocol, capabilities = new {}, clientInfo = new { name = "InLife", version = "1" } }));
+                protocol = Text(initialized, "protocolVersion") ?? protocol;
+                await Rpc("notifications/initialized", new {}, true);
+                var tools = AsObject(await Rpc("tools/list", new {}));
+                available = new HashSet<string>();
+                foreach (var item in (object[])tools["tools"]) available.Add(Text(AsObject(item), "name"));
+                return await Tool("buildin_get_space", new Dictionary<string, object>());
+            }
+            return await Tool(action, args ?? new Dictionary<string, object>());
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<object> Tool(string name, Dictionary<string, object> args)
+    {
+        if (available == null || !ReadTools.Contains(name) || !available.Contains(name))
+            throw new InvalidOperationException("Подключите Buildin или повторите авторизацию.");
+        var result = AsObject(await Rpc("tools/call", new { name = name, arguments = args }));
+        object value;
+        if (result.TryGetValue("isError", out value) && true.Equals(value))
+            throw new InvalidOperationException("Buildin отклонил запрос на чтение. Проверьте права и доступность пространства.");
+        if (result.TryGetValue("structuredContent", out value)) return value;
+        foreach (var part in (object[])result["content"])
+        {
+            var text = Text(AsObject(part), "text");
+            if (text != null) return json.DeserializeObject(text);
+        }
+        throw new InvalidDataException("Buildin не вернул данные.");
+    }
+
+    private async Task Authorize()
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        var prefix = "http://127.0.0.1:" + port + "/";
+        var path = "inlife/" + RandomText();
+        redirect = prefix + path;
+        var verifier = RandomText();
+        var state = RandomText();
+        using (var listener = new HttpListener())
+        {
+            listener.Prefixes.Add(prefix);
+            listener.Start();
+            using (var register = await http.PostAsync(Origin + "/register", Json(new {
+                client_name = "InLife", redirect_uris = new[] { redirect },
+                grant_types = new[] { "authorization_code", "refresh_token" },
+                response_types = new[] { "code" }, token_endpoint_auth_method = "none", scope = "all"
+            })))
+            {
+                client = Text(await Read(register), "client_id");
+            }
+            if (String.IsNullOrEmpty(client)) throw new InvalidDataException("Buildin не зарегистрировал приложение.");
+            string challenge;
+            using (var sha = SHA256.Create()) challenge = Base64(sha.ComputeHash(Encoding.ASCII.GetBytes(verifier)));
+            var authorize = Origin + "/oauth/authorize?response_type=code&client_id=" + Uri.EscapeDataString(client)
+                + "&redirect_uri=" + Uri.EscapeDataString(redirect) + "&state=" + state
+                + "&scope=all&resource=" + Uri.EscapeDataString(Server)
+                + "&code_challenge_method=S256&code_challenge=" + challenge;
+            Process.Start(new ProcessStartInfo(authorize) { UseShellExecute = true });
+            var timeout = Task.Delay(TimeSpan.FromMinutes(3));
+            while (true)
+            {
+                var next = listener.GetContextAsync();
+                if (await Task.WhenAny(next, timeout) != next) throw new TimeoutException("Время ожидания входа в Buildin истекло.");
+                var callback = await next;
+                var query = callback.Request.QueryString;
+                var valid = callback.Request.HttpMethod == "GET" && callback.Request.Url.AbsolutePath == "/" + path
+                    && query["state"] == state;
+                var code = valid ? query["code"] : null;
+                var html = code == null ? "Buildin authorization was not completed." : "You can return to InLife.";
+                var bytes = Encoding.UTF8.GetBytes(html);
+                callback.Response.StatusCode = valid ? 200 : 400;
+                callback.Response.ContentType = "text/plain; charset=utf-8";
+                callback.Response.Headers.Add("Cache-Control", "no-store");
+                callback.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                callback.Response.Close();
+                if (!valid) continue;
+                if (code == null) throw new InvalidOperationException("Авторизация Buildin отменена.");
+                await Token(new Dictionary<string, string> {
+                    {"grant_type", "authorization_code"}, {"code", code}, {"redirect_uri", redirect}, {"code_verifier", verifier}
+                });
+                return;
+            }
+        }
+    }
+
+    private async Task Token(Dictionary<string, string> values)
+    {
+        values["client_id"] = client;
+        values["resource"] = Server;
+        using (var response = await http.PostAsync(Origin + "/oauth/token", new FormUrlEncodedContent(values)))
+        {
+            var data = await Read(response);
+            token = Text(data, "access_token");
+            refresh = Text(data, "refresh_token") ?? refresh;
+            if (String.IsNullOrEmpty(token)) throw new InvalidDataException("Buildin не вернул OAuth-сессию.");
+        }
+    }
+
+    private async Task<object> Rpc(string method, object parameters, bool notice = false)
+    {
+        var id = ++sequence;
+        var body = new Dictionary<string, object> { { "jsonrpc", "2.0" }, { "method", method }, { "params", parameters } };
+        if (!notice) body.Add("id", id);
+        for (int attempt = 0; attempt < 2; attempt++)
+        using (var request = new HttpRequestMessage(HttpMethod.Post, Server))
+        {
+            request.Content = Json(body);
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            request.Headers.Accept.ParseAdd("application/json");
+            request.Headers.Accept.ParseAdd("text/event-stream");
+            request.Headers.Add("MCP-Protocol-Version", protocol);
+            if (session != null) request.Headers.Add("Mcp-Session-Id", session);
+            using (var response = await http.SendAsync(request))
+            {
+                if (response.StatusCode == HttpStatusCode.Unauthorized && attempt == 0 && refresh != null)
+                {
+                    await Token(new Dictionary<string, string> { {"grant_type", "refresh_token"}, {"refresh_token", refresh} });
+                    continue;
+                }
+                if (!response.IsSuccessStatusCode) throw new InvalidOperationException("Buildin вернул HTTP " + (int)response.StatusCode + ".");
+                IEnumerable<string> values;
+                if (response.Headers.TryGetValues("Mcp-Session-Id", out values)) session = values.FirstOrDefault();
+                if (notice) return null;
+                var raw = await response.Content.ReadAsStringAsync();
+                if (response.Content.Headers.ContentType != null && response.Content.Headers.ContentType.MediaType == "text/event-stream")
+                {
+                    foreach (var line in raw.Split('\n'))
+                    {
+                        if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                        var item = AsObject(json.DeserializeObject(line.Substring(5).Trim()));
+                        object found;
+                        if (item.TryGetValue("id", out found) && id.Equals(found)) return Result(item);
+                    }
+                    throw new InvalidDataException("Buildin завершил поток без ответа.");
+                }
+                return Result(AsObject(json.DeserializeObject(raw)));
+            }
+        }
+        throw new InvalidOperationException("Не удалось обновить авторизацию Buildin.");
+    }
+
+    private static object Result(Dictionary<string, object> data)
+    {
+        object value;
+        if (!data.TryGetValue("result", out value)) throw new InvalidDataException("Buildin не подтвердил MCP-запрос.");
+        return value;
+    }
+
+    private StringContent Json(object data) { return new StringContent(json.Serialize(data), Encoding.UTF8, "application/json"); }
+    private async Task<Dictionary<string, object>> Read(HttpResponseMessage response)
+    {
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException("Сервис авторизации Buildin вернул HTTP " + (int)response.StatusCode + ".");
+        return AsObject(json.DeserializeObject(await response.Content.ReadAsStringAsync()));
+    }
+    private static Dictionary<string, object> AsObject(object value)
+    {
+        var result = value as Dictionary<string, object>;
+        if (result == null) throw new InvalidDataException("Неожиданный формат ответа Buildin.");
+        return result;
+    }
+    private static string Text(Dictionary<string, object> data, string key) { object value; return data.TryGetValue(key, out value) ? value as string : null; }
+    private static string Base64(byte[] value) { return Convert.ToBase64String(value).TrimEnd('=').Replace('+', '-').Replace('/', '_'); }
+    private static string RandomText() { var bytes = new byte[32]; using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(bytes); return Base64(bytes); }
+}

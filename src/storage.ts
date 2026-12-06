@@ -5,6 +5,7 @@ import { readCloudProject } from './cloudConfiguration'
 const url = import.meta.env.VITE_SUPABASE_URL?.trim()
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim()
 const project = url && key ? { url, key } : readCloudProject()
+export const cloudProjectUrl = project?.url
 export const cloud = project ? createClient(project.url, project.key) : null
 
 let database: Promise<IDBDatabase> | undefined
@@ -87,7 +88,9 @@ export async function updateLocalSpaces<T extends { id: string }>(fallback: T, u
     transaction.onabort = () => reject(transaction.error ?? new Error('Не удалось сохранить пространство.'))
     const catalog = store.get('local:spaces')
     catalog.onsuccess = () => {
-      store.put(update(catalog.result ?? [fallback]), 'local:spaces')
+      const current: T[] = catalog.result ?? [fallback]
+      if (created && current.some(space => space.id === created.id)) return
+      store.put(update(current), 'local:spaces')
       if (created) {
         const snapshot: CachedWorkspace = { data: created.document, revision: null, dirty: false }
         store.put(snapshot, 'local:' + created.id)
@@ -137,7 +140,14 @@ export function attachmentParts(scope: string, value: string) {
   if (!match) throw new Error('Некорректная ссылка на составное вложение.')
   const [, id, count, mime] = match
   return { mime: decodeURIComponent(mime), count: Number(count),
-    read: (index: number, signal?: AbortSignal) => fromCloud('buildin-' + id + '-' + index, signal) }
+    read: async (index: number, signal?: AbortSignal) => {
+      const key = 'buildin-' + id + '-' + index
+      if (!isLocalScope(scope)) return fromCloud(key, signal)
+      signal?.throwIfAborted()
+      const part = await readLocal<Blob>('attachments', key)
+      if (!part) throw new Error('Вложение недоступно на этом устройстве.')
+      return part
+    } }
 }
 
 function resolveChunks(scope: string, value: string) {

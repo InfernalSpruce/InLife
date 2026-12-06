@@ -14,7 +14,8 @@ internal static class PortableUpdate
     private const string Repo = "https://api.github.com/repos/InfernalSpruce/InLife/releases/latest";
     private const string Download = "https://github.com/InfernalSpruce/InLife/releases/download/";
     private const string Asset = "InLife-Windows-x64.zip";
-    private static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InLife", "Updates");
+    private static readonly string Root = Path.GetFullPath(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InLife", "Updates"));
     private static readonly string Marker = Path.Combine(Root, "current");
     private static readonly Regex Tag = new Regex(@"^v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$");
     private static readonly Version Installed = Assembly.GetExecutingAssembly().GetName().Version;
@@ -136,6 +137,8 @@ internal static class PortableUpdate
 
     private static void Extract(string zip, string folder)
     {
+        Directory.CreateDirectory(folder);
+        folder = Path.GetFullPath(folder);
         using (var archive = ZipFile.OpenRead(zip))
         {
             long expanded = 0;

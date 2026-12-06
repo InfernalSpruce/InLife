@@ -2299,6 +2299,9 @@ tr:is(:hover,:focus-within,[data-selected=true]) .record-select-cell input,
 .release-notes .dialog-top { align-items: flex-start; }
 .release-notes .dialog-top h2 { margin: 0; }
 .release-notes-body { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 55vh; overflow-y: auto; }
+.buildin-import-sources { list-style: none; padding: 0; max-height: 190px; overflow-y: auto; }
+.buildin-import-sources label, .buildin-import .buildin-import-option { display: flex; align-items: flex-start; gap: 8px; }
+.buildin-import-sources small { display: block; color: var(--muted); }
 .cloud-setup-steps { display: flex; flex-wrap: wrap; gap: 4px; padding: 0; list-style: none; }
 .cloud-setup-steps [aria-current="step"] button { background: var(--tint); color: var(--text); font-weight: 600; }
 .cloud-setup ol:not(.cloud-setup-steps) { padding-inline-start: 22px; }

@@ -79,7 +79,18 @@ function preparePage(page: Page, databaseIds: Set<string>, pagesById: ReadonlyMa
       changed = true
       return { ...block, children, content } as NoteBlock
     })
-    return changed ? next : items
+    if (!imported) return changed ? next : items
+    const cards = new Set(next.flatMap(block => block.type === 'listvaSubpage' && (block.props?.appearance ?? 'row') !== 'row'
+      && block.props?.pageId ? [block.props.pageId] : []))
+    const seen = new Set<string>()
+    const deduplicated = next.filter(block => {
+      if (block.type !== 'listvaSubpage' || (block.props?.appearance ?? 'row') !== 'row' || !block.props?.pageId || block.props.label) return true
+      const target = block.props.pageId
+      if (cards.has(target) || seen.has(target)) return false
+      seen.add(target)
+      return true
+    })
+    return changed || deduplicated.length !== next.length ? deduplicated : items
   }
   const normalized = visit(blocks)
   modified ||= normalized !== blocks

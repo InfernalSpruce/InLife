@@ -13,12 +13,13 @@ function feedbackDevice() {
   return browserId
 }
 
-export function FeedbackButton() {
+export function FeedbackButton({ settings = false }: { settings?: boolean }) {
   const [open, setOpen] = useState(false)
-  if (!cloud) return null
+  if (!cloud) return settings ? <a className="view-menu-item" href="https://github.com/InfernalSpruce/InLife/issues/new"
+    target="_blank" rel="noopener noreferrer"><MessageSquarePlus size={16}/> Обратная связь на GitHub</a> : null
   return <>
-    <button className="button ghost small feedback-trigger" type="button" onClick={() => setOpen(true)}>
-      <MessageSquarePlus size={16}/> Отзыв об InLife
+    <button className={settings ? 'view-menu-item' : 'button ghost small feedback-trigger'} type="button" onClick={() => setOpen(true)}>
+      <MessageSquarePlus size={16}/> {settings ? 'Обратная связь' : 'Отзыв об InLife'}
     </button>
     {open && <FeedbackDialog close={() => setOpen(false)}/>}
   </>

@@ -5,6 +5,8 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
+using System.Collections.Generic;
+using System.Web.Script.Serialization;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -32,6 +34,7 @@ internal sealed class InLifeWindow : Form
     private int startupPhase;
     private bool downloading;
     private string stagedUpdate;
+    private readonly BuildinConnection buildin = new BuildinConnection();
 
     [STAThread]
     private static int Main(string[] args)
@@ -192,6 +195,11 @@ internal sealed class InLifeWindow : Form
         string value;
         try { value = message.TryGetWebMessageAsString(); }
         catch (ArgumentException) { return; }
+        if (value.StartsWith("inlife:buildin:", StringComparison.Ordinal))
+        {
+            await ReceiveBuildin(value.Substring("inlife:buildin:".Length));
+            return;
+        }
         if (value == "inlife:apply-update" && stagedUpdate != null)
         {
             try { PortableUpdate.Restart(stagedUpdate); Close(); }
@@ -215,6 +223,28 @@ internal sealed class InLifeWindow : Form
     private void ReportUpdate(string stage)
     {
         if (!IsDisposed && web.CoreWebView2 != null) web.CoreWebView2.PostWebMessageAsString("inlife:update:" + stage);
+    }
+
+    private async System.Threading.Tasks.Task ReceiveBuildin(string value)
+    {
+        if (value.Length > 8192) return;
+        var codec = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+        BuildinRequest request;
+        try { request = codec.Deserialize<BuildinRequest>(value); }
+        catch (ArgumentException) { return; }
+        if (request == null || request.action == null || request.id == null || !Regex.IsMatch(request.id, "^[a-f0-9-]{36}$")) return;
+        object response;
+        try { response = new { id = request.id, data = await buildin.Execute(request.action, request.args) }; }
+        catch (Exception error) { response = new { id = request.id, error = error.Message }; }
+        if (!IsDisposed && web.CoreWebView2 != null)
+            web.CoreWebView2.PostWebMessageAsJson(codec.Serialize(response));
+    }
+
+    public sealed class BuildinRequest
+    {
+        public string id { get; set; }
+        public string action { get; set; }
+        public Dictionary<string, object> args { get; set; }
     }
 
     private async System.Threading.Tasks.Task CheckForUpdates()

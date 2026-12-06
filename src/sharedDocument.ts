@@ -8,7 +8,7 @@ import { filterPlan, filterRules, matchesFilter, matchesFilterPlan } from './dat
 import { computedKinds, decodeFile, fieldDisplayValue, recordFieldValue } from './fieldValues'
 import { visibleWorkspacePages } from './pageBranches'
 
-export const SHARE_VISIBILITY_VERSION = 3
+export const SHARE_VISIBILITY_VERSION = 4
 
 export type Presentation = { outline: boolean; path: boolean; download: boolean }
 export const defaultPresentation: Presentation = { outline: false, path: true, download: false }
@@ -22,7 +22,7 @@ function privateExternalUrl(value: unknown) {
   try {
     const url = new URL(value)
     if (url.username || url.password || providerVideo(value)?.privateLink) return true
-    const secrets = /^(?:access[_-]?token|refresh[_-]?token|token|password|authkey|resourcekey|signature|sig|x-amz-.+|x-goog-.+|key-pair-id)$/i
+    const secrets = /^(?:access[_-]?token|refresh[_-]?token|token|password|api[_-]?key|client[_-]?secret|authkey|resourcekey|signature|sig|x-amz-.+|x-goog-.+|key-pair-id)$/i
     return Array.from(url.searchParams.keys()).some(key => secrets.test(key)) ||
       Array.from(new URLSearchParams(url.hash.slice(1)).keys()).some(key => secrets.test(key))
   } catch { return false }
@@ -190,10 +190,11 @@ export function publishedDocument(workspace: Workspace, root: string, includeChi
           const fields = fieldIdsByDatabase.get(databaseId)
           return fields ? [[databaseId, views.map(view => filteredView(view, fields))]] : []
         })) : undefined
-      return { id, title: page.title, icon: publicIcon(page.icon) ?? 'file', cover: publicMedia(page.cover),
+      return { id, title: page.title, icon: allowDatabases ? publicIcon(page.icon) ?? 'file' : 'file',
+        cover: allowDatabases ? publicMedia(page.cover) : undefined,
         parentId: id !== root && page.parentId && included.has(page.parentId) ? page.parentId : null,
         fullWidth: page.fullWidth, smallText: page.smallText, font: page.font, databaseIds: [], linkedViews,
-        blocks: sanitize(page.blocks, allowDatabases),
+        blocks: allowDatabases ? sanitize(page.blocks, true) : [],
       }
     }),
   }

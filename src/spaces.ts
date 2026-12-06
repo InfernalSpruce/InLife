@@ -71,14 +71,17 @@ export async function saveCloudSpace(id: string, document: Workspace, expected: 
   return saved === null ? null : { revision, storageRevision: saved }
 }
 
-export async function createSpace(local: boolean, name: string, copy?: { ownerId: string; workspace: Workspace }) {
-  const space = { id: 'space-' + crypto.randomUUID(), name }
+export async function createSpace(local: boolean, name: string, copy?: { ownerId: string; workspace: Workspace }, importId?: string) {
+  const space = { id: importId ?? 'space-' + crypto.randomUUID(), name }
   if (local) {
     await updateLocalSpaces(defaultSpace, spaces => [...spaces, space], {
-      id: space.id, document: { schema: 1, pages: [], databases: [] },
+      id: space.id, document: copy?.workspace ?? { schema: 1, pages: [], databases: [] },
     })
   } else {
-    const { error } = copy
+    const { error } = importId && copy
+      ? await spaceTable().upsert({ ...space, owner_id: copy.ownerId, document: copy.workspace },
+        { onConflict: 'owner_id,id', ignoreDuplicates: true })
+      : copy
       ? await spaceTable().insert({ ...space, owner_id: copy.ownerId, document: copy.workspace })
       : await spaceTable().insert(space)
     if (error) throw error

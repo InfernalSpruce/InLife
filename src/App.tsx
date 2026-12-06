@@ -16,6 +16,7 @@ import { PageOutline, PageSettings } from './PageSettings'
 import { ResizeGrip } from './ResizeGrip'
 import { backlinksByPage } from './backlinks'
 import { FeedbackButton } from './FeedbackDialog'
+import { StorageUsage } from './StorageUsage'
 import { Startup, WorkspaceBoundary } from './Startup'
 import { UpdateAction, UpdateNotice, UpdateNotes, useAppUpdates } from './AppUpdates'
 import { CloudSetup } from './CloudSetup'
@@ -368,6 +369,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
   const [mobileMenu, setMobileMenu] = useState(false)
   const [mobileTabs, setMobileTabs] = useState(false)
   const [cloudDialog, setCloudDialog] = useState(false)
+  const [storageUsage, setStorageUsage] = useState(false)
   useEffect(() => {
     try {
       if (cloud && sessionStorage.getItem('inlife:show-cloud-sign-in') === '1') {
@@ -1033,6 +1035,11 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
           {theme === 'dark' ? <Moon size={16}/> : <Sun size={16}/>} <span>Тема оформления</span>
           <small>{theme === 'dark' ? 'Тёмная' : 'Светлая'}</small>
         </button>
+        <FeedbackButton settings />
+        <button type="button" className="view-menu-item" onClick={() => {
+          document.getElementById('workspace-settings')?.hidePopover()
+          setStorageUsage(true)
+        }}><Cloud size={16}/> Хранилище Supabase</button>
         <button type="button" className="view-menu-item" disabled={!data} onClick={() => {
           document.getElementById('workspace-settings')?.hidePopover()
           setBackupOpen(true)
@@ -1225,9 +1232,14 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
       }}/> }
     {importOpen && <BuildinImport scope={scope} ready={Boolean(data)}
       close={() => setImportOpen(false)}
-      signIn={cloud ? () => { setImportOpen(false); setCloudDialog(true) } : undefined}
-      merge={archive => change(current => mergeBuildinWorkspace(current, archive))} />}
+      merge={async (archives, repairDates) => {
+        change(current => archives.reduce((next, archive) => mergeBuildinWorkspace(next, archive, repairDates), current))
+        const result = await settle()
+        if (result === 'failed') throw new Error('Импортированные страницы пока не удалось сохранить.')
+        if (result === 'device' && session) throw new Error('Импорт сохранён на устройстве. Облако ответит позже.')
+      }} />}
     {cloudDialog && <CloudDialog session={session} status={status} sync={retry} syncError={error} readRecovery={readRecovery} settle={async () => (await settle()) !== 'failed'} close={() => setCloudDialog(false)} />}
+    {storageUsage && <StorageUsage ownerId={session?.user.id} close={() => setStorageUsage(false)} />}
     {updates.notes && <UpdateNotes release={updates.notes} close={() => updates.setNotes(null)} />}
   </div>
 }
