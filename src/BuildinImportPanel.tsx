@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { X } from 'lucide-react'
 import { buildinSpaceId, mergeBuildinWorkspace, readBuildinArchive, uploadBuildinFiles, type BuildinArchive } from './buildinImport'
-import { connectBuildin, hasDirectBuildin, readBuildinSelection, type BuildinProgress, type BuildinSource } from './buildinDirect'
+import { connectBuildin, hasDirectBuildin, readBuildinSelection, watchBuildinCooldown, type BuildinProgress, type BuildinSource } from './buildinDirect'
 import { createSpace, listSpaces, readCloudSpace, saveCloudSpace, workspaceKey } from './spaces'
 import { isLocalScope, readLocal, writeLocal } from './storage'
 import type { CachedWorkspace, Workspace } from './model'
@@ -23,6 +23,15 @@ export function BuildinImport({ scope, ready, merge, open, onOpenChange, onBusyC
   }, [dialog, open])
   const [busy, setWorking] = useState(false)
   const [progress, setProgress] = useState<BuildinProgress>()
+  const [cooldown, setCooldown] = useState(0)
+  useEffect(() => {
+    if (!busy) { setCooldown(0); return }
+    let until = 0
+    const tick = () => setCooldown(Math.max(0, Math.ceil((until - Date.now()) / 1000)))
+    const disconnect = watchBuildinCooldown(next => { until = next; tick() })
+    const timer = window.setInterval(tick, 1000)
+    return () => { disconnect(); window.clearInterval(timer) }
+  }, [busy])
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [inputs, setInputs] = useState<{ archive: BuildinArchive; file?: File; name: string }[]>([])
@@ -129,6 +138,7 @@ export function BuildinImport({ scope, ready, merge, open, onOpenChange, onBusyC
       {progress?.total ? ' · ' + progress.done + ' из ' + progress.total + (progress.discovering ? ' найденных' : '') : ''}</span>
     <progress aria-label="Прогресс импорта Buildin" max={progress?.total || undefined}
       value={progress?.total ? progress.done : undefined} />
+    {cooldown > 0 && <small>Лимит Buildin. Продолжим автоматически через {cooldown} сек.</small>}
   </div>
   return <>
     {!open && (busy || message || error) && <aside className="inlife-update" data-export-control>

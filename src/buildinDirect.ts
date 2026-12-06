@@ -21,6 +21,16 @@ function bridge() {
 
 export const hasDirectBuildin = () => Boolean(bridge())
 
+export function watchBuildinCooldown(update: (until: number) => void) {
+  const connection = bridge()
+  const listen = (event: Event) => {
+    const data = (event as MessageEvent).data
+    if (data?.type === 'inlife:buildin-cooldown' && Number.isFinite(data.until)) update(data.until)
+  }
+  connection?.addEventListener('message', listen)
+  return () => connection?.removeEventListener('message', listen)
+}
+
 async function call(action: string, args: Dict = {}): Promise<Dict> {
   const connection = bridge()
   if (!connection) throw new Error('Для прямого подключения откройте приложение InLife для Windows.')
@@ -34,7 +44,7 @@ async function call(action: string, args: Dict = {}): Promise<Dict> {
       if (typeof result.error === 'string') reject(new BuildinReadError(result.error, result.status))
       else resolve(asObject(result.data))
     }
-    const timer = window.setTimeout(() => { done(); reject(new Error('Buildin не ответил вовремя.')) }, action === 'connect' ? 230_000 : 100_000)
+    const timer = window.setTimeout(() => { done(); reject(new Error('Buildin не ответил вовремя.')) }, action === 'connect' ? 230_000 : 750_000)
     connection.addEventListener('message', listen)
     try { connection.postMessage('inlife:buildin:' + JSON.stringify({ id, action, args })) }
     catch (error) { done(); reject(error) }

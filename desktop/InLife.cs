@@ -64,6 +64,13 @@ internal sealed class InLifeWindow : Form
     private InLifeWindow(bool smoke)
     {
         this.smoke = smoke;
+        buildin.CoolingDown += until =>
+        {
+            if (!IsDisposed && web.CoreWebView2 != null && web.Source != null && OnSite(web.Source.AbsoluteUri))
+                web.CoreWebView2.PostWebMessageAsJson(new JavaScriptSerializer().Serialize(new {
+                    type = "inlife:buildin-cooldown", until = until.ToUnixTimeMilliseconds()
+                }));
+        };
         if (smoke)
         {
             Opacity = 0;
@@ -283,10 +290,9 @@ internal sealed class InLifeWindow : Form
         var view = new WebView2 { Dock = DockStyle.Fill };
         var toolbar = new Panel { Dock = DockStyle.Top, Height = 38 };
         var locationLabel = new Label { Text = "supabase.com", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 0, 0) };
-        var external = new Button { Text = "Открыть в браузере", Width = 158, Dock = DockStyle.Right };
-        external.Click += delegate { OpenExternal(url); };
+        var retry = new Button { Text = "Начать заново", Width = 140, Dock = DockStyle.Right };
         toolbar.Controls.Add(locationLabel);
-        toolbar.Controls.Add(external);
+        toolbar.Controls.Add(retry);
         window.Controls.Add(view);
         window.Controls.Add(toolbar);
         var poll = new Timer { Interval = 750 };
@@ -295,6 +301,17 @@ internal sealed class InLifeWindow : Form
         var reading = false;
         var delivered = false;
         var organizationReport = false;
+        var returnedToReport = false;
+        Form authWindow = null;
+        retry.Click += delegate
+        {
+            if (authWindow != null && !authWindow.IsDisposed) authWindow.Close();
+            organizationReport = false;
+            returnedToReport = false;
+            timeout.Stop();
+            timeout.Start();
+            if (view.CoreWebView2 != null) view.CoreWebView2.Navigate(url);
+        };
         timeout.Tick += delegate { window.Close(); };
         poll.Tick += async delegate
         {
@@ -347,29 +364,68 @@ internal sealed class InLifeWindow : Form
                 if (window.IsDisposed) return;
                 await view.EnsureCoreWebView2Async(environment);
                 if (window.IsDisposed) return;
-                view.CoreWebView2.Settings.IsWebMessageEnabled = false;
-                view.CoreWebView2.Settings.AreHostObjectsAllowed = false;
-                view.CoreWebView2.Settings.AreDevToolsEnabled = false;
-                view.CoreWebView2.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs e)
-                {
-                    if (DashboardHost(e.Uri)) return;
-                    e.Cancel = true;
-                    if (interactive && e.IsUserInitiated) OpenExternal(e.Uri);
-                };
+                ConfigureDashboardView(view, () => locationLabel.Text = "Supabase не смог продолжить вход. Нажмите «Начать заново».");
                 view.CoreWebView2.SourceChanged += delegate
                 {
                     locationLabel.Text = view.Source == null ? "supabase.com" : view.Source.IdnHost;
                 };
-                view.CoreWebView2.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs e)
+                view.CoreWebView2.NavigationCompleted += delegate(object sender, CoreWebView2NavigationCompletedEventArgs e)
+                {
+                    if (!e.IsSuccess)
+                    {
+                        if (interactive && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
+                            locationLabel.Text = "Не удалось загрузить страницу входа. Нажмите «Начать заново».";
+                        return;
+                    }
+                    var source = view.Source;
+                    if (interactive && !returnedToReport && !organizationReport && source != null &&
+                        source.IdnHost == "supabase.com" && Regex.IsMatch(source.AbsolutePath,
+                            @"\A/dashboard(?:/organizations|/org/[a-z0-9-]+|/project/[a-z0-9]+)?/?\z"))
+                    {
+                        returnedToReport = true;
+                        view.CoreWebView2.Navigate(url);
+                    }
+                };
+                view.CoreWebView2.NewWindowRequested += async delegate(object sender, CoreWebView2NewWindowRequestedEventArgs e)
                 {
                     e.Handled = true;
-                    if (interactive && e.IsUserInitiated && DashboardHost(e.Uri)) view.CoreWebView2.Navigate(e.Uri);
-                    else if (interactive && e.IsUserInitiated) OpenExternal(e.Uri);
+                    if (!interactive || (e.Uri != "about:blank" && !DashboardHost(e.Uri)) ||
+                        (authWindow != null && !authWindow.IsDisposed)) return;
+                    using (var deferral = e.GetDeferral())
+                    {
+                        var popup = new Form { Text = "Вход в Supabase", StartPosition = FormStartPosition.CenterParent,
+                            Size = new Size(780, 720), ShowInTaskbar = false };
+                        authWindow = popup;
+                        var auth = new WebView2 { Dock = DockStyle.Fill };
+                        var authLocation = new Label { Text = "Вход через Supabase", Dock = DockStyle.Top,
+                            Height = 30, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 0, 0) };
+                        popup.Controls.Add(auth);
+                        popup.Controls.Add(authLocation);
+                        try
+                        {
+                            popup.Show(window);
+                            await auth.EnsureCoreWebView2Async(environment);
+                            if (popup.IsDisposed || window.IsDisposed) return;
+                            ConfigureDashboardView(auth, () => authLocation.Text = "Переход остановлен. Закройте это окно и начните вход заново.");
+                            auth.CoreWebView2.SourceChanged += delegate
+                            {
+                                if (auth.Source != null && DashboardHost(auth.Source.AbsoluteUri)) authLocation.Text = auth.Source.IdnHost;
+                            };
+                            auth.CoreWebView2.NewWindowRequested += delegate(object source, CoreWebView2NewWindowRequestedEventArgs args)
+                            {
+                                args.Handled = true;
+                                if (args.IsUserInitiated && DashboardHost(args.Uri)) auth.CoreWebView2.Navigate(args.Uri);
+                            };
+                            auth.CoreWebView2.WindowCloseRequested += delegate { popup.Close(); };
+                            e.NewWindow = auth.CoreWebView2;
+                        }
+                        catch
+                        {
+                            if (!popup.IsDisposed) popup.Close();
+                            if (!window.IsDisposed) locationLabel.Text = "Не удалось открыть окно входа Supabase.";
+                        }
+                    }
                 };
-                view.CoreWebView2.PermissionRequested += delegate(object sender, CoreWebView2PermissionRequestedEventArgs e)
-                { e.State = CoreWebView2PermissionState.Deny; };
-                view.CoreWebView2.DownloadStarting += delegate(object sender, CoreWebView2DownloadStartingEventArgs e)
-                { e.Cancel = true; };
                 view.CoreWebView2.Navigate(url);
                 poll.Start();
                 timeout.Start();
@@ -382,11 +438,29 @@ internal sealed class InLifeWindow : Form
         window.FormClosed += delegate
         {
             usageWindow = null;
+            if (authWindow != null && !authWindow.IsDisposed) authWindow.Close();
             poll.Dispose();
             timeout.Dispose();
             if (!delivered) ReportSupabaseUsage(request, interactive ? "unavailable" : "connect");
         };
         window.Show(this);
+    }
+
+    private static void ConfigureDashboardView(WebView2 view, Action onBlocked)
+    {
+        view.CoreWebView2.Settings.IsWebMessageEnabled = false;
+        view.CoreWebView2.Settings.AreHostObjectsAllowed = false;
+        view.CoreWebView2.Settings.AreDevToolsEnabled = false;
+        view.CoreWebView2.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs e)
+        {
+            if (e.Uri == "about:blank" || DashboardHost(e.Uri)) return;
+            e.Cancel = true;
+            onBlocked();
+        };
+        view.CoreWebView2.PermissionRequested += delegate(object sender, CoreWebView2PermissionRequestedEventArgs e)
+        { e.State = CoreWebView2PermissionState.Deny; };
+        view.CoreWebView2.DownloadStarting += delegate(object sender, CoreWebView2DownloadStartingEventArgs e)
+        { e.Cancel = true; };
     }
 
     public sealed class UsageSnapshot
@@ -406,7 +480,7 @@ internal sealed class InLifeWindow : Form
         Uri uri;
         if (!Uri.TryCreate(address, UriKind.Absolute, out uri) || uri.Scheme != "https" ||
             !uri.IsDefaultPort || !String.IsNullOrEmpty(uri.UserInfo)) return false;
-        return uri.IdnHost == "supabase.com" || uri.IdnHost == "api.supabase.com" ||
+        return uri.IdnHost == "supabase.com" || uri.IdnHost == "api.supabase.com" || uri.IdnHost == "auth.supabase.io" ||
             uri.IdnHost == "github.com" || uri.IdnHost == "accounts.google.com";
     }
 

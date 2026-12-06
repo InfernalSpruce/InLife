@@ -25,12 +25,15 @@ internal sealed class BuildinConnection
     private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
     private readonly HttpClient http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(35), MaxResponseContentBufferSize = 16 * 1024 * 1024 };
-    private readonly SemaphoreSlim gate = new SemaphoreSlim(4);
+    private readonly SemaphoreSlim gate = new SemaphoreSlim(1);
     private readonly SemaphoreSlim refreshGate = new SemaphoreSlim(1);
     private string token, refresh, client, session, redirect;
     private HashSet<string> available;
     private string protocol = "2025-03-26";
     private int sequence;
+    private DateTimeOffset nextToolCall;
+    private DateTimeOffset blockedUntil;
+    internal event Action<DateTimeOffset> CoolingDown;
 
     internal async Task<object> Execute(string action, Dictionary<string, object> args)
     {
@@ -64,7 +67,19 @@ internal sealed class BuildinConnection
             throw new InvalidOperationException("Подключите Buildin или повторите авторизацию.");
         for (int attempt = 0; ; attempt++)
         {
-            var result = AsObject(await Rpc("tools/call", new { name = name, arguments = args }));
+            var now = DateTimeOffset.UtcNow;
+            if (blockedUntil > now) throw new BuildinReadException(name, 429);
+            if (nextToolCall > now) await Task.Delay(nextToolCall - now);
+            nextToolCall = DateTimeOffset.UtcNow.AddMilliseconds(850);
+            Dictionary<string, object> result = null;
+            RateLimitException transportLimit = null;
+            try { result = AsObject(await Rpc("tools/call", new { name = name, arguments = args })); }
+            catch (RateLimitException error) { transportLimit = error; }
+            if (transportLimit != null)
+            {
+                await BackOff(name, attempt, transportLimit.Delay);
+                continue;
+            }
             object value;
             bool failed = result.TryGetValue("isError", out value) && true.Equals(value);
             if (!result.TryGetValue("structuredContent", out value) && result.TryGetValue("content", out value))
@@ -91,8 +106,13 @@ internal sealed class BuildinConnection
             var code = details == null ? null : Text(details, "code");
             if (status == 0 && code == "not_found") status = 404;
             if (status == 0 && (code == "forbidden" || code == "permission_denied")) status = 403;
+            if (code == "rate_limited" || status == 429)
+            {
+                await BackOff(name, attempt, ToolRetryDelay(details));
+                continue;
+            }
             object retry;
-            if (attempt < 2 && (status == 429 || (details != null && details.TryGetValue("retryable", out retry) && true.Equals(retry))))
+            if (attempt < 2 && details != null && details.TryGetValue("retryable", out retry) && true.Equals(retry))
             {
                 await Task.Delay(750 * (attempt + 1));
                 continue;
@@ -101,10 +121,48 @@ internal sealed class BuildinConnection
         }
     }
 
+    private async Task BackOff(string tool, int attempt, TimeSpan? suggested)
+    {
+        var delay = suggested ?? TimeSpan.FromSeconds(65);
+        delay = TimeSpan.FromMilliseconds(Math.Max(1000, delay.TotalMilliseconds) + 500);
+        if (attempt >= 4 || delay > TimeSpan.FromMinutes(2))
+        {
+            blockedUntil = DateTimeOffset.UtcNow + delay;
+            throw new BuildinReadException(tool, 429);
+        }
+        var handler = CoolingDown;
+        if (handler != null) handler(DateTimeOffset.UtcNow + delay);
+        await Task.Delay(delay);
+    }
+
+    private static TimeSpan? ToolRetryDelay(Dictionary<string, object> details)
+    {
+        if (details == null) return null;
+        foreach (var key in new[] { "retryAfter", "retry_after", "retryAfterSeconds", "retry_after_seconds", "retryAfterMs", "retry_after_ms" })
+        {
+            object value;
+            double amount;
+            if (details.TryGetValue(key, out value) && Double.TryParse(
+                Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
+                System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out amount)
+                && amount >= 0 && amount <= 86400000)
+                return TimeSpan.FromMilliseconds(key.EndsWith("Ms") || key.EndsWith("_ms") ? amount : amount * 1000);
+        }
+        return null;
+    }
+
+    private sealed class RateLimitException : InvalidOperationException
+    {
+        internal readonly TimeSpan? Delay;
+        internal RateLimitException(TimeSpan? delay) : base("Buildin ограничил частоту запросов. Попробуйте чуть позже.")
+        { Delay = delay; }
+    }
+
     internal sealed class BuildinReadException : InvalidOperationException
     {
         internal readonly int Status;
-        internal BuildinReadException(string tool, int status) : base(
+        internal BuildinReadException(string tool, int status) : base(status == 429 ?
+            "Buildin всё ещё ограничивает частоту запросов. Подождите и повторите чтение пространства." :
             "Buildin отклонил операцию " + tool + (status > 0 ? " (HTTP " + status + ")" : "") + ".")
         { Status = status; }
     }
@@ -198,12 +256,11 @@ internal sealed class BuildinConnection
             if (session != null) request.Headers.Add("Mcp-Session-Id", session);
             using (var response = await http.SendAsync(request))
             {
-                if ((int)response.StatusCode == 429 && attempt < 3)
+                if ((int)response.StatusCode == 429)
                 {
                     var retry = response.Headers.RetryAfter;
-                    var wait = retry != null && retry.Delta.HasValue ? retry.Delta.Value.TotalMilliseconds : 750 * (attempt + 1);
-                    await Task.Delay((int)Math.Min(5000, Math.Max(250, wait)));
-                    continue;
+                    throw new RateLimitException(retry == null ? null : retry.Delta ??
+                        (retry.Date.HasValue ? (TimeSpan?)(retry.Date.Value - DateTimeOffset.UtcNow) : null));
                 }
                 if (response.StatusCode == HttpStatusCode.Unauthorized && !refreshed && refresh != null)
                 {
