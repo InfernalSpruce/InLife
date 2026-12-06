@@ -26,7 +26,14 @@ export type Page = {
 }
 export type FieldKind = 'text' | 'multi-select' | 'date' | 'number' | 'checkbox' | 'place' | 'select' | 'person' | 'files' | 'url' | 'email' | 'phone'
   | 'relation' | 'rollup' | 'formula' | 'button' | 'id' | 'created-at' | 'created-by' | 'edited-at' | 'edited-by'
-export type Field = { id: string; name: string; kind: FieldKind; showTime?: boolean; options?: string[]; optionColors?: Record<string, OptionColor>; icon?: string; targetDatabaseId?: string; relationId?: string; rollupFieldId?: string; expression?: string }
+export type Field = {
+  id: string; name: string; kind: FieldKind; icon?: string
+  description?: string; placeholder?: string; wrapText?: boolean; defaultChecked?: boolean
+  showTime?: boolean; dateFormat?: 'dmy' | 'iso'; numberFormat?: 'number' | 'percent' | 'RUB' | 'USD' | 'EUR'; decimals?: number
+  buttonLabel?: string; fileType?: 'image' | 'audio' | 'video' | 'pdf'
+  options?: string[]; optionColors?: Record<string, OptionColor>
+  targetDatabaseId?: string; relationId?: string; rollupFieldId?: string; expression?: string
+}
 export type Cell = string | number | boolean | string[]
 export type Row = { id: string; pageId: string; parentRowId?: string; cells: Record<string, Cell> }
 export type ViewLayout = 'table' | 'board' | 'calendar' | 'list' | 'gallery' | 'chart' | 'dashboard' | 'timeline' | 'feed' | 'map' | 'form'
@@ -133,6 +140,15 @@ export const FIELD_LABELS: Record<FieldKind, string> = {
 }
 
 export const isChoice = (kind: FieldKind) => kind === 'select' || kind === 'multi-select'
+
+export function newRecordCells(fields: Field[], supplied: Record<string, Cell>) {
+  const cells: Record<string, Cell> = {}
+  for (const field of fields) {
+    if (Object.hasOwn(supplied, field.id)) cells[field.id] = supplied[field.id]
+    else if (field.kind === 'checkbox' && field.defaultChecked) cells[field.id] = true
+  }
+  return cells
+}
 
 export function fieldFallback(kind: FieldKind) {
   return kind === 'place' ? 'map' : kind === 'multi-select' ? 'list' : kind

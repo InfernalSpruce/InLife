@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import type { Database } from './model'
@@ -7,7 +8,7 @@ export function LinkDatabaseDialog({ databases, close, choose }: { databases: Da
   const [query, setQuery] = useState('')
   useEffect(() => { dialog.current?.showModal() }, [])
   const matches = databases.filter(database => database.name.toLocaleLowerCase('ru').includes(query.trim().toLocaleLowerCase('ru')))
-  return <dialog ref={dialog} className="cloud-dialog" aria-label="Вставить существующую базу" onClose={close}>
+  return <DismissibleDialog ref={dialog} className="cloud-dialog" aria-label="Вставить существующую базу" onClose={close}>
     <div className="dialog-top">
       <h2>Вставить существующую базу</h2>
       <button className="icon-button" aria-label="Закрыть" onClick={() => dialog.current?.close()}><X size={20} /></button>
@@ -18,5 +19,5 @@ export function LinkDatabaseDialog({ databases, close, choose }: { databases: Da
         onClick={() => choose(database)}>{database.name || 'Без названия'}</button>)}
       {!matches.length && <p>Подходящих баз нет.</p>}
     </div>
-  </dialog>
+  </DismissibleDialog>
 }

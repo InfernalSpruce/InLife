@@ -1,6 +1,6 @@
 import { ArrowUpRight, Paperclip, Plus, X } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
-import { decodeFile, fieldDisplayValue, type FieldContext } from './fieldValues'
+import { decodeFile, fieldDisplayValue, formattedNumber, type FieldContext } from './fieldValues'
 import { titleOf, type Cell, type Field, type Page } from './model'
 import { resolveFile, uploadFile } from './storage'
 import { Picker } from './CellPickers'
@@ -41,6 +41,7 @@ export function FilesCell({ field, value, scope, update }: { field: Field; value
   const [error, setError] = useState('')
   const files = Array.isArray(value) ? value : typeof value === 'string' && value ? [value] : []
   const current = useRef(files)
+  const accepts = field.fileType === 'pdf' ? 'application/pdf,.pdf' : field.fileType ? field.fileType + '/*' : undefined
   current.current = files
   if (!scope) return null
   return <CellMenu name={field.name} caption={files.length ? files.map(value => decodeFile(value).name).join(', ') : 'Добавить файлы'} renderPanel={() => <>
@@ -61,14 +62,18 @@ export function FilesCell({ field, value, scope, update }: { field: Field; value
           onClick={() => update(files.filter((_, position) => position !== index))}><X size={14}/></button>
       </div>
     })}
-    <label className="file-cell-upload">{busy ? 'Загрузка…' : 'Загрузить файлы'}<input type="file" multiple disabled={busy} onChange={async event => {
+    <label className="file-cell-upload">{busy ? 'Загрузка…' : 'Загрузить файлы'}<input type="file" accept={accepts} multiple disabled={busy} onChange={async event => {
       const selected = [...(event.currentTarget.files ?? [])]
       event.currentTarget.value = ''
       if (!selected.length) return
       setError(''); setBusy(true)
-      const results = await Promise.allSettled(selected.map(async file => JSON.stringify({ name: file.name, source: await uploadFile(scope, file) })))
+      const allowed = selected.filter(file => !field.fileType || (field.fileType === 'pdf'
+        ? file.type === 'application/pdf' || /\.pdf$/i.test(file.name)
+        : file.type.startsWith(field.fileType + '/')))
+      const results = await Promise.allSettled(allowed.map(async file => JSON.stringify({ name: file.name, source: await uploadFile(scope, file) })))
       const uploaded = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
       if (uploaded.length) update([...current.current, ...uploaded])
+      if (allowed.length !== selected.length) setError('Файлы другого типа пропущены.')
       if (uploaded.length !== results.length) setError('Некоторые файлы не загрузились.')
       setBusy(false)
     }}/></label>
@@ -76,9 +81,23 @@ export function FilesCell({ field, value, scope, update }: { field: Field; value
   </>} />
 }
 
+export function NumberCell({ field, value, update }: { field: Field; value?: Cell; update: (value: Cell) => void }) {
+  const [editing, setEditing] = useState(false)
+  const plain = editing || (!field.numberFormat && field.decimals === undefined) || typeof value !== 'number'
+  return <input aria-label={field.name} title={field.description} type={plain ? 'number' : 'text'} inputMode="decimal" step="any"
+    value={plain ? String(value ?? '') : formattedNumber(value, field)} placeholder={field.placeholder || '—'}
+    onFocus={() => setEditing(true)} onBlur={() => setEditing(false)} onChange={event => {
+      const input = event.target
+      if (input.validity.badInput) return
+      if (input.value === '') update('')
+      else if (Number.isFinite(input.valueAsNumber)) update(input.valueAsNumber)
+    }}/>
+}
+
 export function ComputedCell({ field, context }: { field: Field; context?: FieldContext }) {
   if (field.kind === 'button') return context?.open
-    ? <button className="cell-picker-trigger" type="button" onClick={context.open}><ArrowUpRight size={14}/> Открыть запись</button> : null
+    ? <button className="cell-picker-trigger" type="button" onClick={context.open}><ArrowUpRight size={14}/> {field.buttonLabel || 'Открыть запись'}</button> : null
   const value = context && fieldDisplayValue(field, context)
-  return <span className="computed-cell" title={value === undefined ? undefined : String(value)}>{String(value ?? '—')}</span>
+  const display = typeof value === 'number' ? formattedNumber(value, field) : String(value ?? '—')
+  return <span className="computed-cell" title={display}>{display}</span>
 }

@@ -1,4 +1,4 @@
-import { ArrowDownWideNarrow, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpWideNarrow, Check, ChevronRight, Copy, EyeOff, ListFilter, Pin, PinOff, Plus, Trash2, X } from 'lucide-react'
+import { ArrowDownWideNarrow, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpWideNarrow, Check, ChevronRight, Copy, EyeOff, ListFilter, Pin, PinOff, Plus, Settings2, Trash2, X } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import { IconPicker, itemIcon } from './IconPicker'
 import { FIELD_LABELS, fieldFallback, type Field, type FieldKind } from './model'
@@ -9,7 +9,7 @@ const advanced: FieldKind[] = ['formula', 'relation', 'rollup', 'button', 'id', 
 
 export type FieldAction = 'left' | 'right' | 'asc' | 'desc' | 'filter' | 'hide' | 'pin' | 'duplicate' | 'delete'
 type Placement = { beside: string; side: 'left' | 'right' }
-export function NewField({ add, compact = false, field, apply, onAction, pinned = false, placement, triggerLabel, onDismiss, primary = false, changeIcon, changeDateTime, sort }: {
+export function NewField({ add, compact = false, field, apply, onAction, pinned = false, placement, triggerLabel, onDismiss, primary = false, changeIcon, changeDateTime, configure, sort }: {
   add: (name: string, kind: FieldKind) => string | void
   compact?: boolean
   field?: Field
@@ -22,6 +22,7 @@ export function NewField({ add, compact = false, field, apply, onAction, pinned 
   primary?: boolean
   changeIcon?: (value: string) => void
   changeDateTime?: (value: boolean) => void
+  configure?: (anchor: HTMLButtonElement | null) => void
   sort?: { direction: 'asc' | 'desc'; priority: number }
 }) {
   const id = useId()
@@ -67,7 +68,7 @@ export function NewField({ add, compact = false, field, apply, onAction, pinned 
     {field && compact && changeIcon && <IconPicker portal value={field.icon} fallback={fieldFallback(field.kind)}
       className="column-icon-trigger" size={16} label={'Изменить иконку столбца «' + field.name + '»'} onChange={changeIcon}/>}
     <button ref={trigger} className={field ? 'column-title field-menu-trigger' : compact ? 'icon-button add-column-button' : 'button ghost small view-field-add'}
-      type="button" aria-label={triggerLabel ?? 'Добавить поле'} title={field?.name ?? triggerLabel ?? 'Добавить поле'} popoverTarget={id}
+      type="button" aria-label={triggerLabel ?? 'Добавить поле'} title={field?.description ? field.name + '\n' + field.description : field?.name ?? triggerLabel ?? 'Добавить поле'} popoverTarget={id}
       onClick={() => {
         if (popup.current?.matches(':popover-open')) return
         setKind(field?.kind ?? 'text')
@@ -125,6 +126,11 @@ export function NewField({ add, compact = false, field, apply, onAction, pinned 
           </section>)}
         </div>
         </>}
+        {field && configure && <button type="button" className="view-menu-item field-configure" onClick={() => {
+          apply?.(nameInput.current?.value.trim() || field.name, kind)
+          close()
+          configure(trigger.current)
+        }}><Settings2 size={16}/> <span>Свойства поля</span><ChevronRight size={14}/></button>}
         {onAction && <div className="field-menu-actions">{actions.filter(action => !primary || !['left','hide','delete'].includes(action.id)).map(({ id, title, Icon }) =>
           <button key={id} type="button" className={'view-menu-item' + (id === 'delete' ? ' danger-text' : '')}
             data-action={id} onClick={() => run(id)}><Icon size={16}/><span>{title}</span></button>)}</div>}

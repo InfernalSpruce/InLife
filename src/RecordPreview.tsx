@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import type { FieldContext } from './fieldValues'
 import { fieldFallback } from './model'
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
@@ -49,12 +50,12 @@ export function RecordPreview({ page, row, fields, context, scope, theme, mode, 
       onChange={blocks => updatePage(current => ({ ...current, blocks }))} />
   </>
   if (mode === 'side') return <SidePage label="Просмотр записи" resize={resize} close={close} open={navigate}>{content}</SidePage>
-  return <dialog ref={dialog} onClose={close} className="cloud-dialog record-preview record-preview-center" aria-label="Просмотр записи">
+  return <DismissibleDialog ref={dialog} onClose={close} className="cloud-dialog record-preview record-preview-center" aria-label="Просмотр записи">
     <header>
       <Icon aria-hidden="true" size={23} />
       <button className="icon-button" aria-label="Открыть на всю страницу" title="Открыть на всю страницу" onClick={navigate}><Maximize2 size={17} /></button>
       <button className="icon-button" aria-label="Закрыть запись" onClick={() => dialog.current?.close()}><X size={19} /></button>
     </header>
     {content}
-  </dialog>
+  </DismissibleDialog>
 }

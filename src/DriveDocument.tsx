@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ExternalLink, Maximize, Minimize, Pencil, RefreshCw, Settings2, X } from 'lucide-react'
 import { driveLink, type DriveFile } from './driveLink'
@@ -44,7 +45,7 @@ export function DriveFileDialog({ file, scope, close, choose }: { file: DriveFil
       else reopen()
     }).catch(reason => reopen(reason instanceof Error ? reason.message : 'Не удалось выбрать файл.'))
   }
-  return <dialog ref={dialog} className="cloud-dialog drive-file-dialog" aria-label="Google Диск"
+  return <DismissibleDialog ref={dialog} className="cloud-dialog drive-file-dialog" aria-label="Google Диск"
     onCancel={event => { event.preventDefault(); close() }}>
     <div className="dialog-top">
       <h2>Google Диск</h2>
@@ -76,7 +77,7 @@ export function DriveFileDialog({ file, scope, close, choose }: { file: DriveFil
       <button className="button primary small" type="submit">{file.url ? 'Сохранить' : 'Встроить документ'}</button>
     </form>
     {error && <p className="error-text" role="alert">{error}</p>}
-  </dialog>
+  </DismissibleDialog>
 }
 
 export type DriveBlockProps = DriveFile & { width: number; height: number }

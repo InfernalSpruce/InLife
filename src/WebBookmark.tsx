@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Bookmark, ExternalLink, Globe2, LayoutTemplate, Settings2, X } from 'lucide-react'
 
@@ -60,7 +61,7 @@ export function BookmarkDialog({ value, pasted, save, keepLink, close }: {
     save(bookmark)
   }
 
-  return <dialog ref={dialog} className="cloud-dialog bookmark-dialog" aria-label="Веб-закладка"
+  return <DismissibleDialog ref={dialog} className="cloud-dialog bookmark-dialog" aria-label="Веб-закладка"
     onCancel={event => { event.preventDefault(); close() }}>
     <form onSubmit={event => { event.preventDefault(); if (!busy) void submit() }}>
       <div className="dialog-heading"><h2><Bookmark size={18} aria-hidden="true"/> Веб-закладка</h2>
@@ -87,7 +88,7 @@ export function BookmarkDialog({ value, pasted, save, keepLink, close }: {
         </button>
       </div>
     </form>
-  </dialog>
+  </DismissibleDialog>
 }
 
 export function WebBookmark({ value, readOnly, update }: { value: BookmarkData; readOnly: boolean; update: (value: BookmarkData) => void }) {

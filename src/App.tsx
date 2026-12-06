@@ -30,7 +30,7 @@ import { DatabaseTable, EditableCell } from './DatabaseTable'
 import { Editor } from './Editor'
 import { IconPicker, itemIcon } from './IconPicker'
 import { RecordPreview } from './RecordPreview'
-import { ancestry, createPage, DEFAULT_TABLE_VIEW, HOME_ID, titleOf, changeOption, removeFieldOption, statusOptions, type Cell, type Database, type Page, type RecordTemplate, type ViewLayout, type Workspace } from './model'
+import { ancestry, createPage, DEFAULT_TABLE_VIEW, HOME_ID, newRecordCells, titleOf, changeOption, removeFieldOption, statusOptions, type Cell, type Database, type Page, type RecordTemplate, type ViewLayout, type Workspace } from './model'
 import { cloud, isCopyScope } from './storage'
 import { useWorkspace } from './useWorkspace'
 import { searchBreadcrumb, searchWorkspace, type SearchHit, type SearchMode } from './workspaceSearch'
@@ -672,7 +672,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
       const database = workspace.databases.find(database => database.id === databaseId)
       if (!database) return workspace
       const supplied = { ...template?.cells, ...cells }
-      const values = Object.fromEntries(database.fields.flatMap(field => field.id in supplied ? [[field.id, supplied[field.id]]] : []))
+      const values = newRecordCells(database.fields, supplied)
       const after = afterRowId ? database.rows.findIndex(row => row.id === afterRowId) : -1
       const rows = [...database.rows]
       rows.splice(after < 0 ? rows.length : after + 1, 0, { id: rowId, pageId: next.id, parentRowId, cells: values })

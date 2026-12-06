@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { loadFrimousseData, type FrimousseEmojiData } from '@blocknote/core/emoji-data'
 import { Search, X } from 'lucide-react'
@@ -168,11 +169,11 @@ export function EmojiCatalog({ value, select }: { value?: string; select: (emoji
 export function EmojiCatalogDialog({ value, select, close }: { value?: string; select: (emoji: string) => void; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => { dialog.current?.showModal() }, [])
-  return <dialog ref={dialog} className="cloud-dialog icon-dialog" aria-label="Выбрать эмодзи" onClose={close}>
+  return <DismissibleDialog ref={dialog} className="cloud-dialog icon-dialog" aria-label="Выбрать эмодзи" onClose={close}>
     <div className="dialog-top">
       <h2>Выбрать эмодзи</h2>
       <button type="button" className="icon-button" aria-label="Закрыть" onClick={close}><X size={18}/></button>
     </div>
     <EmojiCatalog value={value} select={select} />
-  </dialog>
+  </DismissibleDialog>
 }

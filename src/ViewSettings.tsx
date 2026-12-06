@@ -1,4 +1,5 @@
 import { SettingsSelect } from './SettingsSelect'
+import { DismissibleDialog } from './DismissibleDialog'
 import { ArrowDownWideNarrow, Eye, Layers, ListTree, ListFilter, Settings2, CalendarDays, ChartNoAxesColumn, Columns3, GalleryHorizontal, LayoutDashboard, List, Map, Newspaper, Rows3, SquarePen, Table2, X } from 'lucide-react'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { Field, TableView, ViewLayout } from './model'
@@ -23,7 +24,7 @@ export function LayoutChoices({ value, choose }: { value?: ViewLayout; choose: (
 
 export function ViewSettings({ view, fields, candidates, resolvedDisplayId, update, close, propertyPanel, filterPanel, sortPanel, duplicate, remove, filterCount, sortCount, focusName, groupPanel, copyLink, initialTab = 'view' }: {
   view: TableView
-  initialTab?: 'view' | 'filter'
+  initialTab?: 'view' | 'filter' | 'fields'
   fields: Field[]
   candidates: Field[]
   resolvedDisplayId?: string
@@ -59,19 +60,11 @@ export function ViewSettings({ view, fields, candidates, resolvedDisplayId, upda
     dialog.current?.showModal()
   }, [])
 
-  function dismiss() {
-    dialog.current?.close()
-    close()
-  }
-
-  return <dialog ref={dialog} className="view-settings-dialog" aria-labelledby="view-settings-title"
-    onCancel={event => { event.preventDefault(); dismiss() }} onClick={event => {
-      if (event.target === event.currentTarget) dismiss()
-    }}>
+  return <DismissibleDialog ref={dialog} className="view-settings-dialog" aria-labelledby="view-settings-title" onClose={close}>
     <div className="view-settings-panel">
     <header className="settings-header">
       <h2 id="view-settings-title">Настройки представления</h2>
-      <button type="button" className="icon-button" aria-label="Закрыть настройки" onClick={dismiss}><X size={19} /></button>
+      <button type="button" className="icon-button" aria-label="Закрыть настройки" onClick={() => dialog.current?.close()}><X size={19} /></button>
     </header>
     <nav className="view-config-tabs" aria-label="Разделы настроек">
       {sections.map(({ id, name, icon: Icon, count }) => <button key={id} type="button" aria-label={name} title={name} aria-pressed={active === id}
@@ -81,6 +74,7 @@ export function ViewSettings({ view, fields, candidates, resolvedDisplayId, upda
       <label className="view-name">Название представления<input value={view.name} autoFocus={focusName} maxLength={60}
         onChange={event => update({ name: event.target.value })} /></label>
       <section className="view-display-settings" aria-label="Основные настройки">
+        <h3>Отображение</h3>
         <label className="settings-line">Тип вида<SettingsSelect label="Тип вида" icons={Object.fromEntries(Object.entries(layouts).map(([id, { icon: Icon }]) => [id, <Icon size={15} aria-hidden="true"/>]))} value={layout} onChange={event => update({
           layout: event.target.value as ViewLayout, displayFieldId: undefined, endFieldId: undefined,
         })}>{Object.entries(layouts).map(([id, option]) => <option value={id} key={id}>{option.name}</option>)}</SettingsSelect></label>
@@ -116,6 +110,7 @@ export function ViewSettings({ view, fields, candidates, resolvedDisplayId, upda
             onChange={event => update({ showIcons: event.target.checked })} /> Иконки страниц</label>}
       </section>
       {(layout === 'board' || layout === 'gallery') && <section className="view-display-settings" aria-label="Карточки">
+        <h3>Карточки</h3>
         <label className="settings-line">Предпросмотр<SettingsSelect label="Предпросмотр" value={view.cardPreview ?? (layout === 'gallery' ? 'cover' : 'none')}
           onChange={event => update({ cardPreview: event.target.value as TableView['cardPreview'] })}>
           <option value="none">Без предпросмотра</option><option value="cover">Обложка страницы</option>
@@ -140,6 +135,7 @@ export function ViewSettings({ view, fields, candidates, resolvedDisplayId, upda
       </section>}
       {layout !== 'board' && (candidates.length > 0 || ['calendar', 'timeline', 'chart'].includes(layout)) &&
         <section className="view-display-settings" aria-label="Поля и отображение">
+          <h3>Данные представления</h3>
           {layout === 'calendar' && <>
             <label className="settings-line">Период<SettingsSelect label="Период" value={view.calendarSpan ?? 'month'}
               onChange={event => update({ calendarSpan: event.target.value === 'week' ? 'week' : 'month' })}>
@@ -197,5 +193,5 @@ export function ViewSettings({ view, fields, candidates, resolvedDisplayId, upda
       <input type="checkbox" role="switch" checked={!!view.showSubitems} onChange={event => update({ showSubitems: event.target.checked })} />
     </label>}
     </div>
-  </dialog>
+  </DismissibleDialog>
 }

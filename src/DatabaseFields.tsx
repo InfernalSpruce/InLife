@@ -1,7 +1,9 @@
 import { SettingsSelect } from './SettingsSelect'
-import { ArrowDown, ArrowUp, Check, Eye, EyeOff, GripVertical, Plus, Search, Trash2, X } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronRight, Eye, EyeOff, GripVertical, Plus, Search, Trash2, X } from 'lucide-react'
 import { NewField, type FieldAction } from './NewField'
-import { useState } from 'react'
+import { useId, useRef, useState, type ReactNode } from 'react'
+import type { OptionActions } from './CellPickers'
+import { useAnchoredPopover } from './useAnchoredPopover'
 import { IconPicker, itemIcon } from './IconPicker'
 import { FIELD_LABELS, fieldFallback, isChoice, OPTION_COLORS, optionColor, statusOptions, type Database, type Field, type FieldKind, type OptionColor, type TableView } from './model'
 
@@ -15,12 +17,14 @@ type Props = {
   updateField: (id: string, change: (field: Field) => Field) => void
   removeOption: (fieldId: string, option: string) => void
   optionUses: (fieldId: string, option: string) => number
+  optionActions: OptionActions
+  initialField?: string
 }
 
 const dragType = 'application/x-listva-field'
 
-export function DatabaseFields({ fields, databases, view, updateView, addField, fieldAction, updateField, removeOption, optionUses }: Props) {
-  const [editing, setEditing] = useState<string | null>(null)
+export function DatabaseFields({ fields, databases, view, updateView, addField, fieldAction, updateField, removeOption, optionUses, optionActions, initialField }: Props) {
+  const [editing, setEditing] = useState(initialField ?? '')
   const [drag, setDrag] = useState('')
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null)
   const [query, setQuery] = useState('')
@@ -38,6 +42,48 @@ export function DatabaseFields({ fields, databases, view, updateView, addField, 
     updateView({ fieldOrder: order })
   }
 
+  const field = fields.find(item => item.id === editing)
+  if (field) {
+    const index = fields.indexOf(field)
+    const visible = !hidden.includes(field.id)
+    const edit = (properties: Partial<Field>) => updateField(field.id, current => ({ ...current, ...properties }))
+    const Icon = itemIcon(field.icon, fieldFallback(field.kind))
+    const kinds = Object.keys(FIELD_LABELS) as FieldKind[]
+    const icons = Object.fromEntries(kinds.map(kind => {
+      const KindIcon = itemIcon(undefined, fieldFallback(kind))
+      return [kind, <KindIcon size={15} aria-hidden="true"/>]
+    }))
+    return <section className="field-detail" aria-label={'Свойства поля «' + field.name + '»'} key={field.id}>
+      <button type="button" className="button ghost small field-detail-back" onClick={() => setEditing('')}><ArrowLeft size={15}/> Все поля</button>
+      <header className="field-detail-header"><Icon size={19} aria-hidden="true"/>
+        <h3 title={field.name}>{field.name}</h3>
+      </header>
+      <div className="field-detail-section">
+        <TextSetting label="Название поля" value={field.name} maxLength={100} required save={name => edit({ name })}/>
+        <Setting label="Тип"><SettingsSelect label="Тип поля" value={field.kind} icons={icons}
+          onChange={event => edit({ kind: event.target.value as FieldKind })}>
+          {kinds.map(kind => <option value={kind} key={kind}>{FIELD_LABELS[kind]}</option>)}
+        </SettingsSelect></Setting>
+        <Setting label="Иконка"><IconPicker value={field.icon} fallback={fieldFallback(field.kind)}
+          label="Изменить иконку поля" onChange={icon => edit({ icon })}/></Setting>
+        <TextSetting label="Описание" value={field.description} maxLength={240} placeholder="Для чего нужно поле" save={description => edit({ description: description || undefined })}/>
+      </div>
+      <FieldConfiguration key={field.kind} field={field} fields={fields} databases={databases} edit={edit}
+        choices={<FieldOptions field={field} updateField={updateField} removeOption={removeOption} optionUses={optionUses} optionActions={optionActions}/>}/>
+      <div className="field-detail-section">
+        <h4>В этом представлении</h4>
+        <ToggleSetting label="Показывать поле" checked={visible} change={checked =>
+          updateView({ hiddenFieldIds: checked ? hidden.filter(id => id !== field.id) : [...hidden, field.id] })}/>
+        <Setting label="Порядок"><div className="field-detail-order">
+          <button type="button" className="icon-button" disabled={index === 0} title="Переместить выше" aria-label="Переместить выше"
+            onClick={() => move(field.id, fields[index - 1].id, false)}><ArrowUp size={16}/></button>
+          <button type="button" className="icon-button" disabled={index === fields.length - 1} title="Переместить ниже" aria-label="Переместить ниже"
+            onClick={() => move(field.id, fields[index + 1].id, true)}><ArrowDown size={16}/></button>
+        </div></Setting>
+      </div>
+    </section>
+  }
+
   return <section className="view-fields-panel" aria-label="Поля представления">
     <div className="settings-group-toolbar">
       <h3>{view.layout === 'form' ? 'Вопросы формы' : 'Поля представления'}</h3>
@@ -53,11 +99,9 @@ export function DatabaseFields({ fields, databases, view, updateView, addField, 
     {needle && !results.length && <p className="settings-empty">Поля не найдены.</p>}
     <ul className="view-field-list">
       {results.map(field => {
-        const index = fields.indexOf(field)
         const visible = !hidden.includes(field.id)
         const Visibility = visible ? Eye : EyeOff
         const Icon = itemIcon(field.icon, fieldFallback(field.kind))
-        const expanded = editing === field.id
         return <li key={field.id} data-drop={drop?.id === field.id ? drop.after ? 'after' : 'before' : undefined}
           onDragOver={event => {
             if (!drag || drag === field.id) return
@@ -80,9 +124,9 @@ export function DatabaseFields({ fields, databases, view, updateView, addField, 
             setDrop(null)
           }}>
           <div className="view-field-row" data-visible={visible}>
-            <button type="button" className="icon-button view-field-grip" draggable aria-expanded={expanded}
+            <button type="button" className="icon-button view-field-grip" draggable
               aria-label={'Настроить поле «' + field.name + '»'} title="Настроить или перетащить поле"
-              onClick={() => { setEditing(expanded ? null : field.id) }}
+              onClick={() => setEditing(field.id)}
               onDragStart={event => {
                 event.stopPropagation()
                 event.dataTransfer.effectAllowed = 'move'
@@ -92,49 +136,17 @@ export function DatabaseFields({ fields, databases, view, updateView, addField, 
               onDragEnd={event => { event.stopPropagation(); setDrag(''); setDrop(null) }}>
               <GripVertical size={17} aria-hidden="true" />
             </button>
-            <Icon size={16} aria-hidden="true" />
-            <span className="view-field-name" title={field.name}>{field.name}</span>
+            <button type="button" className="view-field-open" onClick={() => setEditing(field.id)} aria-label={'Свойства поля «' + field.name + '»'}>
+              <Icon size={16} aria-hidden="true"/>
+              <span className="view-field-name" title={field.name}>{field.name}<small>{FIELD_LABELS[field.kind]}</small></span>
+              <ChevronRight className="view-field-arrow" size={14} aria-hidden="true"/>
+            </button>
             <button type="button" className="icon-button view-field-eye"
               aria-label={(visible ? 'Скрыть' : 'Показать') + ' поле «' + field.name + '»'}
               onClick={() => updateView({ hiddenFieldIds: visible ? [...hidden, field.id] : hidden.filter(id => id !== field.id) })}>
               <Visibility size={17} aria-hidden="true" />
             </button>
           </div>
-          {expanded && <div className="view-field-edit" key={field.id}>
-            <form className="field-form" onSubmit={event => {
-              event.preventDefault()
-              const name = String(new FormData(event.currentTarget).get('name') ?? '').trim()
-              if (!name) return
-              if (name !== field.name) updateField(field.id, current => ({ ...current, name }))
-              setEditing(null)
-            }}>
-              <label>Название поля<input name="name" defaultValue={field.name} required /></label>
-              <button type="submit" className="icon-button" aria-label="Готово — сохранить настройки поля" title="Сохранить и закрыть настройки поля"><Check size={17} /></button>
-            </form>
-            <div className="view-field-actions">
-              <span>{FIELD_LABELS[field.kind]}</span>
-              <IconPicker value={field.icon} fallback={fieldFallback(field.kind)} label="Изменить иконку поля"
-                onChange={icon => updateField(field.id, current => ({ ...current, icon }))} />
-              <button type="button" className="icon-button" disabled={index === 0} title="Переместить выше" aria-label="Переместить выше"
-                onClick={() => move(field.id, fields[index - 1].id, false)}><ArrowUp size={16} /></button>
-              <button type="button" className="icon-button" disabled={index === fields.length - 1} title="Переместить ниже" aria-label="Переместить ниже"
-                onClick={() => move(field.id, fields[index + 1].id, true)}><ArrowDown size={16} /></button>
-            </div>
-            {field.kind === 'date' && <label className="field-icon-setting date-time-setting">Показывать время
-              <input type="checkbox" checked={field.showTime !== false} onChange={event => {
-                const showTime = event.target.checked
-                updateField(field.id, current => ({ ...current, showTime }))
-              }}/>
-            </label>}
-            {field.kind === 'relation' && <label>Связанная база<SettingsSelect value={field.targetDatabaseId ?? ''} onChange={event => {
-              const targetDatabaseId = event.target.value || undefined
-              updateField(field.id, current => ({ ...current, targetDatabaseId }))
-            }}><option value="">Выберите базу</option>{databases.map(database => <option key={database.id} value={database.id}>{database.name}</option>)}</SettingsSelect></label>}
-            {field.kind === 'formula' && <label>Выражение<input value={field.expression ?? ''} placeholder="[Цена] * [Количество]"
-              onChange={event => { const expression = event.target.value; updateField(field.id, current => ({ ...current, expression })) }}/></label>}
-            {field.kind === 'rollup' && <RollupSettings field={field} fields={fields} databases={databases} update={updateField}/>}
-            {isChoice(field.kind) && <FieldOptions field={field} updateField={updateField} removeOption={removeOption} optionUses={optionUses} />}
-          </div>}
         </li>
       })}
     </ul>
@@ -142,35 +154,129 @@ export function DatabaseFields({ fields, databases, view, updateView, addField, 
   </section>
 }
 
-function RollupSettings({ field, fields, databases, update }: { field: Field; fields: Field[]; databases: Database[]; update: Props['updateField'] }) {
+function Setting({ label, children }: { label: string; children: ReactNode }) {
+  return <div className="field-setting"><span>{label}</span>{children}</div>
+}
+
+function ToggleSetting({ label, checked, change }: { label: string; checked: boolean; change: (checked: boolean) => void }) {
+  return <label className="field-setting"><span>{label}</span>
+    <input type="checkbox" role="switch" checked={checked} onChange={event => change(event.currentTarget.checked)}/>
+  </label>
+}
+
+function TextSetting({ label, value = '', placeholder, maxLength, required, save }: {
+  label: string; value?: string; placeholder?: string; maxLength: number; required?: boolean; save: (value: string) => void
+}) {
+  return <label className="field-setting field-setting-input"><span>{label}</span>
+    <input key={value} defaultValue={value} placeholder={placeholder} maxLength={maxLength} onBlur={event => {
+      const next = event.currentTarget.value.trim()
+      if (required && !next) event.currentTarget.value = value
+      else if (next !== value) save(next)
+    }} onKeyDown={event => {
+      if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() }
+    }}/>
+  </label>
+}
+
+function FieldConfiguration({ field, fields, databases, edit, choices }: {
+  field: Field; fields: Field[]; databases: Database[]; edit: (changes: Partial<Field>) => void; choices: ReactNode
+}) {
+  const { kind } = field
+  const number = ['number', 'formula', 'rollup'].includes(kind)
+  const dates = ['date', 'created-at', 'edited-at'].includes(kind)
+  const placeholder = ['text', 'person', 'url', 'email', 'phone', 'place', 'number'].includes(kind)
+  return <div className="field-detail-section">
+    <h4>Настройки типа</h4>
+    {isChoice(kind) && choices}
+    {kind === 'text' && <Setting label="Текст в таблице"><SettingsSelect label="Текст в таблице" value={field.wrapText === undefined ? '' : String(field.wrapText)}
+      onChange={event => edit({ wrapText: event.target.value === '' ? undefined : event.target.value === 'true' })}>
+      <option value="">Как в представлении</option><option value="true">Переносить</option><option value="false">В одну строку</option>
+    </SettingsSelect></Setting>}
+    {kind === 'checkbox' && <ToggleSetting label="Отмечать в новых записях" checked={field.defaultChecked === true}
+      change={defaultChecked => edit({ defaultChecked })}/>}
+    {dates && <>
+      <Setting label="Формат даты"><SettingsSelect label="Формат даты" value={field.dateFormat ?? ''} onChange={event =>
+        edit({ dateFormat: event.target.value === 'iso' ? 'iso' : event.target.value === 'dmy' ? 'dmy' : undefined })}>
+        <option value="">По умолчанию</option><option value="dmy">ДД.ММ.ГГГГ</option><option value="iso">ГГГГ-ММ-ДД</option>
+      </SettingsSelect></Setting>
+      <ToggleSetting label="Показывать время" checked={field.showTime !== false} change={showTime => edit({ showTime })}/>
+    </>}
+    {kind === 'relation' && <Setting label="Связанная база"><SettingsSelect label="Связанная база" value={field.targetDatabaseId ?? ''}
+      onChange={event => edit({ targetDatabaseId: event.target.value || undefined })}>
+      <option value="">Выберите базу</option>{databases.map(database => <option key={database.id} value={database.id}>{database.name}</option>)}
+    </SettingsSelect></Setting>}
+    {kind === 'rollup' && <RollupSettings field={field} fields={fields} databases={databases} edit={edit}/>}
+    {kind === 'formula' && <TextSetting label="Выражение" value={field.expression} maxLength={2000}
+      placeholder="[Цена] * [Количество]" save={expression => edit({ expression })}/>}
+    {number && <>
+      <Setting label="Формат числа"><SettingsSelect label="Формат числа" value={field.numberFormat ?? ''} onChange={event =>
+        edit({ numberFormat: (event.target.value || undefined) as Field['numberFormat'] })}>
+        <option value="">Исходное число</option><option value="number">С разделителями</option><option value="percent">Проценты</option>
+        <option value="RUB">Рубли (₽)</option><option value="USD">Доллары ($)</option><option value="EUR">Евро (€)</option>
+      </SettingsSelect></Setting>
+      <Setting label="Знаков после запятой"><SettingsSelect label="Знаков после запятой" value={field.decimals ?? ''}
+        onChange={event => edit({ decimals: event.target.value === '' ? undefined : Number(event.target.value) })}>
+        <option value="">Автоматически</option>{Array.from({ length: 9 }, (_, i) => <option key={i} value={i}>{i}</option>)}
+      </SettingsSelect></Setting>
+    </>}
+    {placeholder && <TextSetting label="Подсказка в пустой ячейке" value={field.placeholder} placeholder={kind === 'place' ? '55.7558, 37.6176' : '—'}
+      maxLength={120} save={value => edit({ placeholder: value || undefined })}/>}
+    {kind === 'files' && <Setting label="Тип новых вложений"><SettingsSelect label="Тип новых вложений" value={field.fileType ?? ''}
+      onChange={event => edit({ fileType: (event.target.value || undefined) as Field['fileType'] })}>
+      <option value="">Все файлы</option><option value="image">Изображения</option><option value="audio">Аудио</option>
+      <option value="video">Видео</option><option value="pdf">PDF</option>
+    </SettingsSelect></Setting>}
+    {kind === 'button' && <>
+      <TextSetting label="Текст кнопки" value={field.buttonLabel} placeholder="Открыть запись" maxLength={60}
+        save={buttonLabel => edit({ buttonLabel: buttonLabel || undefined })}/>
+      <Setting label="Действие"><span className="field-setting-value">Открыть запись</span></Setting>
+    </>}
+    {['id', 'created-by', 'edited-by'].includes(kind) && <p className="field-setting-note">Значение заполняется автоматически.</p>}
+  </div>
+}
+
+function RollupSettings({ field, fields, databases, edit }: { field: Field; fields: Field[]; databases: Database[]; edit: (changes: Partial<Field>) => void }) {
   const relations = fields.filter(item => item.kind === 'relation')
   const targetId = relations.find(item => item.id === field.relationId)?.targetDatabaseId
   const numbers = databases.find(item => item.id === targetId)?.fields.filter(item => item.kind === 'number') ?? []
   return <>
-    <label>Поле связи<SettingsSelect value={field.relationId ?? ''} onChange={event => {
+    <Setting label="Поле связи"><SettingsSelect label="Поле связи" value={field.relationId ?? ''} onChange={event => {
       const relationId = event.target.value || undefined
-      update(field.id, current => ({ ...current, relationId, rollupFieldId: undefined }))
-    }}><option value="">Выберите поле</option>{relations.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</SettingsSelect></label>
-    {!!targetId && <label>Расчёт<SettingsSelect value={field.rollupFieldId ?? ''} onChange={event => {
+      edit({ relationId, rollupFieldId: undefined })
+    }}><option value="">Выберите поле</option>{relations.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</SettingsSelect></Setting>
+    {!!targetId && <Setting label="Расчёт"><SettingsSelect label="Расчёт" value={field.rollupFieldId ?? ''} onChange={event => {
       const rollupFieldId = event.target.value || undefined
-      update(field.id, current => ({ ...current, rollupFieldId }))
-    }}><option value="">Количество записей</option>{numbers.map(item => <option value={item.id} key={item.id}>Сумма · {item.name}</option>)}</SettingsSelect></label>}
+      edit({ rollupFieldId })
+    }}><option value="">Количество записей</option>{numbers.map(item => <option value={item.id} key={item.id}>Сумма · {item.name}</option>)}</SettingsSelect></Setting>}
   </>
 }
 
-function FieldOptions({ field, updateField, removeOption, optionUses }: { field: Field } &
-  Pick<Props, 'updateField' | 'removeOption' | 'optionUses'>) {
+function FieldOptions({ field, updateField, removeOption, optionUses, optionActions }: { field: Field } &
+  Pick<Props, 'updateField' | 'removeOption' | 'optionUses' | 'optionActions'>) {
   const [newColor, setNewColor] = useState<OptionColor>('gray')
   const [pendingRemoval, setPendingRemoval] = useState<string | null>(null)
   const [optionError, setOptionError] = useState('')
   const uses = pendingRemoval ? optionUses(field.id, pendingRemoval) : 0
-  return <div className="view-field-options">
-    <h3>Варианты</h3>
-    {statusOptions(field).map(option => <div key={option} className="view-field-option">
-      <span className="option-chip" data-color={optionColor(field, option)}>{option}</span>
-      <FieldColor value={optionColor(field, option)} label={'Цвет варианта «' + option + '»'} choose={color => {
-        updateField(field.id, current => ({ ...current, optionColors: { ...current.optionColors, [option]: color } }))
-      }} />
+  const options = statusOptions(field)
+  return <div className="view-field-options" aria-label="Варианты">
+    {options.map((option, index) => <div key={option} className="view-field-option">
+      <FieldColor value={optionColor(field, option)} label={'Цвет варианта «' + option + '»'} choose={color =>
+        optionActions.change(field, option, option, color)}/>
+      <input className="field-option-name" aria-label={'Название варианта «' + option + '»'} defaultValue={option} maxLength={50}
+        onBlur={event => {
+          const next = event.currentTarget.value.trim()
+          if (!next || next !== option && options.includes(next)) {
+            event.currentTarget.value = option
+            setOptionError(next ? 'Такой вариант уже есть.' : 'Введите название варианта.')
+          } else if (next !== option) {
+            setOptionError('')
+            optionActions.change(field, option, next, optionColor(field, option))
+          }
+        }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }}/>
+      <button type="button" className="icon-button" disabled={index === 0} title="Поднять вариант"
+        aria-label={'Поднять вариант «' + option + '»'} onClick={() => optionActions.reorder(field, option, options[index - 1])}><ArrowUp size={14}/></button>
+      <button type="button" className="icon-button" disabled={index === options.length - 1} title="Опустить вариант"
+        aria-label={'Опустить вариант «' + option + '»'} onClick={() => optionActions.reorder(field, option, options[index + 1])}><ArrowDown size={14}/></button>
       <button type="button" className="icon-button field-remove-option"
         aria-label={'Удалить вариант «' + option + '»'} title={'Удалить «' + option + '»'}
         onClick={() => setPendingRemoval(option)}><Trash2 size={15} aria-hidden="true" /></button>
@@ -205,25 +311,29 @@ function FieldOptions({ field, updateField, removeOption, optionUses }: { field:
         <label>Новый вариант<input name="option" required maxLength={50} /></label>
         <div className="field-new-color">Цвет <FieldColor value={newColor} label="Цвет нового варианта" choose={setNewColor} /></div>
         <button type="submit" className="button primary small"><Check size={15} aria-hidden="true" /> Добавить</button>
-        {optionError && <p className="error-text" role="alert">{optionError}</p>}
       </form>
     </details>
+    {optionError && <p className="error-text" role="alert">{optionError}</p>}
   </div>
 }
 
 
 function FieldColor({ value, label, choose }: { value: OptionColor; label: string; choose: (value: OptionColor) => void }) {
-  return <details className="field-color-picker">
-    <summary className="option-chip field-color-current" data-color={value}
-      aria-label={label + ' · ' + OPTION_COLORS[value]} title={label + ' · ' + OPTION_COLORS[value]} />
-    <div className="color-grid field-color-grid" role="group" aria-label={label}>
+  const id = useId()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
+  useAnchoredPopover(trigger, panel, 'start')
+  return <div className="field-color-picker">
+    <button ref={trigger} type="button" className="option-chip field-color-current" data-color={value}
+      popoverTarget={id} aria-label={label + ' · ' + OPTION_COLORS[value]} title={label + ' · ' + OPTION_COLORS[value]} />
+    <div ref={panel} id={id} popover="auto" className="popup color-grid field-color-grid field-color-popup" role="group" aria-label={label}>
       {(Object.entries(OPTION_COLORS) as [OptionColor, string][]).map(([id, name]) =>
         <button key={id} type="button" className="option-chip color-tile" data-color={id}
-          aria-label={name} title={name} aria-pressed={id === value} onClick={event => {
-            const details = event.currentTarget.closest('details')
+          aria-label={name} title={name} aria-pressed={id === value} onClick={() => {
             choose(id)
-            if (details) { details.open = false; details.querySelector('summary')?.focus() }
+            panel.current?.hidePopover()
+            trigger.current?.focus({ preventScroll: true })
           }} />)}
     </div>
-  </details>
+  </div>
 }

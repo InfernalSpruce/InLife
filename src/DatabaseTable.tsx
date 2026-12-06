@@ -7,7 +7,7 @@ import { useMediaQuery } from '@mantine/hooks'
 import { BulkRecordEditor } from './BulkRecordEditor'
 import { canBatchEdit, makeRecordBatch, type RecordBatch } from './recordBatch'
 import { RecordActions, type RecordAction } from './RecordActions'
-import { ComputedCell, FilesCell, RelationCell } from './FieldCells'
+import { ComputedCell, FilesCell, NumberCell, RelationCell } from './FieldCells'
 import { computedKinds, fieldDisplayValue, recordFieldValue, type FieldContext } from './fieldValues'
 import { NewField, type FieldAction } from './NewField'
 import { GroupLabel } from './GroupLabel'
@@ -37,22 +37,20 @@ export function EditableCell({ field, value, update, wrap, options, context, sco
   if (field.kind === 'files') return <FilesCell field={field} value={value} scope={context?.scope ?? scope} update={update}/>
   if (isChoice(field.kind)) return <ChoiceCell field={field} value={value} update={update} options={options} />
   if (field.kind === 'date') return <DateCell field={field} value={value} update={update} />
+  if (field.kind === 'number') return <NumberCell field={field} value={value} update={update}/>
   if (field.kind === 'checkbox') {
     return <input type="checkbox" aria-label={field.name} checked={value === true} onChange={event => update(event.target.checked)} />
   }
-  if (wrap && field.kind === 'text') {
-    return <textarea className="wrapped-cell" aria-label={field.name} rows={1}
+  if ((field.wrapText ?? wrap) && field.kind === 'text') {
+    return <textarea className="wrapped-cell" aria-label={field.name} title={field.description} rows={1} placeholder={field.placeholder}
       value={String(value ?? '')} onChange={event => update(event.target.value)} />
   }
   const address = String(value ?? '').trim()
   const safeLink = field.kind === 'url' && /^https?:\/\//i.test(address) ? address
     : field.kind === 'email' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) ? 'mailto:' + encodeURIComponent(address).replace('%40', '@')
     : field.kind === 'phone' && /^[+\d\s().-]+$/.test(address) ? 'tel:' + address.replace(/[^+\d]/g, '') : undefined
-  const input = <input aria-label={field.name} type={field.kind === 'phone' ? 'tel' : ['url', 'email', 'number'].includes(field.kind) ? field.kind : 'text'} value={String(value ?? '')} placeholder={field.kind === 'place' ? '55.7558, 37.6176' : '—'}
-    onChange={event => {
-      const next = event.target.value
-      update(field.kind === 'number' && next !== '' ? Number(next) : next)
-    }} />
+  const input = <input aria-label={field.name} title={field.description} type={field.kind === 'phone' ? 'tel' : ['url', 'email'].includes(field.kind) ? field.kind : 'text'} value={String(value ?? '')} placeholder={field.placeholder || (field.kind === 'place' ? '55.7558, 37.6176' : '—')}
+    onChange={event => update(event.target.value)} />
   return safeLink ? <div className="field-address">{input}<a href={safeLink} aria-label={'Открыть «' + field.name + '»'}
     target={field.kind === 'url' ? '_blank' : undefined} rel="noreferrer noopener"><ExternalLink size={14}/></a></div> : input
 }
@@ -83,7 +81,7 @@ type Props = {
   duplicateRecords: (pageIds: string[]) => void
   allowsRecordAction?: (row: Row, action: RecordAction) => boolean
   deleteField: (id: string) => void
-  optionActions?: OptionActions
+  optionActions: OptionActions
   removeOption: (fieldId: string, option: string) => void
   updateField: (id: string, update: (field: Field) => Field) => void
   updateCell: (row: Row, field: Field, value: Cell) => void
@@ -93,7 +91,8 @@ type Props = {
 
 export function DatabaseTable({ database, exportMode, databases, pages, openPage: navigate, rename, updateViews, viewId, selectView, copyView, canCopyView, allowCsv = true, changeTemplates, templateTheme = 'light', scope, addRow, renameRow, updateTitleIcon, updateTitleName, addField, deleteField, recordAction, trashRecords, duplicateRecords, allowsRecordAction, updateField, removeOption, optionActions, updateCell, moveRow, commitBatch }: Props) {
   const [settings, setSettings] = useState(false)
-  const [settingsTab, setSettingsTab] = useState<'view' | 'filter'>('view')
+  const [settingsTab, setSettingsTab] = useState<'view' | 'filter' | 'fields'>('view')
+  const [settingsField, setSettingsField] = useState<string>()
   const [attachment, setAttachment] = useState<{ beside: string; side: 'left' | 'right' }>()
   const table = useRef<HTMLTableElement>(null)
   const [stickyOffset, setStickyOffset] = useState<Record<string, number>>({})
@@ -105,6 +104,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
     settingsAnchor.current = anchor
     setNewView(false)
     setSettingsTab('view')
+    setSettingsField(undefined)
     setSettings(true)
   }
   const [query, setQuery] = useState('')
@@ -179,6 +179,19 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
   const sticky = (id: string) => pinned.length && (id === 'title' || pinned.includes(id))
     ? { '--sticky-offset': (stickyOffset[id] ?? 0) + 'px' } as CSSProperties : undefined
   const widthOf = (id: string) => resizing?.id === id ? resizing.width : view.columnWidths?.[id] ?? (id === 'title' ? 250 : 165)
+  function resizeColumn(id: string, width: number) {
+    setResizing(null)
+    if (width !== view.columnWidths?.[id]) patchView(view.id, { columnWidths: { ...view.columnWidths, [id]: width } })
+  }
+  function fitColumnHeader(id: string, grip: HTMLDivElement) {
+    const header = grip.closest('th')
+    const name = header?.querySelector<HTMLElement>('.column-field-label')
+    const trigger = header?.querySelector<HTMLElement>('.field-menu-trigger')
+    if (!name || !trigger) return
+    const style = getComputedStyle(trigger)
+    const width = name.scrollWidth + parseFloat(style.paddingInlineStart) + parseFloat(style.paddingInlineEnd) + 2
+    resizeColumn(id, Math.min(2400, Math.max(90, Math.ceil(width))))
+  }
   const endDateField = view.endFieldId ?? (database.id.startsWith('buildin-') && (layout === 'calendar' || layout === 'timeline')
     ? candidates.find(field => field.id !== displayField?.id && /^(время окончания|дата окончания|окончание|end date)$/i.test(field.name.trim()))?.id : undefined)
   const endFieldId = endDateField && endDateField !== displayField?.id ? endDateField : undefined
@@ -569,7 +582,9 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
     </div>
     {settings && <ViewSettings key={view.id + settingsTab} initialTab={settingsTab} view={{ ...view, endFieldId }} resolvedDisplayId={displayField?.id} fields={database.fields} candidates={candidates}
       update={updateView} close={() => { setSettings(false); (settingsAnchor.current ?? settingsButton.current)?.focus() }}
-      propertyPanel={<DatabaseFields fields={orderedFields} databases={databases} view={view} updateView={updateView} addField={addField} fieldAction={fieldAction} updateField={updateField} removeOption={removeOption} optionUses={(fieldId, option) =>
+      propertyPanel={<DatabaseFields initialField={settingsTab === 'fields' ? settingsField : undefined}
+        fields={orderedFields} databases={databases} view={view} updateView={updateView} addField={addField} fieldAction={fieldAction} updateField={updateField}
+        removeOption={removeOption} optionActions={optionActions} optionUses={(fieldId, option) =>
         [...database.rows, ...(database.templates ?? [])].filter(item => {
           const value = item.cells[fieldId]
           return value === option || Array.isArray(value) && value.includes(option)
@@ -657,16 +672,21 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
                 add={addField} pinned={pinned.includes(id)} onAction={fieldAction} sort={sortByField.get(id)}
                 changeIcon={icon => updateField(id, current => ({ ...current, icon }))}
                 changeDateTime={showTime => updateField(id, current => ({ ...current, showTime }))}
+                configure={anchor => {
+                  settingsAnchor.current = anchor
+                  setSettingsField(id)
+                  setSettingsTab('fields')
+                  setNewView(false)
+                  setSettings(true)
+                }}
                 apply={(name, kind) => updateField(id, current => name === current.name && kind === current.kind ? current : ({ ...current, name, kind }))} />
                 : <NewField field={primaryField} compact primary triggerLabel={name} add={addField}
                   pinned={pinned.includes('title')} onAction={fieldAction} apply={updateTitleName}
                   sort={sortByField.get(id)} changeIcon={updateTitleIcon}/>}
             </div>
-            <ResizeGrip className="column-resize" label={'Ширина столбца «' + name + '»'} size={widthOf(id)} min={90} max={760}
-              onResize={width => setResizing({ id, width })} onCommit={width => {
-                setResizing(null)
-                if (width !== widthOf(id) || width !== view.columnWidths?.[id]) updateView({ columnWidths: { ...view.columnWidths, [id]: width } })
-              }} />
+            <ResizeGrip className="column-resize" label={'Ширина столбца «' + name + '»'} size={widthOf(id)} min={90} max={2400}
+              resetHint="Двойной щелчок или Enter — ширина по заголовку" onReset={grip => fitColumnHeader(id, grip)}
+              onResize={width => setResizing({ id, width })} onCommit={width => resizeColumn(id, width)} />
           </th>)}
           <th className="add-column" scope="col"><NewField compact placement={attachment} onDismiss={() => setAttachment(undefined)} add={(name, kind) => {
             const id = insertField(name, kind, attachment?.beside, attachment?.side)

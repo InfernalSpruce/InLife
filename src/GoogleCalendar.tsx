@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { ExternalLink, Maximize, Minimize, RefreshCw, Settings2, X } from 'lucide-react'
 import { GoogleProductIcon } from './GoogleProductIcon'
@@ -42,7 +43,7 @@ export function CalendarLinkDialog({ file, close, choose }: { file: Calendar; cl
   const [name, setName] = useState(file.name)
   const [error, setError] = useState('')
   useLayoutEffect(() => { dialog.current?.showModal() }, [])
-  return <dialog ref={dialog} className="cloud-dialog drive-file-dialog" aria-label="Подключить Google Календарь"
+  return <DismissibleDialog ref={dialog} className="cloud-dialog drive-file-dialog" aria-label="Подключить Google Календарь"
     onCancel={event => { event.preventDefault(); close() }}>
     <div className="dialog-top">
       <h2>Google Календарь</h2>
@@ -61,7 +62,7 @@ export function CalendarLinkDialog({ file, close, choose }: { file: Calendar; cl
       {error && <p className="error-text" role="alert">{error}</p>}
       <button className="button primary small" type="submit">{file.url ? 'Сохранить' : 'Встроить календарь'}</button>
     </form>
-  </dialog>
+  </DismissibleDialog>
 }
 
 export function GoogleCalendar({ file, readOnly, publicView, update }: {

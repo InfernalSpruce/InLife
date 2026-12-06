@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDownToLine, X } from 'lucide-react'
 import { fetchNewRelease } from './releaseUpdates'
@@ -149,11 +150,11 @@ export function UpdateNotice({ updates }: { updates: Updates }) {
 export function UpdateNotes({ release, close }: { release: Release; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => { dialog.current?.showModal() }, [])
-  return <dialog ref={dialog} className="cloud-dialog release-notes" aria-labelledby="release-title" onClose={close}>
+  return <DismissibleDialog ref={dialog} className="cloud-dialog release-notes" aria-labelledby="release-title" onClose={close}>
     <div className="dialog-top">
       <h2 id="release-title">Что нового в InLife {release.version}</h2>
       <button className="icon-button" type="button" aria-label="Закрыть" onClick={() => dialog.current?.close()}><X size={20}/></button>
     </div>
     <p className="release-notes-body">{release.notes || 'В этом выпуске нет описания изменений.'}</p>
-  </dialog>
+  </DismissibleDialog>
 }

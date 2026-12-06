@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronsUpDown, Pencil, Plus, X } from 'lucide-react'
 import { LOCAL_GUIDE } from './localGuide'
@@ -104,7 +105,7 @@ export function SpacePicker({ local, scope, activeId, ready, switching, switchEr
       <span className="space-brand-copy"><strong>InLife</strong><small>{active?.name ?? 'Пространство'}</small></span>
       <ChevronsUpDown size={15} aria-hidden="true" />
     </button>
-    {open && <dialog ref={dialog} onClose={close} className="cloud-dialog workspace-picker" aria-labelledby="workspaces-heading"
+    {open && <DismissibleDialog ref={dialog} onClose={close} className="cloud-dialog workspace-picker" aria-labelledby="workspaces-heading"
       onCancel={event => { if (busy || switching) event.preventDefault() }}>
       <header className="dialog-top">
         <h2 id="workspaces-heading">Пространства</h2>
@@ -135,6 +136,6 @@ export function SpacePicker({ local, scope, activeId, ready, switching, switchEr
       </button>}
       {switching && <p role="status">Переключаем пространство…</p>}
       {(switchError || error) && <p role="alert" className="error-text">{switchError || error}</p>}
-    </dialog>}
+    </DismissibleDialog>}
   </>
 }

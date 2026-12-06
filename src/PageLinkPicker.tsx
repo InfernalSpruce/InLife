@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useRef, useState } from 'react'
 import { AlignLeft, CreditCard, TextCursor, X } from 'lucide-react'
 import { itemIcon } from './IconPicker'
@@ -18,7 +19,7 @@ export function PageLinkPicker({ pages, close, choose }: { pages: Page[]; close:
   useEffect(() => { if (!dialog.current?.open) dialog.current?.showModal() }, [])
   const needle = normalizeSearch(query.trim())
   const results = pages.filter(page => normalizeSearch(titleOf(page)).includes(needle))
-  return <dialog ref={dialog} onClose={close} className="cloud-dialog page-link-dialog" aria-label="Ссылка на страницу">
+  return <DismissibleDialog ref={dialog} onClose={close} className="cloud-dialog page-link-dialog" aria-label="Ссылка на страницу">
     <div className="dialog-top">
       <h2>Ссылка на страницу</h2>
       <button type="button" className="icon-button" aria-label="Закрыть" onClick={() => dialog.current?.close()}><X size={18} /></button>
@@ -37,5 +38,5 @@ export function PageLinkPicker({ pages, close, choose }: { pages: Page[]; close:
       })}
       {!results.length && <p>Подходящих страниц нет.</p>}
     </div>
-  </dialog>
+  </DismissibleDialog>
 }

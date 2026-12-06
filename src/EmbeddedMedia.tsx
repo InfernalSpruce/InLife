@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ExternalLink, FileUp, Maximize, Minimize, RefreshCw, X } from 'lucide-react'
 import { liveServices, liveServiceLink, type LiveService, mediaAddress, providerVideo } from './embeddedSources'
@@ -109,7 +110,7 @@ export function MediaSourceDialog({ url, name, kind, service, upload, save, clos
     } finally { if (present.current) setBusy(false) }
   }
   const header = service ? liveServices[service].name : 'Изменить источник'
-  return <dialog ref={dialog} className="cloud-dialog drive-file-dialog media-source-dialog" aria-label={header}
+  return <DismissibleDialog ref={dialog} className="cloud-dialog drive-file-dialog media-source-dialog" aria-label={header}
     onCancel={event => { event.preventDefault(); if (!busy) close() }}>
     <div className="dialog-top">
       <h2>{header}</h2><button type="button" className="icon-button" disabled={busy} aria-label="Закрыть" onClick={close}><X size={17}/></button>
@@ -135,7 +136,7 @@ export function MediaSourceDialog({ url, name, kind, service, upload, save, clos
         <button type="submit" className="button primary small" disabled={busy || !address.trim()}>{busy ? 'Загрузка…' : url ? 'Сохранить' : 'Встроить'}</button>
       </div>
     </form>
-  </dialog>
+  </DismissibleDialog>
 }
 
 export function MediaSizeDialog({ width, save, close }: {
@@ -144,7 +145,7 @@ export function MediaSizeDialog({ width, save, close }: {
   const dialog = useRef<HTMLDialogElement>(null)
   const [draft, setDraft] = useState(String(width || ''))
   useLayoutEffect(() => { dialog.current?.showModal() }, [])
-  return <dialog ref={dialog} className="cloud-dialog media-size-dialog" aria-label="Размер на странице"
+  return <DismissibleDialog ref={dialog} className="cloud-dialog media-size-dialog" aria-label="Размер на странице"
     onCancel={event => { event.preventDefault(); close() }}>
     <div className="dialog-top">
       <h2>Размер на странице</h2><button type="button" className="icon-button" aria-label="Закрыть" onClick={close}><X size={17}/></button>
@@ -158,5 +159,5 @@ export function MediaSizeDialog({ width, save, close }: {
         <button type="submit" className="button primary small">Применить</button>
       </div>
     </form>
-  </dialog>
+  </DismissibleDialog>
 }

@@ -4,7 +4,7 @@ import { DatabaseTable, EditableCell } from './DatabaseTable'
 import { Editor } from './Editor'
 import { itemIcon } from './IconPicker'
 import { PageCoverPreview } from './PageMedia'
-import { changeOption, createPage, removeFieldOption, statusOptions, titleOf, type Database, type Page } from './model'
+import { changeOption, createPage, newRecordCells, removeFieldOption, statusOptions, titleOf, type Database, type Page } from './model'
 import { blockPlacements } from './editorSchema'
 import { Download } from 'lucide-react'
 import type { PublishedDocument } from './sharedDocument'
@@ -72,7 +72,7 @@ export function SharedWorkspace({ source, id, token }: { source: PublishedDocume
       })) : updateDatabase(id, current => ({ ...current, views: update(current.views) }))}
       addRow={(cells = {}, title = '', _template, parentRowId, afterRowId) => {
         const record = createPage(null, title)
-        const row = { id: crypto.randomUUID(), pageId: record.id, cells, parentRowId }
+        const row = { id: crypto.randomUUID(), pageId: record.id, cells: newRecordCells(database.fields, cells), parentRowId }
         change(current => ({
           ...current, pages: [...current.pages, record], databases: current.databases.map(database => {
             if (database.id !== id) return database

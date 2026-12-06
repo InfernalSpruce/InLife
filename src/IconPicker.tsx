@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import { EmojiArtwork, EmojiCatalog } from './EmojiCatalog'
 import { createPortal } from 'react-dom'
 import { ArrowUpRight, AtSign, Binary, CircleChevronDown, ClockPlus, ExternalLink, Phone, Sigma, UserPlus, UserPen, Workflow, History, MousePointer2 } from 'lucide-react'
@@ -78,7 +79,7 @@ export function IconPicker({ value, fallback, label, onChange, className, size, 
   const results = Object.entries(icons).filter(([id, [, name]]) =>
     (id + ' ' + name).toLocaleLowerCase('ru').includes(query.trim().toLocaleLowerCase('ru')))
   const content = (
-    <dialog ref={dialog} className="cloud-dialog icon-dialog" aria-label={label} onClose={() => setOpen(false)}>
+    <DismissibleDialog ref={dialog} className="cloud-dialog icon-dialog" aria-label={label} onClose={() => setOpen(false)}>
       <div className="dialog-top">
         <h2>Выбрать иконку</h2>
         <button type="button" className="icon-button" aria-label="Закрыть" onClick={() => dialog.current?.close()}><X size={18} /></button>
@@ -100,7 +101,7 @@ export function IconPicker({ value, fallback, label, onChange, className, size, 
         {!results.length && <p>Совпадений нет.</p>}
       </>)}
       {value && value !== fallback && <button className="button ghost small" type="button" onClick={() => select(fallback)}>Сбросить иконку</button>}
-    </dialog>
+    </DismissibleDialog>
   )
   return <>
     <button type="button" className={className ?? 'field-icon-button'} aria-label={label} title={label}

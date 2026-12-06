@@ -62,9 +62,9 @@ export function DateCell({ field, value, update }: { field: Field; value?: Cell;
     setFormat(localStorage.getItem('inlife-date-format') ?? 'dmy')
     setText(undefined)
     setInvalid(false)
-  }} preview={start ? dateCellText(value, field.showTime, format) : <span className="cell-placeholder">Пусто</span>} renderPanel={() => <>
-    <input aria-label="Введите дату" placeholder={format === 'iso' ? 'ГГГГ-ММ-ДД' : 'ДД.ММ.ГГГГ'}
-      value={text ?? (start ? displayDate(start, format) : '')} onChange={event => { setText(event.target.value); setInvalid(false) }}
+  }} preview={start ? dateCellText(value, field.showTime, field.dateFormat ?? format) : <span className="cell-placeholder">Пусто</span>} renderPanel={() => <>
+    <input aria-label="Введите дату" placeholder={(field.dateFormat ?? format) === 'iso' ? 'ГГГГ-ММ-ДД' : 'ДД.ММ.ГГГГ'}
+      value={text ?? (start ? displayDate(start, field.dateFormat ?? format) : '')} onChange={event => { setText(event.target.value); setInvalid(false) }}
       aria-invalid={invalid || undefined}
       onBlur={parseText} onKeyDown={event => {
         if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); parseText() }
@@ -81,9 +81,9 @@ export function DateCell({ field, value, update }: { field: Field; value?: Cell;
           aria-label={displayDate(key, 'dmy')} aria-current={key === today ? 'date' : undefined} aria-pressed={key === start} onClick={() => save(key)}>{date.getDate()}</button>
       })}
     </div>
-    <label className="cell-picker-line">Формат<select value={format} onChange={event => {
+    {!field.dateFormat && <label className="cell-picker-line">Формат<select value={format} onChange={event => {
       setFormat(event.target.value); localStorage.setItem('inlife-date-format', event.target.value)
-    }}><option value="dmy">ДД.ММ.ГГГГ</option><option value="iso">ГГГГ-ММ-ДД</option></select></label>
+    }}><option value="dmy">ДД.ММ.ГГГГ</option><option value="iso">ГГГГ-ММ-ДД</option></select></label>}
     {start && <>
       <label className="cell-picker-line">Дата окончания<input type="date" min={start} value={end} onChange={event => save(start, currentTime, event.target.value)} /></label>
       {field.showTime !== false && <label className="cell-picker-line">Время<input type="time" value={currentTime} onChange={event => save(start, event.target.value)} /></label>}

@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Upload, X } from 'lucide-react'
 import type { Workspace } from './model'
@@ -10,7 +11,7 @@ export function NotesImportDialog({ scope, close, merge }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   useLayoutEffect(() => { dialog.current?.showModal() }, [])
-  return <dialog className="cloud-dialog page-export-dialog" aria-label="Импорт Markdown и CSV" ref={dialog}
+  return <DismissibleDialog className="cloud-dialog page-export-dialog" aria-label="Импорт Markdown и CSV" ref={dialog}
     onCancel={event => { event.preventDefault(); if (!busy) close() }}>
     <div className="dialog-top"><h2>Импорт Markdown и CSV</h2>
       <button type="button" className="icon-button" disabled={busy} aria-label="Закрыть" onClick={close}><X size={17}/></button>
@@ -37,5 +38,5 @@ export function NotesImportDialog({ scope, close, merge }: {
         <Upload size={15}/> {busy ? 'Импортируем…' : 'Импортировать'}
       </button>
     </form>
-  </dialog>
+  </DismissibleDialog>
 }

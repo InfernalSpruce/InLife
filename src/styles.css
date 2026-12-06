@@ -1039,25 +1039,51 @@ html:has(.view-settings-dialog[open]) { overflow: hidden }
 }
 .view-field-list li[data-drop=after]::after { top: auto; bottom: 0 }
 .view-field-row {
-  display: grid; grid-template-columns: 31px 16px minmax(0, 1fr) 32px; align-items: center; gap: 8px;
+  display: grid; grid-template-columns: 28px minmax(0, 1fr) 32px; align-items: center; gap: 4px;
   min-height: 36px; padding: 2px 5px; border-radius: 6px; font-size: 14px;
 }
 .view-field-row:hover, .view-field-row:focus-within { background: var(--hover) }
 .view-field-row[data-visible=false] { color: var(--muted) }
 .view-field-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.view-field-name small { display: block; color: var(--muted); font-size: 11px; }
+.view-field-open {
+  display: grid; align-items: center; grid-template-columns: 16px minmax(0, 1fr) 14px; gap: 8px;
+  min-width: 0; width: 100%; padding: 5px 0; border: 0; background: transparent; text-align: start;
+}
+.view-field-open > svg { color: var(--muted); }
+.view-field-row:not(:hover):not(:focus-within) .view-field-arrow { opacity: .55; }
 .view-field-grip, .view-field-eye { background: transparent; border: 0; padding: 0; color: var(--muted) }
 .view-field-grip { cursor: grab }
 .view-field-grip:active { cursor: grabbing }
 .view-field-grip[aria-expanded=true], .view-field-eye:focus-visible { color: var(--accent-dark) }
-.view-field-edit, .view-field-create { padding: 8px; background: var(--panel-tint); border-radius: 7px; display: grid; gap: 8px }
-.view-field-edit { margin: 3px 4px 5px 43px }
-.view-field-edit .field-form { align-items: end }
-.view-field-actions, .view-field-option { display: flex; align-items: center; gap: 6px }
-.view-field-actions > span, .view-field-option > span { margin-inline-end: auto }
-.view-field-actions > span { font-size: 13px; color: var(--muted) }
-.view-field-options { display: grid; gap: 5px; padding-top: 8px; border-top: 1px solid var(--border) }
+.field-detail { display: grid; gap: 12px; }
+.field-detail-back { justify-self: start; color: var(--muted); }
+.field-detail-header { display: flex; align-items: center; gap: 9px; }
+.field-detail-header svg { flex: none; }
+.field-detail-header h3 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
+.field-detail-section { display: grid; gap: 5px; border-top: 1px solid var(--border); padding-top: 9px; }
+.field-detail-section h4 { margin: 2px 0 4px; font-size: 12px; font-weight: 650; color: var(--muted); }
+.field-detail-section .field-setting {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: center; gap: 8px;
+  min-height: 31px; font-size: 13px;
+}
+.field-setting > :last-child { min-width: 0; justify-self: end; }
+.field-setting > :is(.settings-select,input:not([type=checkbox])) { width: 100%; }
+.field-setting-value, .field-setting-note { color: var(--muted); }
+.field-setting-note { margin: 4px 0; font-size: 13px; }
+.field-detail-order { display: flex; gap: 3px; }
+.field-detail .icon-button, .view-field-option .icon-button { min-height: 28px; width: 28px; padding: 2px; }
+.field-configure > svg:last-child { margin-inline-start: auto; }
+.view-field-options { display: grid; gap: 5px; }
+.view-field-option {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; align-items: center; gap: 3px;
+  border-radius: 6px; padding: 2px 0;
+}
+.view-field-option:hover { background: var(--hover); }
+.view-field-option .field-option-name { min-width: 0; width: 100%; padding: 5px; background: transparent; border-color: transparent; }
+.view-field-option .field-option-name:focus { background: var(--page); border-color: var(--border); }
 .view-field-options summary { list-style: none }
-.view-field-create :is(.primary, .view-field-add), .view-field-add { justify-self: start }
+.view-field-add { justify-self: start }
 
 .notes-editor .bn-block-content[data-content-type=checkListItem] > div:has(> input) {
   display: flex; align-items: flex-start; padding-top: calc((1.62em - 19px) / 2);
@@ -1068,8 +1094,8 @@ html:has(.view-settings-dialog[open]) { overflow: hidden }
   .view-config-tabs button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
   .view-config-tabs button svg { width: 18px; height: 18px }
   .view-config-tabs small { position: absolute; top: 3px; right: 3px }
-  .view-field-row { grid-template-columns: 43px 16px minmax(0, 1fr) 43px; padding: 0 }
-  .view-field-row > button { width: 43px; height: 43px }
+  .view-field-row { grid-template-columns: 36px minmax(0, 1fr) 36px; padding: 0 }
+  .view-field-row > .icon-button { width: 36px; height: 43px }
 }
 
 
@@ -1426,20 +1452,18 @@ html:has(.view-settings-dialog[open]) { overflow: hidden }
 .block-color-grid .color-tile:not(.swatch-default) { color: #141414; }
 .block-color-grid .swatch-default { color: var(--ink); background: var(--white); }
 .field-color-picker { flex: 0 0 auto; position: relative; }
-.field-color-picker[open] { flex: 0 0 100%; }
-.view-field-option:has(.field-color-picker[open]) { flex-wrap: wrap; }
 .field-color-picker .field-color-current {
   display: block; margin-inline-start: auto; width: 28px; height: 28px; padding: 0;
   border: 1px solid var(--border); border-radius: 7px; cursor: pointer;
 }
-.field-color-current::-webkit-details-marker { display: none; }
 .field-color-grid { margin-top: 5px; border: 1px solid var(--border); border-radius: var(--inlife-control); }
+.field-color-popup:not(:popover-open) { display: none; }
+.field-color-popup { position: fixed; margin: 0; width: min(220px, calc(100vw - 24px)); }
 .field-new-color { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 115px; }
 .field-color-grid .color-tile, .field-color-current { background: color-mix(in srgb, var(--option-bg) 55%, hsl(var(--option-hue) 65% 54%)); }
 .field-color-grid .color-tile[data-color=gray], .field-color-current[data-color=gray] { background: var(--option-bg); }
 .block-menu-panel { border-radius: var(--inlife-panel); }
 .block-menu-panel .block-action { border-radius: var(--inlife-control); }
-.field-new-color:has(details[open]) { width: 100%; }
 
 .field-remove-option { color: var(--muted); flex: 0 0 auto; }
 .field-remove-option:hover, .field-option-confirm .secondary { color: var(--danger); }
@@ -2330,7 +2354,8 @@ tr:is(:hover,:focus-within,[data-selected=true]) .record-select-cell input,
 .buildin-import-step { display: grid; gap: 8px; padding-block: 12px; border-bottom: 1px solid var(--border); }
 .buildin-import-step h3 { margin: 0; font-size: 13px; font-weight: 650; }
 .buildin-import-step p, .buildin-import-step ul { margin-block: 0; }
-.buildin-source-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.buildin-source-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 8px; }
+.buildin-import .buildin-source-actions > .button { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; margin: 0; font: 550 13px/1.3 var(--inlife-ui-font); }
 .buildin-upload { position: relative; cursor: pointer; }
 .buildin-upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .buildin-upload:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -2521,14 +2546,18 @@ body:has([data-column-drop]) .prosemirror-dropcursor-block { visibility: hidden;
 .tree-page-icon:hover, .column-icon-trigger:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 10%, transparent); }
 .tree-page.tree-page-name { padding-inline-start: 4px; }
 .sidebar-favorites .tree-page-icon { margin-inline-start: 6px; }
-.column-icon-trigger { position: absolute; top: 3px; inset-inline-start: 4px; z-index: 1; }
+.table-scroll .column-settings-cell .field-menu-trigger { padding-block-start: 7px; line-height: 20px; }
+.column-icon-trigger { position: absolute; top: 5px; inset-inline-start: 4px; z-index: 1; }
 .table-scroll .column-heading:has(.column-icon-trigger) .field-menu-trigger { padding-inline-start: 32px; }
+.table-scroll .column-heading:has(.column-sort) .field-menu-trigger { padding-inline-end: 32px; }
 .date-time-setting input { margin-inline: 0; }
 .database { --database-text-size: 16px; }
 .content-small .database { --database-text-size: 13px; }
 .database :is(.table-scroll th, .table-scroll td:not(.column-totals td), .table-scroll td input:not([type=checkbox]),
   .table-scroll td textarea, .column-title, .row-link, .cell-picker-trigger, .record-link, .view-record-title,
   .calendar-event, .board-card-fields .board-property) { font-size: var(--database-text-size); }
+.database .table-scroll { --database-text-size: 15px; }
+.content-small .database .table-scroll { --database-text-size: 13px; }
 .trash-results li { padding: 0 3px; }
 .trash-results .trash-row-open {
   display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; border: 0;

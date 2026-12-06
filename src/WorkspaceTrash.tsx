@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { RotateCcw, Search, X } from 'lucide-react'
 import { titleOf, type Page } from './model'
@@ -55,7 +56,7 @@ export function WorkspaceTrash({ pages, restore, scope, theme, renderDatabase, r
         onClick={() => restore(item.id)}><RotateCcw size={16} aria-hidden="true"/></button>
     </li>})}</ul> : <p>{trashed.length ? 'Ничего не найдено.' : 'Корзина пуста.'}</p>}
   </section>
-  {preview && <dialog ref={modal} className="cloud-dialog trash-preview" aria-labelledby="trash-preview-title"
+  {preview && <DismissibleDialog ref={modal} className="cloud-dialog trash-preview" aria-labelledby="trash-preview-title"
     onClose={() => setPreviewId('')}>
     <header className="dialog-top">
       <span>Корзина</span>
@@ -80,5 +81,5 @@ export function WorkspaceTrash({ pages, restore, scope, theme, renderDatabase, r
       restore(preview.id)
       modal.current?.close()
     }}><RotateCcw size={15} aria-hidden="true"/> Восстановить</button>}
-  </dialog>}</>
+  </DismissibleDialog>}</>
 }

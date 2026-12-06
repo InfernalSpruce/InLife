@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import { useContext, createContext, useEffect, useRef, useState, type FormEvent } from 'react'
 import { ImagePlus, X } from 'lucide-react'
 import { coverPresets } from './coverPresets'
@@ -77,7 +78,7 @@ export function PageCover({ value, change }: { value?: string; change: (value?: 
     <button type="button" className="button secondary small cover-button" onClick={() => { setTab('gallery'); dialog.current?.showModal() }}>
       <ImagePlus size={15} aria-hidden="true" /> {value ? 'Изменить обложку' : 'Добавить обложку'}
     </button>
-    <dialog ref={dialog} className="cloud-dialog cover-dialog" aria-label="Обложка страницы">
+    <DismissibleDialog ref={dialog} className="cloud-dialog cover-dialog" aria-label="Обложка страницы">
       <div className="dialog-top"><h2>Обложка страницы</h2><button type="button" className="icon-button" aria-label="Закрыть" onClick={() => dialog.current?.close()}><X size={18} /></button></div>
       <div className="media-tabs">
         <button type="button" aria-pressed={tab === 'gallery'} onClick={() => setTab('gallery')}>Галерея</button>
@@ -96,7 +97,7 @@ export function PageCover({ value, change }: { value?: string; change: (value?: 
             onClick={() => choose(item)}><ImageAsset source={item} className="cover-image" /></button>)}</div>
         </section>}
       </>}
-    </dialog>
+    </DismissibleDialog>
   </div>
 }
 

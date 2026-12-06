@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useState } from 'react'
 import { FolderInput, Link2, X } from 'lucide-react'
 import { buildinSpaceId, mergeBuildinWorkspace, readBuildinArchive, uploadBuildinFiles, type BuildinArchive } from './buildinImport'
@@ -175,7 +176,7 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
         setMessage(''); setError('')
       }}><X size={15}/></button>}
     </aside>}
-    <dialog ref={setDialog} className="cloud-dialog buildin-import" aria-labelledby="buildin-import-title"
+    <DismissibleDialog ref={setDialog} className="cloud-dialog buildin-import" aria-labelledby="buildin-import-title"
     onClose={() => onOpenChange(false)}>
     <div className="dialog-top">
       <h2 id="buildin-import-title">Импорт Buildin</h2>
@@ -261,5 +262,5 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
     {busy && <button type="button" className="button ghost small" onClick={() => dialog?.close()}>Продолжить в фоне</button>}
     {!busy && message && <p role="status">{message}</p>}
     {error && <p role="alert" className="error-text">{error}</p>}
-  </dialog></>
+  </DismissibleDialog></>
 }

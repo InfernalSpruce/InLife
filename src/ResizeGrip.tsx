@@ -1,13 +1,14 @@
 import { useRef } from 'react'
 
-export function ResizeGrip({ label, size, min, max, onResize, onCommit, onReset, className, reverse = false, axis = 'x' }: {
+export function ResizeGrip({ label, size, min, max, onResize, onCommit, onReset, resetHint, className, reverse = false, axis = 'x' }: {
   label: string
   size: number
   min: number
   max: number
   onResize: (width: number) => void
   onCommit: (width: number) => void
-  onReset?: () => void
+  onReset?: (grip: HTMLDivElement) => void
+  resetHint?: string
   className?: string
   reverse?: boolean
   axis?: 'x' | 'y'
@@ -36,12 +37,12 @@ export function ResizeGrip({ label, size, min, max, onResize, onCommit, onReset,
       drag.current = null
       if (current?.moved) onCommit(current.current)
     }}
-    title={onReset ? 'Двойной щелчок — выровнять соседние колонки' : undefined}
-    onDoubleClick={onReset ? event => { event.preventDefault(); onReset() } : undefined}
+    title={onReset ? resetHint ?? 'Двойной щелчок — выровнять соседние колонки' : undefined}
+    onDoubleClick={onReset ? event => { event.preventDefault(); onReset(event.currentTarget) } : undefined}
     onKeyDown={event => {
       if (onReset && event.key === 'Enter') {
         event.preventDefault()
-        onReset()
+        onReset(event.currentTarget)
         return
       }
       const delta = (event.shiftKey ? 40 : 10) * (reverse ? -1 : 1)

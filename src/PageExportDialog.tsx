@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Download, X } from 'lucide-react'
 import type { ExportFormat } from './pageExport'
@@ -18,7 +19,7 @@ export function PageExportDialog({ close, downloadData, running, start, blockCou
   useLayoutEffect(() => { dialog.current?.showModal() }, [])
 
   const title = blockCount ? (blockCount === 1 ? "Экспорт блока" : "Экспорт выделенных блоков") : "Экспорт страницы"
-  return <dialog ref={dialog} className="cloud-dialog page-export-dialog" aria-label={title}
+  return <DismissibleDialog ref={dialog} className="cloud-dialog page-export-dialog" aria-label={title}
     onCancel={event => { event.preventDefault(); close() }}>
     <div className="dialog-top"><h2>{title}</h2><button className="icon-button" type="button" aria-label="Закрыть" onClick={close}><X size={17}/></button></div>
     <div className="export-formats" role="group" aria-label="Формат файла">{formats.map(([id, name, description]) =>
@@ -39,5 +40,5 @@ export function PageExportDialog({ close, downloadData, running, start, blockCou
       if (start({ format, descendants, current, folders: format === 'md' && descendants && folders })) close()
     }}><Download size={15}/> Начать экспорт</button>
     {downloadData && <button className="button ghost small" type="button" onClick={downloadData}>Данные страницы (.json)</button>}
-  </dialog>
+  </DismissibleDialog>
 }

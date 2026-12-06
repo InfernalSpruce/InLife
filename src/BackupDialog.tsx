@@ -1,3 +1,4 @@
+import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useRef, useState } from 'react'
 import { Archive, FolderOpen, X } from 'lucide-react'
 import type { Workspace } from './model'
@@ -155,7 +156,7 @@ export function BackupDialog({ scope, spaceId, workspace, close }: { scope: stri
 
   const keepValid = /^\d+$/.test(keep) && Number(keep) >= 1 && Number(keep) <= 100
 
-  return <dialog ref={dialog} onClose={close} className="cloud-dialog backup-dialog" aria-labelledby="backup-title"
+  return <DismissibleDialog ref={dialog} onClose={close} className="cloud-dialog backup-dialog" aria-labelledby="backup-title"
     onCancel={event => { if (busy) event.preventDefault() }}>
     <div className="dialog-top">
       <div className="dialog-icon"><Archive size={22} aria-hidden="true" /></div>
@@ -222,5 +223,5 @@ export function BackupDialog({ scope, spaceId, workspace, close }: { scope: stri
     </div>}
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert" className="error-text">{error}</p>}
-  </dialog>
+  </DismissibleDialog>
 }

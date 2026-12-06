@@ -4,6 +4,24 @@ export type FieldContext = { row: Row; page?: Page; fields: Field[]; databases: 
 
 const rowIndexes = new WeakMap<Row[], Map<string, Row[]>>()
 const recordDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
+const recordDay = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short' })
+
+const numberFormats = new Map<string, Intl.NumberFormat>()
+export function formattedNumber(value: Cell | undefined, field: Field) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || (!field.numberFormat && field.decimals === undefined)) return String(value ?? '')
+  const format = field.numberFormat ?? 'number'
+  const decimals = typeof field.decimals === 'number' && field.decimals >= 0 && field.decimals <= 8 ? Math.trunc(field.decimals) : undefined
+  const key = format + '/' + decimals
+  let formatter = numberFormats.get(key)
+  if (!formatter) {
+    const options: Intl.NumberFormatOptions = { minimumFractionDigits: decimals, maximumFractionDigits: decimals }
+    if (format === 'percent') options.style = 'percent'
+    if (['RUB', 'USD', 'EUR'].includes(format)) Object.assign(options, { style: 'currency', currency: format })
+    formatter = new Intl.NumberFormat('ru-RU', options)
+    numberFormats.set(key, formatter)
+  }
+  return formatter.format(format === 'percent' ? value / 100 : value)
+}
 
 function rowsByPage(rows: Row[]) {
   let index = rowIndexes.get(rows)
@@ -99,7 +117,12 @@ export function fieldDisplayValue(field: Field, context: FieldContext) {
   if (field.kind === 'files' && Array.isArray(value)) return value.map(value => decodeFile(value).name)
   if ((field.kind === 'created-at' || field.kind === 'edited-at') && typeof value === 'string') {
     const date = new Date(value)
-    return Number.isFinite(date.getTime()) ? recordDate.format(date) : value
+    if (!Number.isFinite(date.getTime())) return value
+    if (field.dateFormat === 'iso') {
+      const day = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString()
+      return day.slice(0, 10) + (field.showTime === false ? '' : ' ' + day.slice(11, 16))
+    }
+    return (field.showTime === false ? recordDay : recordDate).format(date)
   }
   return value
 }
