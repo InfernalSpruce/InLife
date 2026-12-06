@@ -197,10 +197,10 @@ internal sealed class InLifeWindow : Form
         string value;
         try { value = message.TryGetWebMessageAsString(); }
         catch (ArgumentException) { return; }
-        var usage = Regex.Match(value, @"\Ainlife:supabase-usage:([a-z0-9]{20})\z");
+        var usage = Regex.Match(value, @"\Ainlife:supabase-usage:(connect|refresh):([a-z0-9]{20}):([a-f0-9-]{36}):([a-f0-9-]{36})\z");
         if (usage.Success)
         {
-            ShowSupabaseUsage(usage.Groups[1].Value);
+            ShowSupabaseUsage(usage.Groups[2].Value, usage.Groups[3].Value, usage.Groups[4].Value, usage.Groups[1].Value == "connect");
             return;
         }
         if (value.StartsWith("inlife:buildin:", StringComparison.Ordinal))
@@ -233,16 +233,52 @@ internal sealed class InLifeWindow : Form
         if (!IsDisposed && web.CoreWebView2 != null) web.CoreWebView2.PostWebMessageAsString("inlife:update:" + stage);
     }
 
-    private void ShowSupabaseUsage(string project)
+    private sealed class UsageForm : Form
+    {
+        internal bool BackgroundLoad;
+        protected override bool ShowWithoutActivation { get { return BackgroundLoad; } }
+    }
+
+    private static readonly string[] UsageLabels = {
+        "Storage Size", "Egress", "Database Size", "Log Ingestion", "Log Query", "Monthly Active Users",
+        "Cached Egress", "Monthly Active Third-Party Users", "Realtime Concurrent Peak Connections",
+        "Realtime Messages", "Edge Function Invocations", "Monthly Active SSO Users", "Storage Image Transformations"
+    };
+
+    private const string ReadUsageCards = @"((labels) => {
+        const refs = ['storageSize','egress','dbSize','logIngestion','logQuery','mau','cachedEgress','',
+            'realtimePeakConnections','realtimeMessageCount','funcInvocations','mauSso','storageImageTransformations'];
+        const lines = node => (node?.innerText || '').split('\n').map(line => line.trim()).filter(Boolean);
+        const metrics = {};
+        for (const [i, label] of labels.entries()) {
+            const ref = refs[i];
+            const node = ref ? [...document.querySelectorAll('a[href$=""#' + ref + '""]')].find(a => lines(a)[0] === label)
+                : [...document.querySelectorAll('span,p')].find(a => a.innerText === label)?.parentElement?.parentElement;
+            const [heading, value] = lines(node);
+            if (heading !== label || !value) continue;
+            metrics[label] = i >= 11 && node.parentElement?.querySelector('a[href*=""billingBreakdownUsage""]') ? 'Unavailable' : value;
+        }
+        return { projectOnly: document.body?.innerText.includes('This project only.') || false, metrics };
+    })";
+
+    private void ShowSupabaseUsage(string project, string owner, string request, bool interactive)
     {
         if (usageWindow != null && !usageWindow.IsDisposed)
         {
-            usageWindow.Activate();
-            return;
+            if (!interactive) { ReportSupabaseUsage(request, "pending"); return; }
+            usageWindow.Close();
         }
-        var url = "https://supabase.com/dashboard/org/_/usage?projectRef=" + project;
-        var window = new Form { Text = "Квота проекта · Supabase", StartPosition = FormStartPosition.CenterParent,
-            Size = new Size(1080, 770), MinimumSize = new Size(465, 420), ShowInTaskbar = false };
+        var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InLife", "SupabaseDashboard", owner);
+        var binding = Path.Combine(profile, "usage-org-" + project);
+        string org = null;
+        try { if (File.Exists(binding)) org = File.ReadAllText(binding); }
+        catch (IOException) { }
+        if (org == null || !Regex.IsMatch(org, @"\A[a-z0-9-]{1,64}\z")) org = null;
+        if (!interactive && org == null) { ReportSupabaseUsage(request, "connect"); return; }
+        var url = "https://supabase.com/dashboard/org/" + (interactive ? "_" : org) + "/usage?projectRef=" + project;
+        var window = new UsageForm { Text = "Подключение квоты Supabase", StartPosition = FormStartPosition.CenterParent,
+            Size = new Size(1080, 770), MinimumSize = new Size(465, 420), ShowInTaskbar = false,
+            BackgroundLoad = !interactive, Opacity = interactive ? 1 : 0 };
         usageWindow = window;
         var view = new WebView2 { Dock = DockStyle.Fill };
         var toolbar = new Panel { Dock = DockStyle.Top, Height = 38 };
@@ -253,11 +289,60 @@ internal sealed class InLifeWindow : Form
         toolbar.Controls.Add(external);
         window.Controls.Add(view);
         window.Controls.Add(toolbar);
+        var poll = new Timer { Interval = 750 };
+        var timeout = new Timer { Interval = interactive ? 240000 : 30000 };
+        var codec = new JavaScriptSerializer { MaxJsonLength = 8192 };
+        var reading = false;
+        var delivered = false;
+        var organizationReport = false;
+        timeout.Tick += delegate { window.Close(); };
+        poll.Tick += async delegate
+        {
+            var address = view.Source;
+            if (reading || address == null || !DashboardHost(address.AbsoluteUri) || address.IdnHost != "supabase.com") return;
+            var route = Regex.Match(address.AbsolutePath, @"\A/dashboard/org/([a-z0-9-]{1,64})/usage/?\z");
+            if (!route.Success || (!organizationReport && address.Query != "?projectRef=" + project) ||
+                (organizationReport && (address.Query.Length != 0 || route.Groups[1].Value != org))) return;
+            reading = true;
+            try
+            {
+                var inspected = await view.CoreWebView2.ExecuteScriptAsync(ReadUsageCards + "(" + codec.Serialize(UsageLabels) + ")");
+                if (window.IsDisposed || view.Source != address || inspected.Length > 8192 || inspected == "null") return;
+                var snapshot = codec.Deserialize<UsageSnapshot>(inspected);
+                if (snapshot == null || snapshot.metrics == null || !snapshot.metrics.ContainsKey("Storage Size")) return;
+                if (!organizationReport)
+                {
+                    if (!snapshot.projectOnly) return;
+                    org = route.Groups[1].Value;
+                    organizationReport = true;
+                    view.CoreWebView2.Navigate("https://supabase.com/dashboard/org/" + org + "/usage");
+                    return;
+                }
+                if (snapshot.projectOnly) return;
+                var metrics = new Dictionary<string, string>();
+                foreach (var label in UsageLabels)
+                {
+                    string metric;
+                    if (snapshot.metrics.TryGetValue(label, out metric) && metric != null && metric.Length <= 80 &&
+                        (metric == "Unavailable" || Regex.IsMatch(metric, @"\A[0-9][0-9.,\s/()<>%A-Za-z-]*\z")) &&
+                        (metric == "Unavailable" || metric.Contains("/")))
+                        metrics[label] = metric;
+                }
+                if (!metrics.ContainsKey("Storage Size") || !metrics.ContainsKey("Database Size")) return;
+                try { File.WriteAllText(binding, org); } catch (IOException) { }
+                delivered = true;
+                ReportSupabaseUsage(request, "ready", metrics);
+                window.Close();
+            }
+            catch (InvalidOperationException) { }
+            catch (ArgumentException) { }
+            catch (System.Runtime.InteropServices.COMException) { }
+            finally { reading = false; }
+        };
         window.Shown += async delegate
         {
             try
             {
-                var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InLife", "SupabaseDashboard");
                 var environment = await CoreWebView2Environment.CreateAsync(null, profile);
                 if (window.IsDisposed) return;
                 await view.EnsureCoreWebView2Async(environment);
@@ -269,7 +354,7 @@ internal sealed class InLifeWindow : Form
                 {
                     if (DashboardHost(e.Uri)) return;
                     e.Cancel = true;
-                    if (e.IsUserInitiated) OpenExternal(e.Uri);
+                    if (interactive && e.IsUserInitiated) OpenExternal(e.Uri);
                 };
                 view.CoreWebView2.SourceChanged += delegate
                 {
@@ -278,18 +363,42 @@ internal sealed class InLifeWindow : Form
                 view.CoreWebView2.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs e)
                 {
                     e.Handled = true;
-                    if (e.IsUserInitiated && DashboardHost(e.Uri)) view.CoreWebView2.Navigate(e.Uri);
-                    else if (e.IsUserInitiated) OpenExternal(e.Uri);
+                    if (interactive && e.IsUserInitiated && DashboardHost(e.Uri)) view.CoreWebView2.Navigate(e.Uri);
+                    else if (interactive && e.IsUserInitiated) OpenExternal(e.Uri);
                 };
+                view.CoreWebView2.PermissionRequested += delegate(object sender, CoreWebView2PermissionRequestedEventArgs e)
+                { e.State = CoreWebView2PermissionState.Deny; };
+                view.CoreWebView2.DownloadStarting += delegate(object sender, CoreWebView2DownloadStartingEventArgs e)
+                { e.Cancel = true; };
                 view.CoreWebView2.Navigate(url);
+                poll.Start();
+                timeout.Start();
             }
             catch
             {
-                if (!window.IsDisposed) locationLabel.Text = "Не удалось открыть встроенный отчёт.";
+                if (!window.IsDisposed) window.Close();
             }
         };
-        window.FormClosed += delegate { usageWindow = null; window.Dispose(); };
+        window.FormClosed += delegate
+        {
+            usageWindow = null;
+            poll.Dispose();
+            timeout.Dispose();
+            if (!delivered) ReportSupabaseUsage(request, interactive ? "unavailable" : "connect");
+        };
         window.Show(this);
+    }
+
+    public sealed class UsageSnapshot
+    {
+        public bool projectOnly { get; set; }
+        public Dictionary<string, string> metrics { get; set; }
+    }
+
+    private void ReportSupabaseUsage(string request, string status, Dictionary<string, string> metrics = null)
+    {
+        if (!IsDisposed && web.CoreWebView2 != null && web.Source != null && OnSite(web.Source.AbsoluteUri))
+            web.CoreWebView2.PostWebMessageAsJson(new JavaScriptSerializer().Serialize(new { type = "inlife:usage", request, status, metrics }));
     }
 
     private static bool DashboardHost(string address)
@@ -311,6 +420,7 @@ internal sealed class InLifeWindow : Form
         if (request == null || request.action == null || request.id == null || !Regex.IsMatch(request.id, "^[a-f0-9-]{36}$")) return;
         object response;
         try { response = new { id = request.id, data = await buildin.Execute(request.action, request.args) }; }
+        catch (BuildinConnection.BuildinReadException error) { response = new { id = request.id, error = error.Message, status = error.Status }; }
         catch (Exception error) { response = new { id = request.id, error = error.Message }; }
         if (!IsDisposed && web.CoreWebView2 != null)
             web.CoreWebView2.PostWebMessageAsJson(codec.Serialize(response));

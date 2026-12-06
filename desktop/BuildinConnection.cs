@@ -62,17 +62,51 @@ internal sealed class BuildinConnection
     {
         if (available == null || !ReadTools.Contains(name) || !available.Contains(name))
             throw new InvalidOperationException("Подключите Buildin или повторите авторизацию.");
-        var result = AsObject(await Rpc("tools/call", new { name = name, arguments = args }));
-        object value;
-        if (result.TryGetValue("isError", out value) && true.Equals(value))
-            throw new InvalidOperationException("Buildin отклонил запрос на чтение. Проверьте права и доступность пространства.");
-        if (result.TryGetValue("structuredContent", out value)) return value;
-        foreach (var part in (object[])result["content"])
+        for (int attempt = 0; ; attempt++)
         {
-            var text = Text(AsObject(part), "text");
-            if (text != null) return json.DeserializeObject(text);
+            var result = AsObject(await Rpc("tools/call", new { name = name, arguments = args }));
+            object value;
+            bool failed = result.TryGetValue("isError", out value) && true.Equals(value);
+            if (!result.TryGetValue("structuredContent", out value) && result.TryGetValue("content", out value))
+            {
+                var parts = value as object[] ?? new object[0];
+                value = null;
+                foreach (var part in parts)
+                {
+                    var content = Text(AsObject(part), "text");
+                    if (content == null) continue;
+                    try { value = json.DeserializeObject(content); }
+                    catch (ArgumentException) { if (!failed) throw; }
+                    if (value is Dictionary<string, object>) break;
+                }
+            }
+            var details = value as Dictionary<string, object>;
+            if (!failed && (details == null || Text(details, "object") != "error"))
+            {
+                if (value == null) throw new InvalidDataException("Buildin не вернул данные.");
+                return value;
+            }
+            object rawStatus;
+            int status = details != null && details.TryGetValue("statusCode", out rawStatus) && rawStatus is int ? (int)rawStatus : 0;
+            var code = details == null ? null : Text(details, "code");
+            if (status == 0 && code == "not_found") status = 404;
+            if (status == 0 && (code == "forbidden" || code == "permission_denied")) status = 403;
+            object retry;
+            if (attempt < 2 && (status == 429 || (details != null && details.TryGetValue("retryable", out retry) && true.Equals(retry))))
+            {
+                await Task.Delay(750 * (attempt + 1));
+                continue;
+            }
+            throw new BuildinReadException(name, status);
         }
-        throw new InvalidDataException("Buildin не вернул данные.");
+    }
+
+    internal sealed class BuildinReadException : InvalidOperationException
+    {
+        internal readonly int Status;
+        internal BuildinReadException(string tool, int status) : base(
+            "Buildin отклонил операцию " + tool + (status > 0 ? " (HTTP " + status + ")" : "") + ".")
+        { Status = status; }
     }
 
     private async Task Authorize()

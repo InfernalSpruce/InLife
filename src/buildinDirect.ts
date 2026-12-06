@@ -4,6 +4,9 @@ import { dateInputValue, type Cell, type Database, type Field, type FieldKind, t
 
 type Dict = Record<string, unknown>
 type Bridge = EventTarget & { postMessage: (value: string) => void }
+class BuildinReadError extends Error {
+  constructor(message: string, readonly status: unknown) { super(message) }
+}
 const asObject = (value: unknown): Dict => value && typeof value === 'object' && !Array.isArray(value) ? value as Dict : {}
 const entries = (value: unknown): Dict[] => Array.isArray(value) ? value.map(asObject) : []
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
@@ -28,7 +31,7 @@ async function call(action: string, args: Dict = {}): Promise<Dict> {
       const result = asObject((event as MessageEvent).data)
       if (result.id !== id) return
       done()
-      if (typeof result.error === 'string') reject(new Error(result.error))
+      if (typeof result.error === 'string') reject(new BuildinReadError(result.error, result.status))
       else resolve(asObject(result.data))
     }
     const timer = window.setTimeout(() => { done(); reject(new Error('Buildin не ответил вовремя.')) }, action === 'connect' ? 230_000 : 100_000)
@@ -38,12 +41,12 @@ async function call(action: string, args: Dict = {}): Promise<Dict> {
   })
 }
 
-async function remaining(action: string, args: Dict, initial?: Dict, received?: (count: number) => void): Promise<Dict[]> {
-  const all: Dict[] = []
+async function remaining(action: string, args: Dict, initial?: Dict, received?: (count: number) => void, all: Dict[] = []): Promise<Dict[]> {
   const cursors = new Set<string>()
   let current = initial ?? await call(action, { ...args, page_size: 100 })
   while (true) {
-    all.push(...entries(current.results))
+    const batch = entries(current.results)
+    all.push(...batch)
     received?.(all.length)
     if (current.has_more !== true) return all
     const cursor = text(current.next_cursor)
@@ -119,13 +122,31 @@ function viewOf(raw: Dict, index: number, dates: Field[]): TableView {
   }
 }
 
-export type BuildinProgress = { label: string; done?: number; total?: number }
+export type BuildinProgress = { label: string; done?: number; total?: number; discovering?: boolean }
 
 export async function readBuildinSelection(source: BuildinSource, ids: Set<string>, progress: (status: BuildinProgress) => void): Promise<BuildinArchive> {
   const pages = new Map<string, Page>()
   const databases = new Map<string, Database>()
   const rawIds = new Map<string, Promise<string>>()
   const warnings = new Set<string>()
+  const roots = source.roots.filter(item => ids.has(item.id))
+  let total = roots.length
+  let done = 0
+  let omitted = 0
+  const report = () => progress({ label: 'Читаем пространство «' + source.name + '»', done, total, discovering: true })
+  const found = (count: number) => { if (count) { total += count; report() } }
+  const finished = (count = 1) => { done += count; report() }
+  report()
+
+  async function readAvailable<T>(run: () => Promise<T>, context: string): Promise<T | undefined> {
+    try { return await run() }
+    catch (error) {
+      if (!(error instanceof BuildinReadError) || ![403, 404].includes(Number(error.status))) throw error
+      omitted++
+      if (omitted <= 8) warnings.add(context + ' · ' + (error.status === 403 ? 'нет доступа.' : 'объект не найден.'))
+      return undefined
+    }
+  }
   const mapId = (raw: string) => {
     const id = sourceId(raw)
     if (!rawIds.has(id)) rawIds.set(id, stableId(id))
@@ -136,19 +157,26 @@ export async function readBuildinSelection(source: BuildinSource, ids: Set<strin
 
   async function blocks(parent: string, pageId: string): Promise<NoteBlock[]> {
     const result: NoteBlock[] = []
-    const all = await remaining('buildin_get_block_children', { block_id: parent })
+    const all = await readAvailable(() => remaining('buildin_get_block_children', { block_id: parent }),
+      'Содержимое «' + (pageByInternalId.get(pageId)?.title || 'Без названия') + '»')
+    if (!all) return result
+    found(all.filter(raw => raw.in_trash !== true && validId(sourceId(raw.id)) &&
+      (raw.type === 'child_database' || raw.type === 'child_page')).length)
     for (const raw of all) {
       const id = sourceId(raw.id)
       if (raw.in_trash === true || !validId(id)) continue
       const type = text(raw.type)
       const value = asObject(raw[type])
       if (type === 'child_database') {
-        result.push({ type: 'listvaDatabase', props: { databaseId: await database(id, pageId, title(value.title)) } })
+        const databaseId = await database(id, pageId, title(value.title))
+        if (databaseId) result.push({ type: 'listvaDatabase', props: { databaseId } })
+        finished()
         continue
       }
       if (type === 'child_page') {
         await page(id, pageId, title(value.title))
         if (pages.has(id)) result.push({ type: 'listvaSubpage', props: { pageId: await mapId(id), appearance: 'row' } })
+        finished()
         continue
       }
       const children = raw.has_children === true ? await blocks(id, pageId) : undefined
@@ -190,21 +218,24 @@ export async function readBuildinSelection(source: BuildinSource, ids: Set<strin
     return result
   }
 
+  const pageByInternalId = new Map<string, Page>()
   async function page(id: string, parentId: string | null, fallback = '', record?: Dict) {
     if (pages.has(id)) return
-    const raw = record ?? await call('buildin_get_page', { page_id: id })
-    if (raw.in_trash === true) return
+    const raw = record ?? await readAvailable(() => call('buildin_get_page', { page_id: id }), 'Страница «' + fallback + '»')
+    if (!raw || raw.in_trash === true) return
     const props = Object.values(asObject(raw.properties)).map(asObject)
     const name = title(raw.title) || title(props.find(item => item.type === 'title')?.title) || fallback || 'Без названия'
     const entry: Page = { id: await mapId(id), parentId, title: name, icon: icon(raw), cover: cover(raw), blocks: [], databaseIds: [] }
     pages.set(id, entry)
+    pageByInternalId.set(entry.id, entry)
     if (!record || record.has_children !== false) entry.blocks = await blocks(id, entry.id)
   }
 
-  async function database(id: string, parentId: string, fallback: string): Promise<string> {
+  async function database(id: string, parentId: string, fallback: string): Promise<string | undefined> {
     const internal = await mapId(id)
     if (databases.has(id)) return internal
-    const raw = await call('buildin_get_database', { database_id: id })
+    const raw = await readAvailable(() => call('buildin_get_database', { database_id: id }), 'База «' + fallback + '»')
+    if (!raw) return
     const schema = Object.entries(asObject(raw.properties)).map(([name, value]) => ({ name, value: asObject(value) }))
     const fields: Field[] = []
     for (const { name, value } of schema) {
@@ -219,16 +250,20 @@ export async function readBuildinSelection(source: BuildinSource, ids: Set<strin
     const entry: Database = { id: internal, name: title(raw.title) || fallback || 'Таблица', fields, rows: [],
       titleFieldName: schema.find(item => item.value.type === 'title')?.name }
     databases.set(id, entry)
-    progress({ label: 'Читаем виды и записи · ' + entry.name })
-    const [views, records] = await Promise.all([
-      remaining('buildin_list_database_views', { database_id: id }),
-      remaining('buildin_query_database', { database_id: id }, undefined,
-        count => progress({ label: entry.name + ' · получено записей: ' + count })),
+    let recordsFound = 0
+    const [views = [], records] = await Promise.all([
+      readAvailable(() => remaining('buildin_list_database_views', { database_id: id }), 'Виды базы «' + entry.name + '»'),
+      (async () => {
+        const collected: Dict[] = []
+        await readAvailable(() => remaining('buildin_query_database', { database_id: id }, undefined, count => {
+          found(count - recordsFound)
+          recordsFound = count
+        }, collected), 'Записи базы «' + entry.name + '»')
+        return collected
+      })(),
     ])
     entry.views = views.map((view, i) => viewOf(view, i, fields.filter(field => field.kind === 'date')))
     if (views.some(view => view.filter)) warnings.add('Условия фильтров Buildin в этом выпуске требуют ручной настройки.')
-    let completed = 0
-    progress({ label: 'Переносим записи · ' + entry.name, done: completed, total: records.length })
     for (let offset = 0; offset < records.length; offset += 4) {
       const batch = await Promise.allSettled(records.slice(offset, offset + 4).map(async record => {
       const recordId = sourceId(record.id)
@@ -265,20 +300,21 @@ export async function readBuildinSelection(source: BuildinSource, ids: Set<strin
         if (item.status === 'rejected') throw item.reason
         if (item.value) entry.rows.push(item.value)
       }
-      completed += batch.length
-      progress({ label: 'Переносим записи · ' + entry.name, done: completed, total: records.length })
+      finished(batch.length)
     }
     return internal
   }
 
-  for (const root of source.roots.filter(item => ids.has(item.id))) {
-    progress({ label: 'Читаем · ' + root.name })
+  for (const root of roots) {
     if (root.database) {
       const hostId = await stableId('database-host:' + root.id)
       const databaseId = await database(root.id, hostId, root.name)
-      pages.set('host:' + root.id, { id: hostId, title: root.name, parentId: null, icon: 'table', databaseIds: [databaseId], blocks: [] })
+      if (databaseId) pages.set('host:' + root.id, { id: hostId, title: root.name, parentId: null, icon: 'table', databaseIds: [databaseId], blocks: [] })
     } else await page(root.id, null, root.name)
+    finished()
   }
+  if (!pages.size) throw new Error('В выбранном пространстве Buildin нет доступных страниц или баз. ' + [...warnings].slice(0, 2).join(' '))
+  if (omitted) warnings.add('Пропущено недоступных частей: ' + omitted + '.')
 
   function linkPages(items: NoteBlock[]) {
     for (const block of items) {

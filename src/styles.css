@@ -2309,6 +2309,12 @@ tr:is(:hover,:focus-within,[data-selected=true]) .record-select-cell input,
 .settings-storage-detail dl { display: grid; grid-template-columns: 1fr auto; gap: 5px 8px; }
 .settings-storage-detail dd { margin: 0; text-align: end; }
 .settings-storage-detail input { width: 100%; margin-top: 4px; }
+.settings-cloud-quota { padding-block: 4px 12px; border-bottom: 1px solid var(--border); }
+.settings-cloud-quota h3 { margin: 0; font-size: 13px; font-weight: 650; }
+.settings-cloud-quota dl { display: block; margin-block: 8px; }
+.settings-quota-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); align-items: start; gap: 8px; padding-block: 7px; }
+.settings-quota-row small { display: block; color: var(--muted); line-height: 1.4; }
+.settings-quota-row dd { max-width: 122px; font-variant-numeric: tabular-nums; }
 .settings-storage-summary progress, .buildin-progress progress { width: 100%; accent-color: var(--primary-bg); }
 .buildin-progress { min-width: 0; display: grid; gap: 4px; }
 .buildin-progress span { overflow-wrap: anywhere; }

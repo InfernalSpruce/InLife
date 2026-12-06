@@ -62,7 +62,7 @@ export function BuildinImport({ scope, ready, merge, open, onOpenChange, onBusyC
       setInputs(items => [...items, { archive, name: source.name }])
       setSelected(items => [...items, true])
       setSource(undefined)
-      setMessage('Пространство готово к импорту.')
+      setMessage(archive.warnings?.length ? 'Пространство прочитано с предупреждениями. Проверьте их перед сохранением.' : 'Пространство готово к импорту.')
     } catch (reason) {
       setMessage('')
       setError(reason instanceof Error ? reason.message : 'Не удалось прочитать пространство.')
@@ -126,7 +126,7 @@ export function BuildinImport({ scope, ready, merge, open, onOpenChange, onBusyC
 
   const bar = busy && <div className="buildin-progress">
     <span role="status">{progress?.label || message || 'Импорт Buildin'}
-      {progress?.total ? ' · ' + progress.done + ' из ' + progress.total : ''}</span>
+      {progress?.total ? ' · ' + progress.done + ' из ' + progress.total + (progress.discovering ? ' найденных' : '') : ''}</span>
     <progress aria-label="Прогресс импорта Buildin" max={progress?.total || undefined}
       value={progress?.total ? progress.done : undefined} />
   </div>

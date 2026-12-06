@@ -8,6 +8,31 @@ function size(bytes: number) {
 }
 
 type ProjectUsage = { database_bytes: number; workspace_bytes: number; workspace_count: number }
+type UsageBridge = EventTarget & { postMessage: (value: string) => void }
+type CloudQuota = { metrics: Record<string, string>; checkedAt: number }
+const quotaLabels = [
+  ['Storage Size', 'Хранилище файлов', 'Объём объектов во всех бакетах Storage.'],
+  ['Database Size', 'Размер базы', 'Данные и индексы PostgreSQL.'],
+  ['Egress', 'Исходящий трафик', 'Передача данных без попаданий в кэш.'],
+  ['Cached Egress', 'Трафик из кэша', 'Передача данных из кэша Supabase.'],
+  ['Log Ingestion', 'Запись логов', 'Объём собранных логов.'],
+  ['Log Query', 'Запросы к логам', 'Объём данных, прочитанных при поиске по логам.'],
+  ['Monthly Active Users', 'Активные пользователи', 'Уникальные пользователи за расчётный период.'],
+  ['Monthly Active Third-Party Users', 'Пользователи внешних провайдеров', 'Активные пользователи сторонних систем авторизации.'],
+  ['Monthly Active SSO Users', 'Пользователи SSO', 'Активные пользователи корпоративного входа.'],
+  ['Realtime Concurrent Peak Connections', 'Пиковые подключения Realtime', 'Максимум одновременных подключений.'],
+  ['Realtime Messages', 'Сообщения Realtime', 'Сообщения, доставленные через Realtime.'],
+  ['Edge Function Invocations', 'Вызовы Edge Functions', 'Количество запусков серверных функций.'],
+  ['Storage Image Transformations', 'Обработка изображений', 'Изображения, преобразованные средствами Storage.'],
+] as const
+
+const formatQuota = (value: string) => value === 'Unavailable' ? 'Недоступно на тарифе'
+  : value.replace(/\bGB\b/g, 'ГБ').replace(/\bMB\b/g, 'МБ')
+
+function percentage(value: string) {
+  const amounts = value.split('/').map(part => Number(/^[\d.,\s]+/.exec(part.trim())?.[0].replace(/\s/g, '').replace(',', '.')))
+  return amounts[1] > 0 && Number.isFinite(amounts[0]) ? Math.min(100, amounts[0] / amounts[1] * 100) : undefined
+}
 
 export function StorageUsage({ ownerId, active }: { ownerId?: string; active: boolean }) {
   const trigger = useRef<HTMLButtonElement>(null)
@@ -24,9 +49,59 @@ export function StorageUsage({ ownerId, active }: { ownerId?: string; active: bo
   const project = cloudProjectUrl && new URL(cloudProjectUrl).hostname.match(/^([a-z0-9]+)\.supabase\.co$/)?.[1]
   const dashboard = project ? 'https://supabase.com/dashboard/project/' + project : ''
   const quotaUrl = project ? 'https://supabase.com/dashboard/org/_/usage?projectRef=' + encodeURIComponent(project) : ''
-  const host = window as Window & { inlifeSupabaseUsage?: boolean; chrome?: { webview?: { postMessage: (value: string) => void } } }
+  const host = window as Window & { inlifeSupabaseUsage?: boolean; chrome?: { webview?: UsageBridge } }
   const nativeQuota = host.inlifeSupabaseUsage === true ? host.chrome?.webview : undefined
   const profileKey = 'inlife:storage-limit:' + (cloudProjectUrl ?? '') + ':' + (ownerId ?? '')
+  const usageKey = 'inlife:quota:' + project + ':' + ownerId
+  const [snapshot, setSnapshot] = useState<CloudQuota>()
+  const [usageStatus, setUsageStatus] = useState('')
+  const usageRequest = useRef('')
+  const lastRequested = useRef(0)
+  useEffect(() => {
+    lastRequested.current = 0
+    usageRequest.current = ''
+    setSnapshot(undefined)
+    setUsageStatus('')
+    if (!nativeQuota || !project || !ownerId) return
+    try {
+      const saved = JSON.parse(localStorage.getItem(usageKey) || 'null') as CloudQuota | null
+      if (saved?.metrics?.['Storage Size'] && Number.isFinite(saved.checkedAt)) setSnapshot(saved)
+    } catch { }
+    const receive = (event: Event) => {
+      const result = (event as MessageEvent).data
+      if (result?.type !== 'inlife:usage' || result.request !== usageRequest.current) return
+      usageRequest.current = ''
+      setUsageStatus(result.status === 'ready' ? '' : result.status)
+      if (result.status !== 'ready' || !result.metrics?.['Storage Size']) return
+      const next = { metrics: result.metrics, checkedAt: Date.now() }
+      setSnapshot(next)
+      try { localStorage.setItem(usageKey, JSON.stringify(next)) } catch { }
+    }
+    nativeQuota.addEventListener('message', receive)
+    return () => nativeQuota.removeEventListener('message', receive)
+  }, [nativeQuota, ownerId, project, usageKey])
+
+  function fetchQuota(mode: 'connect' | 'refresh') {
+    if (!nativeQuota || !project || !ownerId || usageRequest.current) return
+    const request = crypto.randomUUID()
+    usageRequest.current = request
+    lastRequested.current = Date.now()
+    setUsageStatus('loading')
+    try { nativeQuota.postMessage(['inlife', 'supabase-usage', mode, project, ownerId, request].join(':')) }
+    catch {
+      usageRequest.current = ''
+      setUsageStatus('unavailable')
+    }
+  }
+  useEffect(() => {
+    if (!active && !expanded) return
+    const update = () => {
+      if (Date.now() - lastRequested.current >= 300_000) fetchQuota('refresh')
+    }
+    update()
+    const timer = window.setInterval(update, 300_000)
+    return () => window.clearInterval(timer)
+  }, [active, expanded, nativeQuota, ownerId, project])
   useLayoutEffect(() => {
     const button = trigger.current
     const flyout = panel.current
@@ -107,14 +182,15 @@ export function StorageUsage({ ownerId, active }: { ownerId?: string; active: bo
   }, [active, ownerId, refresh])
   const quota = Number(limit.replace(',', '.')) * 1e9
   const known = used !== undefined && Number.isFinite(quota) && quota > 0
+  const cloudStorage = snapshot?.metrics['Storage Size']
   return <div className="settings-storage">
     <button ref={trigger} type="button" className="settings-storage-summary"
       popoverTarget="workspace-storage-usage" aria-expanded={expanded} aria-controls="workspace-storage-usage">
       <span>Хранилище Supabase</span>
-      <span className="settings-storage-value">{known ? size(used) + ' из ' + size(quota) : used !== undefined ? size(used) : ownerId ? '—' : 'Вход не выполнен'}</span>
+      <span className="settings-storage-value">{cloudStorage ? formatQuota(cloudStorage) : known ? size(used) + ' из ' + size(quota) : used !== undefined ? size(used) : ownerId ? '—' : 'Вход не выполнен'}</span>
       <ChevronRight className="settings-storage-chevron" size={15} aria-hidden="true"/>
-      <progress aria-label="Использование лимита вложений InLife" max={100}
-        value={known ? Math.min(100, used / quota * 100) : busy ? undefined : 0} />
+      <progress aria-label={cloudStorage ? 'Квота хранилища Supabase' : 'Использование лимита вложений InLife'} max={100}
+        value={cloudStorage ? percentage(cloudStorage) : known ? Math.min(100, used / quota * 100) : busy ? undefined : 0} />
     </button>
     <section ref={panel} id="workspace-storage-usage" popover="auto"
       className="popup settings-storage-detail" aria-labelledby="workspace-storage-title"
@@ -125,6 +201,26 @@ export function StorageUsage({ ownerId, active }: { ownerId?: string; active: bo
         aria-label="Закрыть статистику Supabase"><X size={15}/></button>
     </header>
     {!ownerId || !cloud ? <p>Войди в InLife, чтобы увидеть статистику своего проекта.</p> : <>
+      {nativeQuota && project && <section className="settings-cloud-quota" aria-label="Квота организации">
+        <h3>Квота организации</h3>
+        {snapshot && <>
+          <p>Текущий расчётный период · получено {new Date(snapshot.checkedAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })}</p>
+          <dl>{quotaLabels.map(([key, label, description]) => <div key={key} className="settings-quota-row">
+            <dt>{label}<small>{description}</small></dt>
+            <dd>{snapshot.metrics[key] ? formatQuota(snapshot.metrics[key]) : '—'}</dd>
+          </div>)}</dl>
+        </>}
+        {!snapshot && !usageStatus && <p>Войди в Supabase один раз, чтобы подключить отчёт.</p>}
+        {usageStatus && <p role="status">{usageStatus === 'loading' ? 'Загружаем отчёт Supabase…'
+          : usageStatus === 'connect' ? (snapshot ? 'Для обновления нужно снова открыть доступ к отчёту.' : 'Войди в Supabase и выбери организацию своего проекта.')
+          : usageStatus === 'pending' ? 'Отчёт уже загружается.' : 'Отчёт пока недоступен. Проверь доступ к квоте организации.'}</p>}
+        <div className="cloud-actions">
+          {snapshot && <button className="button secondary small" type="button" disabled={usageStatus === 'loading'} onClick={() => fetchQuota('refresh')}>Обновить квоту</button>}
+          {(!snapshot || usageStatus === 'connect' || usageStatus === 'unavailable') &&
+            <button type="button" className="button secondary small" disabled={usageStatus === 'loading'}
+              onClick={() => fetchQuota('connect')}>Подключить Supabase</button>}
+        </div>
+      </section>}
       {used !== undefined && <dl>
         <dt>Вложения InLife</dt><dd>{size(used)} · {number.format(count)} объектов</dd>
         {known && <><dt>Остаток по лимиту InLife</dt><dd>{size(Math.max(0, quota - used))}</dd></>}
@@ -136,7 +232,7 @@ export function StorageUsage({ ownerId, active }: { ownerId?: string; active: bo
           try { localStorage.setItem(profileKey, next) } catch { }
         }} />
       </label>
-      <p>В этот расчёт входят только файлы твоего аккаунта InLife. Общую квоту организации смотри в Supabase.</p>
+      <p>В этот расчёт входят файлы твоего аккаунта InLife.</p>
       {database ? <>
         <dl>
           <dt>База PostgreSQL</dt><dd>{size(database.database_bytes)}</dd>
@@ -149,9 +245,7 @@ export function StorageUsage({ ownerId, active }: { ownerId?: string; active: bo
           {busy ? 'Считаем…' : 'Обновить'}
         </button>
         {dashboard && <>
-          {nativeQuota ? <button type="button" className="button secondary small"
-            onClick={() => nativeQuota.postMessage('inlife:supabase-usage:' + project)}>Расход квоты</button>
-            : <a className="button ghost small" href={quotaUrl} target="_blank" rel="noopener noreferrer">Расход квоты</a>}
+          {!nativeQuota && <a className="button ghost small" href={quotaUrl} target="_blank" rel="noopener noreferrer">Полная квота Supabase</a>}
           <a className="button ghost small" href={dashboard + '/observability/database'} target="_blank" rel="noopener noreferrer">Диск и Disk IO</a>
         </>}
       </div>
