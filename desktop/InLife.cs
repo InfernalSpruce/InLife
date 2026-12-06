@@ -34,6 +34,7 @@ internal sealed class InLifeWindow : Form
     private int startupPhase;
     private bool downloading;
     private string stagedUpdate;
+    private Form usageWindow;
     private readonly BuildinConnection buildin = new BuildinConnection();
 
     [STAThread]
@@ -110,7 +111,8 @@ internal sealed class InLifeWindow : Form
                     if (!smoke)
                     {
                         await web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
-                            "window.inlifePortableUpdates = location.origin === 'https://inlife.example'");
+                            "window.inlifePortableUpdates = location.origin === 'https://inlife.example';" +
+                            "window.inlifeSupabaseUsage = window.inlifePortableUpdates;");
                         web.CoreWebView2.WebMessageReceived += ReceiveUpdate;
                     }
                     if (smoke)
@@ -195,6 +197,12 @@ internal sealed class InLifeWindow : Form
         string value;
         try { value = message.TryGetWebMessageAsString(); }
         catch (ArgumentException) { return; }
+        var usage = Regex.Match(value, @"\Ainlife:supabase-usage:([a-z0-9]{20})\z");
+        if (usage.Success)
+        {
+            ShowSupabaseUsage(usage.Groups[1].Value);
+            return;
+        }
         if (value.StartsWith("inlife:buildin:", StringComparison.Ordinal))
         {
             await ReceiveBuildin(value.Substring("inlife:buildin:".Length));
@@ -223,6 +231,74 @@ internal sealed class InLifeWindow : Form
     private void ReportUpdate(string stage)
     {
         if (!IsDisposed && web.CoreWebView2 != null) web.CoreWebView2.PostWebMessageAsString("inlife:update:" + stage);
+    }
+
+    private void ShowSupabaseUsage(string project)
+    {
+        if (usageWindow != null && !usageWindow.IsDisposed)
+        {
+            usageWindow.Activate();
+            return;
+        }
+        var url = "https://supabase.com/dashboard/org/_/usage?projectRef=" + project;
+        var window = new Form { Text = "Квота проекта · Supabase", StartPosition = FormStartPosition.CenterParent,
+            Size = new Size(1080, 770), MinimumSize = new Size(465, 420), ShowInTaskbar = false };
+        usageWindow = window;
+        var view = new WebView2 { Dock = DockStyle.Fill };
+        var toolbar = new Panel { Dock = DockStyle.Top, Height = 38 };
+        var locationLabel = new Label { Text = "supabase.com", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 0, 0) };
+        var external = new Button { Text = "Открыть в браузере", Width = 158, Dock = DockStyle.Right };
+        external.Click += delegate { OpenExternal(url); };
+        toolbar.Controls.Add(locationLabel);
+        toolbar.Controls.Add(external);
+        window.Controls.Add(view);
+        window.Controls.Add(toolbar);
+        window.Shown += async delegate
+        {
+            try
+            {
+                var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InLife", "SupabaseDashboard");
+                var environment = await CoreWebView2Environment.CreateAsync(null, profile);
+                if (window.IsDisposed) return;
+                await view.EnsureCoreWebView2Async(environment);
+                if (window.IsDisposed) return;
+                view.CoreWebView2.Settings.IsWebMessageEnabled = false;
+                view.CoreWebView2.Settings.AreHostObjectsAllowed = false;
+                view.CoreWebView2.Settings.AreDevToolsEnabled = false;
+                view.CoreWebView2.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs e)
+                {
+                    if (DashboardHost(e.Uri)) return;
+                    e.Cancel = true;
+                    if (e.IsUserInitiated) OpenExternal(e.Uri);
+                };
+                view.CoreWebView2.SourceChanged += delegate
+                {
+                    locationLabel.Text = view.Source == null ? "supabase.com" : view.Source.IdnHost;
+                };
+                view.CoreWebView2.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs e)
+                {
+                    e.Handled = true;
+                    if (e.IsUserInitiated && DashboardHost(e.Uri)) view.CoreWebView2.Navigate(e.Uri);
+                    else if (e.IsUserInitiated) OpenExternal(e.Uri);
+                };
+                view.CoreWebView2.Navigate(url);
+            }
+            catch
+            {
+                if (!window.IsDisposed) locationLabel.Text = "Не удалось открыть встроенный отчёт.";
+            }
+        };
+        window.FormClosed += delegate { usageWindow = null; window.Dispose(); };
+        window.Show(this);
+    }
+
+    private static bool DashboardHost(string address)
+    {
+        Uri uri;
+        if (!Uri.TryCreate(address, UriKind.Absolute, out uri) || uri.Scheme != "https" ||
+            !uri.IsDefaultPort || !String.IsNullOrEmpty(uri.UserInfo)) return false;
+        return uri.IdnHost == "supabase.com" || uri.IdnHost == "api.supabase.com" ||
+            uri.IdnHost == "github.com" || uri.IdnHost == "accounts.google.com";
     }
 
     private async System.Threading.Tasks.Task ReceiveBuildin(string value)

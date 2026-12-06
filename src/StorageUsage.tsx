@@ -23,6 +23,9 @@ export function StorageUsage({ ownerId, active }: { ownerId?: string; active: bo
   const cache = useRef<{ ownerId: string; updated: number; refresh: number } | undefined>(undefined)
   const project = cloudProjectUrl && new URL(cloudProjectUrl).hostname.match(/^([a-z0-9]+)\.supabase\.co$/)?.[1]
   const dashboard = project ? 'https://supabase.com/dashboard/project/' + project : ''
+  const quotaUrl = project ? 'https://supabase.com/dashboard/org/_/usage?projectRef=' + encodeURIComponent(project) : ''
+  const host = window as Window & { inlifeSupabaseUsage?: boolean; chrome?: { webview?: { postMessage: (value: string) => void } } }
+  const nativeQuota = host.inlifeSupabaseUsage === true ? host.chrome?.webview : undefined
   const profileKey = 'inlife:storage-limit:' + (cloudProjectUrl ?? '') + ':' + (ownerId ?? '')
   useLayoutEffect(() => {
     const button = trigger.current
@@ -146,7 +149,9 @@ export function StorageUsage({ ownerId, active }: { ownerId?: string; active: bo
           {busy ? 'Считаем…' : 'Обновить'}
         </button>
         {dashboard && <>
-          <a className="button ghost small" href="https://supabase.com/dashboard/org/_/usage" target="_blank" rel="noopener noreferrer">Квота организации</a>
+          {nativeQuota ? <button type="button" className="button secondary small"
+            onClick={() => nativeQuota.postMessage('inlife:supabase-usage:' + project)}>Расход квоты</button>
+            : <a className="button ghost small" href={quotaUrl} target="_blank" rel="noopener noreferrer">Расход квоты</a>}
           <a className="button ghost small" href={dashboard + '/observability/database'} target="_blank" rel="noopener noreferrer">Диск и Disk IO</a>
         </>}
       </div>
