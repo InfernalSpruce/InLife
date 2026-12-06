@@ -25,7 +25,8 @@ internal sealed class BuildinConnection
     private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
     private readonly HttpClient http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(35), MaxResponseContentBufferSize = 16 * 1024 * 1024 };
-    private readonly SemaphoreSlim gate = new SemaphoreSlim(1);
+    private readonly SemaphoreSlim gate = new SemaphoreSlim(4);
+    private readonly SemaphoreSlim refreshGate = new SemaphoreSlim(1);
     private string token, refresh, client, session, redirect;
     private HashSet<string> available;
     private string protocol = "2025-03-26";
@@ -33,7 +34,7 @@ internal sealed class BuildinConnection
 
     internal async Task<object> Execute(string action, Dictionary<string, object> args)
     {
-        if (!await gate.WaitAsync(0)) throw new InvalidOperationException("Дождитесь ответа Buildin.");
+        await gate.WaitAsync();
         try
         {
             if (action == "connect")
@@ -147,23 +148,39 @@ internal sealed class BuildinConnection
 
     private async Task<object> Rpc(string method, object parameters, bool notice = false)
     {
-        var id = ++sequence;
+        var id = Interlocked.Increment(ref sequence);
         var body = new Dictionary<string, object> { { "jsonrpc", "2.0" }, { "method", method }, { "params", parameters } };
         if (!notice) body.Add("id", id);
-        for (int attempt = 0; attempt < 2; attempt++)
+        bool refreshed = false;
+        for (int attempt = 0; attempt < 4; attempt++)
         using (var request = new HttpRequestMessage(HttpMethod.Post, Server))
         {
             request.Content = Json(body);
-            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            var requestToken = token;
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", requestToken);
             request.Headers.Accept.ParseAdd("application/json");
             request.Headers.Accept.ParseAdd("text/event-stream");
             request.Headers.Add("MCP-Protocol-Version", protocol);
             if (session != null) request.Headers.Add("Mcp-Session-Id", session);
             using (var response = await http.SendAsync(request))
             {
-                if (response.StatusCode == HttpStatusCode.Unauthorized && attempt == 0 && refresh != null)
+                if ((int)response.StatusCode == 429 && attempt < 3)
                 {
-                    await Token(new Dictionary<string, string> { {"grant_type", "refresh_token"}, {"refresh_token", refresh} });
+                    var retry = response.Headers.RetryAfter;
+                    var wait = retry != null && retry.Delta.HasValue ? retry.Delta.Value.TotalMilliseconds : 750 * (attempt + 1);
+                    await Task.Delay((int)Math.Min(5000, Math.Max(250, wait)));
+                    continue;
+                }
+                if (response.StatusCode == HttpStatusCode.Unauthorized && !refreshed && refresh != null)
+                {
+                    refreshed = true;
+                    await refreshGate.WaitAsync();
+                    try
+                    {
+                        if (token == requestToken)
+                            await Token(new Dictionary<string, string> { {"grant_type", "refresh_token"}, {"refresh_token", refresh} });
+                    }
+                    finally { refreshGate.Release(); }
                     continue;
                 }
                 if (!response.IsSuccessStatusCode) throw new InvalidOperationException("Buildin вернул HTTP " + (int)response.StatusCode + ".");

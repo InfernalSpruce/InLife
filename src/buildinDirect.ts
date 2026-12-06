@@ -38,12 +38,13 @@ async function call(action: string, args: Dict = {}): Promise<Dict> {
   })
 }
 
-async function remaining(action: string, args: Dict, initial?: Dict): Promise<Dict[]> {
+async function remaining(action: string, args: Dict, initial?: Dict, received?: (count: number) => void): Promise<Dict[]> {
   const all: Dict[] = []
   const cursors = new Set<string>()
   let current = initial ?? await call(action, { ...args, page_size: 100 })
   while (true) {
     all.push(...entries(current.results))
+    received?.(all.length)
     if (current.has_more !== true) return all
     const cursor = text(current.next_cursor)
     if (!cursor || cursors.has(cursor)) throw new Error('Buildin вернул некорректный курсор. Импорт остановлен.')
@@ -118,7 +119,9 @@ function viewOf(raw: Dict, index: number, dates: Field[]): TableView {
   }
 }
 
-export async function readBuildinSelection(source: BuildinSource, ids: Set<string>, progress: (message: string) => void): Promise<BuildinArchive> {
+export type BuildinProgress = { label: string; done?: number; total?: number }
+
+export async function readBuildinSelection(source: BuildinSource, ids: Set<string>, progress: (status: BuildinProgress) => void): Promise<BuildinArchive> {
   const pages = new Map<string, Page>()
   const databases = new Map<string, Database>()
   const rawIds = new Map<string, Promise<string>>()
@@ -195,8 +198,7 @@ export async function readBuildinSelection(source: BuildinSource, ids: Set<strin
     const name = title(raw.title) || title(props.find(item => item.type === 'title')?.title) || fallback || 'Без названия'
     const entry: Page = { id: await mapId(id), parentId, title: name, icon: icon(raw), cover: cover(raw), blocks: [], databaseIds: [] }
     pages.set(id, entry)
-    progress('Читаем страницы · ' + pages.size + ' · базы ' + databases.size)
-    entry.blocks = await blocks(id, entry.id)
+    if (!record || record.has_children !== false) entry.blocks = await blocks(id, entry.id)
   }
 
   async function database(id: string, parentId: string, fallback: string): Promise<string> {
@@ -217,15 +219,22 @@ export async function readBuildinSelection(source: BuildinSource, ids: Set<strin
     const entry: Database = { id: internal, name: title(raw.title) || fallback || 'Таблица', fields, rows: [],
       titleFieldName: schema.find(item => item.value.type === 'title')?.name }
     databases.set(id, entry)
-    const views = await remaining('buildin_list_database_views', { database_id: id })
+    progress({ label: 'Читаем виды и записи · ' + entry.name })
+    const [views, records] = await Promise.all([
+      remaining('buildin_list_database_views', { database_id: id }),
+      remaining('buildin_query_database', { database_id: id }, undefined,
+        count => progress({ label: entry.name + ' · получено записей: ' + count })),
+    ])
     entry.views = views.map((view, i) => viewOf(view, i, fields.filter(field => field.kind === 'date')))
     if (views.some(view => view.filter)) warnings.add('Условия фильтров Buildin в этом выпуске требуют ручной настройки.')
-    const records = await remaining('buildin_query_database', { database_id: id })
-    for (const record of records) {
+    let completed = 0
+    progress({ label: 'Переносим записи · ' + entry.name, done: completed, total: records.length })
+    for (let offset = 0; offset < records.length; offset += 4) {
+      const batch = await Promise.allSettled(records.slice(offset, offset + 4).map(async record => {
       const recordId = sourceId(record.id)
-      if (!validId(recordId) || record.in_trash === true) continue
+      if (!validId(recordId) || record.in_trash === true) return
       await page(recordId, parentId, '', record)
-      if (!pages.has(recordId)) continue
+      if (!pages.has(recordId)) return
       const cells: Record<string, Cell> = {}
       for (const field of fields) {
         const value = asObject(asObject(record.properties)[field.name])
@@ -250,13 +259,20 @@ export async function readBuildinSelection(source: BuildinSource, ids: Set<strin
         } else if (typeof cell === 'boolean' || typeof cell === 'number') cells[field.id] = cell
         else if (cell != null) cells[field.id] = title(cell)
       }
-      entry.rows.push({ id: recordId, pageId: await mapId(recordId), cells })
+      return { id: recordId, pageId: await mapId(recordId), cells }
+      }))
+      for (const item of batch) {
+        if (item.status === 'rejected') throw item.reason
+        if (item.value) entry.rows.push(item.value)
+      }
+      completed += batch.length
+      progress({ label: 'Переносим записи · ' + entry.name, done: completed, total: records.length })
     }
     return internal
   }
 
-  for (const root of source.roots) {
-    if (!ids.has(root.id)) continue
+  for (const root of source.roots.filter(item => ids.has(item.id))) {
+    progress({ label: 'Читаем · ' + root.name })
     if (root.database) {
       const hostId = await stableId('database-host:' + root.id)
       const databaseId = await database(root.id, hostId, root.name)

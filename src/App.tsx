@@ -264,7 +264,8 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
 }) {
   const copy = isCopyScope(scope)
   const { data, change, status, error, recovered, dismissRecovery, readRecovery, retry, settle } = useWorkspace(scope, spaceId)
-  const updates = useAppUpdates(async () => (await settle()) !== 'failed')
+  const [importBusy, setImportBusy] = useState(false)
+  const updates = useAppUpdates(async () => !importBusy && (await settle()) !== 'failed')
   const lastPageKey = 'listva:last-page:' + workspaceKey(scope, spaceId)
   const tabsKey = lastPageKey + ':tabs'
   function hashPage() {
@@ -301,6 +302,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
   }, [pendingSpace, spaceId, status, clearPendingSpace])
   async function goToSpace(id: string) {
     if (id === spaceId || switching) return
+    if (importBusy) { setSwitchError('Дождись завершения импорта, чтобы переключить пространство.'); return }
     setSwitchError('')
     setSwitching(true)
     try {
@@ -369,7 +371,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
   const [mobileMenu, setMobileMenu] = useState(false)
   const [mobileTabs, setMobileTabs] = useState(false)
   const [cloudDialog, setCloudDialog] = useState(false)
-  const [storageUsage, setStorageUsage] = useState(false)
+  const [settingsShown, setSettingsShown] = useState(false)
   useEffect(() => {
     try {
       if (cloud && sessionStorage.getItem('inlife:show-cloud-sign-in') === '1') {
@@ -1027,19 +1029,13 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
       </div>
       {!session && !copy && <div className="sidebar-feedback"><FeedbackButton/></div>}
       <button type="button" className="button ghost small trash-button" popoverTarget="workspace-trash"><Trash2 size={16} /> Корзина</button>
-      <section id="workspace-settings" popover="auto" className="popup workspace-popover" aria-label="Настройки InLife">
-        <h2>Настройки «InLife»</h2>
-        <div className="settings-version"><span>Версия InLife {version}</span>{updates.available && <UpdateAction updates={updates}/>}</div>
-        {updates.message && <p role="status">{updates.message}</p>}
+      <section id="workspace-settings" popover="auto" className="popup workspace-popover" aria-label="Настройки InLife"
+        onToggle={event => setSettingsShown(event.newState === 'open')}>
         <button type="button" className="view-menu-item theme-menu-item" onClick={toggleTheme}>
           {theme === 'dark' ? <Moon size={16}/> : <Sun size={16}/>} <span>Тема оформления</span>
           <small>{theme === 'dark' ? 'Тёмная' : 'Светлая'}</small>
         </button>
-        <FeedbackButton settings />
-        <button type="button" className="view-menu-item" onClick={() => {
-          document.getElementById('workspace-settings')?.hidePopover()
-          setStorageUsage(true)
-        }}><Cloud size={16}/> Хранилище Supabase</button>
+        <div className="settings-section" role="group" aria-label="Данные">
         <button type="button" className="view-menu-item" disabled={!data} onClick={() => {
           document.getElementById('workspace-settings')?.hidePopover()
           setBackupOpen(true)
@@ -1051,6 +1047,11 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
         {!copy && <button type="button" className="view-menu-item" onClick={() => {
           document.getElementById('workspace-settings')?.hidePopover(); setImportOpen(true)
         }}><Upload size={16} /> Импорт Buildin</button>}
+        </div>
+        <div className="settings-section"><FeedbackButton settings /></div>
+        <StorageUsage key={session?.user.id ?? 'local'} ownerId={session?.user.id} active={settingsShown} />
+        <div className="settings-version"><span>Версия {version}</span>{updates.available && <UpdateAction updates={updates}/>}</div>
+        {updates.message && <p role="status">{updates.message}</p>}
       </section>
       <WorkspaceTrash pages={allPages} restore={id => restoreFromTrash([id])}/>
       <ResizeGrip className="sidebar-resize" label="Ширина левого меню" size={sidebarWidth} min={200} max={520}
@@ -1059,6 +1060,14 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
     <div className="main-shell" ref={mainShell}>
       <div className="workspace-chrome" data-export-control>
         <UpdateNotice updates={updates} />
+        {!copy && <BuildinImport scope={scope} ready={Boolean(data)} open={importOpen}
+          onOpenChange={setImportOpen} onBusyChange={setImportBusy}
+          merge={async (archives, repairDates) => {
+            change(current => archives.reduce((next, archive) => mergeBuildinWorkspace(next, archive, repairDates), current))
+            const result = await settle()
+            if (result === 'failed') throw new Error('Импортированные страницы пока не удалось сохранить.')
+            if (result === 'device' && session) throw new Error('Импорт сохранён на устройстве. Облако ответит позже.')
+          }} />}
         <div className="workspace-tabs" id="workspace-tabs" data-mobile-open={mobileTabs} data-export-control>
           <div className="workspace-tab-list" role="group" aria-label="Открытые вкладки">{tabs.map(tab => {
             const tabPage = pageMap.get(tab.pageId) ?? (tab.id === activeTab ? page : undefined)
@@ -1230,16 +1239,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
         openPage(first)
         setPageNotice(missing ? 'Импорт завершён. Не найдено вложений: ' + missing + '.' : 'Импорт завершён.')
       }}/> }
-    {importOpen && <BuildinImport scope={scope} ready={Boolean(data)}
-      close={() => setImportOpen(false)}
-      merge={async (archives, repairDates) => {
-        change(current => archives.reduce((next, archive) => mergeBuildinWorkspace(next, archive, repairDates), current))
-        const result = await settle()
-        if (result === 'failed') throw new Error('Импортированные страницы пока не удалось сохранить.')
-        if (result === 'device' && session) throw new Error('Импорт сохранён на устройстве. Облако ответит позже.')
-      }} />}
     {cloudDialog && <CloudDialog session={session} status={status} sync={retry} syncError={error} readRecovery={readRecovery} settle={async () => (await settle()) !== 'failed'} close={() => setCloudDialog(false)} />}
-    {storageUsage && <StorageUsage ownerId={session?.user.id} close={() => setStorageUsage(false)} />}
     {updates.notes && <UpdateNotes release={updates.notes} close={() => updates.setNotes(null)} />}
   </div>
 }

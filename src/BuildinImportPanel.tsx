@@ -1,22 +1,28 @@
 import { useEffect, useState } from 'react'
 import { X } from 'lucide-react'
 import { buildinSpaceId, mergeBuildinWorkspace, readBuildinArchive, uploadBuildinFiles, type BuildinArchive } from './buildinImport'
-import { connectBuildin, hasDirectBuildin, readBuildinSelection, type BuildinSource } from './buildinDirect'
+import { connectBuildin, hasDirectBuildin, readBuildinSelection, type BuildinProgress, type BuildinSource } from './buildinDirect'
 import { createSpace, listSpaces, readCloudSpace, saveCloudSpace, workspaceKey } from './spaces'
 import { isLocalScope, readLocal, writeLocal } from './storage'
 import type { CachedWorkspace, Workspace } from './model'
 
 const empty: Workspace = { schema: 1, pages: [], databases: [] }
 
-export function BuildinImport({ scope, ready, merge, close }: {
+export function BuildinImport({ scope, ready, merge, open, onOpenChange, onBusyChange }: {
   scope: string
   ready: boolean
   merge: (archives: BuildinArchive[], repairDates: boolean) => Promise<void>
-  close: () => void
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onBusyChange: (busy: boolean) => void
 }) {
   const [dialog, setDialog] = useState<HTMLDialogElement | null>(null)
-  useEffect(() => { if (dialog && !dialog.open) dialog.showModal() }, [dialog])
-  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (open && dialog && !dialog.open) dialog.showModal()
+    if (!open && dialog?.open) dialog.close()
+  }, [dialog, open])
+  const [busy, setWorking] = useState(false)
+  const [progress, setProgress] = useState<BuildinProgress>()
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [inputs, setInputs] = useState<{ archive: BuildinArchive; file?: File; name: string }[]>([])
@@ -26,6 +32,11 @@ export function BuildinImport({ scope, ready, merge, close }: {
   const [separate, setSeparate] = useState(false)
   const [repairDates, setRepairDates] = useState(false)
   const local = isLocalScope(scope)
+
+  function setBusy(value: boolean) {
+    setWorking(value)
+    onBusyChange(value)
+  }
 
   async function connect() {
     setBusy(true)
@@ -46,7 +57,8 @@ export function BuildinImport({ scope, ready, merge, close }: {
     setError('')
     setMessage('Читаем выбранные страницы…')
     try {
-      const archive = await readBuildinSelection(source, roots, setMessage)
+      setProgress({ label: 'Читаем выбранные страницы…' })
+      const archive = await readBuildinSelection(source, roots, setProgress)
       setInputs(items => [...items, { archive, name: source.name }])
       setSelected(items => [...items, true])
       setSource(undefined)
@@ -54,7 +66,7 @@ export function BuildinImport({ scope, ready, merge, close }: {
     } catch (reason) {
       setMessage('')
       setError(reason instanceof Error ? reason.message : 'Не удалось прочитать пространство.')
-    } finally { setBusy(false) }
+    } finally { setProgress(undefined); setBusy(false) }
   }
 
   async function importSelected() {
@@ -64,13 +76,18 @@ export function BuildinImport({ scope, ready, merge, close }: {
     setMessage('')
     setError('')
     let saved = 0
+    let filesDone = 0
+    const total = chosen.reduce((count, item) => count + (item.file ? item.archive.attachments.length : 0), 0)
+    const steps = total + (separate ? chosen.length : 1)
+    setProgress({ label: 'Импортируем выбранное', done: 0, total: steps })
     try {
       const spaces = separate ? await listSpaces(local) : []
       for (const { archive, file, name: sourceName } of chosen) {
         if (file) {
           setMessage('Проверяем вложения: ' + sourceName)
           await uploadBuildinFiles(scope, { archive, file },
-            (done, total) => setMessage(sourceName + ' · вложения ' + done + ' из ' + total))
+            done => setProgress({ label: 'Сохраняем файлы · ' + sourceName, done: saved + filesDone + done, total: steps }))
+          filesDone += archive.attachments.length
         }
         if (!separate) continue
         const id = await buildinSpaceId(archive)
@@ -95,22 +112,37 @@ export function BuildinImport({ scope, ready, merge, close }: {
           }
         }
         saved++
+        setProgress({ label: 'Сохраняем пространства', done: filesDone + saved, total: steps })
       }
       if (!separate) await merge(chosen.map(item => item.archive), repairDates)
-      const total = chosen.reduce((count, item) => count + item.archive.pages.length, 0)
-      setMessage('Импорт завершён. Проверено страниц: ' + total + (separate ? '. Пространств обработано: ' + saved : '') + '.')
+      const pages = chosen.reduce((count, item) => count + item.archive.pages.length, 0)
+      setMessage('Импорт завершён. Проверено страниц: ' + pages + (separate ? '. Пространств обработано: ' + saved : '') + '.')
     } catch (reason) {
       setError((saved ? 'Уже сохранено пространств: ' + saved + '. ' : '') +
         (reason instanceof Error ? reason.message : 'Импорт не завершился.'))
       setMessage('')
-    } finally { setBusy(false) }
+    } finally { setProgress(undefined); setBusy(false) }
   }
 
-  return <dialog ref={setDialog} className="cloud-dialog buildin-import" aria-labelledby="buildin-import-title"
-    onClose={close} onCancel={event => { if (busy) event.preventDefault() }}>
+  const bar = busy && <div className="buildin-progress">
+    <span role="status">{progress?.label || message || 'Импорт Buildin'}
+      {progress?.total ? ' · ' + progress.done + ' из ' + progress.total : ''}</span>
+    <progress aria-label="Прогресс импорта Buildin" max={progress?.total || undefined}
+      value={progress?.total ? progress.done : undefined} />
+  </div>
+  return <>
+    {!open && (busy || message || error) && <aside className="inlife-update" data-export-control>
+      {bar || <div role={error ? 'alert' : 'status'}>{error || message}</div>}
+      <button className="button ghost small" type="button" onClick={() => onOpenChange(true)}>Открыть импорт</button>
+      {!busy && <button className="icon-button" aria-label="Скрыть результат импорта" type="button" onClick={() => {
+        setMessage(''); setError('')
+      }}><X size={15}/></button>}
+    </aside>}
+    <dialog ref={setDialog} className="cloud-dialog buildin-import" aria-labelledby="buildin-import-title"
+    onClose={() => onOpenChange(false)}>
     <div className="dialog-top">
       <h2 id="buildin-import-title">Импорт Buildin</h2>
-      <button type="button" className="icon-button" disabled={busy} aria-label="Закрыть" onClick={() => dialog?.close()}>
+      <button type="button" className="icon-button" aria-label={busy ? 'Свернуть импорт' : 'Закрыть'} onClick={() => dialog?.close()}>
         <X size={20} aria-hidden="true" />
       </button>
     </div>
@@ -173,7 +205,9 @@ export function BuildinImport({ scope, ready, merge, close }: {
           onClick={() => void importSelected()}>Импортировать выбранное</button>
       </>}
     </>}
-    {message && <p role="status">{message}</p>}
+    {bar}
+    {busy && <button type="button" className="button ghost small" onClick={() => dialog?.close()}>Продолжить в фоне</button>}
+    {!busy && message && <p role="status">{message}</p>}
     {error && <p role="alert" className="error-text">{error}</p>}
-  </dialog>
+  </dialog></>
 }
