@@ -73,7 +73,7 @@ function Cards({ rows, pages, fields, view, scope, openPage, fieldValue, recordA
         if (event.target instanceof Element && !event.target.closest('button,a,input,select,textarea,label,[popover]')) openPage(row.pageId)
       }} data-orientation={view.cardOrientation ?? 'landscape'} data-fit={!!view.fitCardImage}>
       <div className="card-record-actions">{recordActions(row)}</div>
-      {showCover && <div className="gallery-preview">{page?.cover && <PageCoverPreview value={page.cover} />}</div>}
+      {showCover && <div className="gallery-preview">{page?.cover && <PageCoverPreview value={page.cover} position={page.coverPosition}/>}</div>}
       {!!image && <Cover key={image} value={image} scope={scope} />}
       <button className="view-record-title" onClick={() => openPage(row.pageId)}>
         {view.showIcons !== false && <Icon size={16} aria-hidden="true" />} {titleOf(page)}

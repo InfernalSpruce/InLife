@@ -31,7 +31,7 @@ export function rootBlocks(editor: NoteEditor, ids: string[]) {
   })
 }
 
-export function useBlockRange(editor: NoteEditor, owner: string) {
+export function useBlockRange(editor: NoteEditor, owner: string, onMobilePaint?: (ids: string[]) => void) {
   const selected = useRef<string[]>([])
   const paint = useCallback(
     (ids: string[], wholePage = false) => {
@@ -51,8 +51,9 @@ export function useBlockRange(editor: NoteEditor, owner: string) {
             ?.classList.toggle('whole-block-selected', next.has(id))
       }
       selected.current = ids
+      onMobilePaint?.(ids)
     },
-    [editor],
+    [editor, onMobilePaint],
   )
 
   useEffect(() => {
@@ -111,6 +112,7 @@ export function useBlockRange(editor: NoteEditor, owner: string) {
         const target = event.target
         if (!(target instanceof Element)) return
         if (target.closest('[data-block-owner]')?.getAttribute('data-block-owner') === owner) return
+        if (onMobilePaint) return
         paint([])
         if (
           event.button !== 0 ||
@@ -189,7 +191,7 @@ export function useBlockRange(editor: NoteEditor, owner: string) {
       controller.abort()
       end()
     }
-  }, [editor, owner, paint])
+  }, [editor, owner, paint, onMobilePaint])
 
   return { selected, paint }
 }

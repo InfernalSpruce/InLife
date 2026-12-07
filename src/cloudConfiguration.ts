@@ -1,10 +1,13 @@
 const configKey = 'inlife:cloud-project'
+export const isNativeAndroid = typeof navigator !== 'undefined' && /\bInLifeAndroid\/1\b/.test(navigator.userAgent)
 
 export function validateCloudProject(rawUrl: string, key: string) {
-  const url = new URL(rawUrl.trim())
+  let url: URL
+  const invalidUrl = 'Вставьте Project URL из Supabase. Он заканчивается на .supabase.co.'
+  try { url = new URL(rawUrl.trim()) } catch { throw new Error(invalidUrl) }
   if (url.protocol !== 'https:' || !/^[a-z0-9]+\.supabase\.co$/.test(url.hostname) ||
     url.port || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('Вставьте Project URL из Supabase. Он заканчивается на .supabase.co.')
+    throw new Error(invalidUrl)
   }
   if (!/^sb_publishable_[a-zA-Z0-9_-]+$/.test(key.trim())) {
     throw new Error('Выберите ключ Publishable, который начинается на sb_publishable_.')

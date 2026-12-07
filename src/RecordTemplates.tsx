@@ -117,7 +117,9 @@ function RecordTemplateDialog({ database, initial, existing, pages, scope, theme
       </div>
       <label className="template-default"><input type="checkbox" checked={makeDefault}
         onChange={event => setMakeDefault(event.target.checked)}/> Шаблон по умолчанию для этой базы</label>
-      <PageCover value={draft.cover} change={cover => patch({ cover })}/>
+      <PageCover value={draft.cover} position={draft.coverPosition}
+        change={cover => patch({ cover, coverPosition: cover === draft.cover ? draft.coverPosition : undefined })}
+        changePosition={coverPosition => patch({ coverPosition })}/>
       {!!fields.length && <section className="record-properties" aria-label="Поля шаблона">{fields.map(field => <div key={field.id} className="record-property">
         <span className="record-property-name"><span className="property-label">{field.name}</span></span>
         {renderCell(field, draft, value => setDraft(previous => ({ ...previous, cells: { ...previous.cells, [field.id]: value } })))}

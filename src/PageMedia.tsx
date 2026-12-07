@@ -1,8 +1,9 @@
 import { DismissibleDialog } from './DismissibleDialog'
-import { useContext, createContext, useEffect, useRef, useState, type FormEvent } from 'react'
-import { ImagePlus, X } from 'lucide-react'
+import { useContext, createContext, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react'
+import { ImagePlus, Move, X } from 'lucide-react'
 import { coverPresets } from './coverPresets'
 import { resolveFile, uploadFile } from './storage'
+import type { CoverPosition } from './model'
 
 export const MediaScope = createContext('local')
 
@@ -54,8 +55,22 @@ export function ImageSourceForm({ choose, mode = 'both' }: { choose: (value: str
   </div>
 }
 
-export function PageCover({ value, change }: { value?: string; change: (value?: string) => void }) {
+function percent(value?: number) {
+  return Number.isFinite(value) ? Math.min(100, Math.max(0, value!)) : 50
+}
+
+function coverStyle(position?: CoverPosition) {
+  return { '--cover-position': percent(position?.x) + '% ' + percent(position?.y) + '%' } as CSSProperties
+}
+
+export function PageCover({ value, position, change, changePosition, readOnly = false }: {
+  value?: string; position?: CoverPosition; change: (value?: string) => void
+  changePosition?: (position: CoverPosition) => void; readOnly?: boolean
+}) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const image = useRef<HTMLDivElement>(null)
+  const [draft, setDraft] = useState<{ source: string; position: CoverPosition }>()
+  const drag = useRef<{ pointer: number; x: number; y: number; start: CoverPosition; overflowX: number; overflowY: number }>(undefined)
   const [tab, setTab] = useState<'gallery' | 'upload' | 'link'>('gallery')
   const scope = useContext(MediaScope)
   const historyKey = 'inlife-covers:' + scope
@@ -71,13 +86,64 @@ export function PageCover({ value, change }: { value?: string; change: (value?: 
     change(next); dialog.current?.close()
   }
   const cover = value?.startsWith('preset:') ? value.slice(7) : ''
-  return <div className={'page-cover-area' + (value ? ' has-cover' : '')}>
-    {value && <div className="page-cover" data-cover={cover || undefined}>
+  const adjusting = !!value && draft?.source === value && !readOnly
+  const current = adjusting ? draft?.position : position
+  function cancel() {
+    drag.current = undefined
+    setDraft(undefined)
+  }
+  return <div className={'page-cover-area' + (value ? ' has-cover' : '')} data-adjusting={adjusting || undefined} onKeyDown={event => {
+    if (adjusting && event.key === 'Escape') { event.preventDefault(); cancel() }
+  }}>
+    {value && <div ref={image} className="page-cover" data-cover={cover || undefined} data-adjusting={adjusting || undefined}
+      style={coverStyle(current)} tabIndex={adjusting ? 0 : undefined}
+      aria-label={adjusting ? 'Положение обложки. Используйте клавиши со стрелками' : undefined}
+      onPointerDown={event => {
+        if (!adjusting || event.button !== 0 || !current) return
+        const element = event.currentTarget
+        const img = element.querySelector('img')
+        if (!img?.naturalWidth || !img.naturalHeight) return
+        const { width, height } = img.getBoundingClientRect()
+        const scale = Math.max(width / img.naturalWidth, height / img.naturalHeight)
+        drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, start: current,
+          overflowX: img.naturalWidth * scale - width, overflowY: img.naturalHeight * scale - height }
+        element.setPointerCapture(event.pointerId)
+      }}
+      onPointerMove={event => {
+        const active = drag.current
+        if (!adjusting || !active || active.pointer !== event.pointerId) return
+        const x = active.overflowX > .5 ? percent(active.start.x - 100 * (event.clientX - active.x) / active.overflowX) : active.start.x
+        const y = active.overflowY > .5 ? percent(active.start.y - 100 * (event.clientY - active.y) / active.overflowY) : active.start.y
+        setDraft({ source: value, position: { x, y } })
+      }}
+      onLostPointerCapture={() => { drag.current = undefined }}
+      onKeyDown={event => {
+        if (!adjusting || !current) return
+        const direction = { ArrowLeft: [5, 0], ArrowRight: [-5, 0], ArrowUp: [0, 5], ArrowDown: [0, -5] }[event.key]
+        if (!direction) return
+        event.preventDefault()
+        setDraft({ source: value, position: { x: percent(current.x + direction[0]), y: percent(current.y + direction[1]) } })
+      }}>
       {!cover && <ImageAsset source={value} className="cover-image" />}
     </div>}
+    {!readOnly && <div className="cover-actions" data-export-control>
+    {adjusting ? <>
+      <button type="button" className="button secondary small cover-button" onClick={cancel}>Отмена</button>
+      <button type="button" className="button primary small cover-apply" onClick={() => {
+        if (current) changePosition?.(current)
+        cancel()
+      }}>Применить</button>
+    </> : <>
     <button type="button" className="button secondary small cover-button" onClick={() => { setTab('gallery'); dialog.current?.showModal() }}>
       <ImagePlus size={15} aria-hidden="true" /> {value ? 'Изменить обложку' : 'Добавить обложку'}
     </button>
+    {value && !cover && changePosition && <button type="button" className="button secondary small cover-button" onClick={() => {
+      setDraft({ source: value, position: { x: percent(position?.x), y: percent(position?.y) } })
+      requestAnimationFrame(() => image.current?.focus({ preventScroll: true }))
+    }}><Move size={15} aria-hidden="true"/> Положение</button>}
+    </>}
+    </div>}
+    {!readOnly && (
     <DismissibleDialog ref={dialog} className="cloud-dialog cover-dialog" aria-label="Обложка страницы">
       <div className="dialog-top"><h2>Обложка страницы</h2><button type="button" className="icon-button" aria-label="Закрыть" onClick={() => dialog.current?.close()}><X size={18} /></button></div>
       <div className="media-tabs">
@@ -97,12 +163,12 @@ export function PageCover({ value, change }: { value?: string; change: (value?: 
             onClick={() => choose(item)}><ImageAsset source={item} className="cover-image" /></button>)}</div>
         </section>}
       </>}
-    </DismissibleDialog>
+    </DismissibleDialog>)}
   </div>
 }
 
-export function PageCoverPreview({ value }: { value: string }) {
-  return <div className="link-card-cover" data-cover={value.startsWith('preset:') ? value.slice(7) : undefined}>
+export function PageCoverPreview({ value, position }: { value: string; position?: CoverPosition }) {
+  return <div className="link-card-cover" style={coverStyle(position)} data-cover={value.startsWith('preset:') ? value.slice(7) : undefined}>
     {!value.startsWith('preset:') && <ImageAsset source={value} className="cover-image" />}
   </div>
 }

@@ -1,17 +1,29 @@
 import { cloud } from './storage'
+import { cloudDeadline, cloudReadTimeout } from './cloudConnection'
 import type { Workspace } from './model'
 import { defaultPresentation, publishedDocument, SHARE_VISIBILITY_VERSION, type Presentation } from './sharedDocument'
 
 export async function refreshPublications(space: string, workspace: Workspace, revision: number) {
   if (!cloud) return
-  const signal = AbortSignal.timeout(8_000)
   const columns = 'token,page_id,include_children,presentation:document->presentation,revision:document->revision,sync_id:document->>syncId,visibility_version:document->visibilityVersion'
-  const { data: shares, error } = await cloud.from('inlife_page_shares')
-    .select(columns)
-    .eq('space_id', space).abortSignal(signal)
-  if (error) throw error
   const table = cloud.from('inlife_page_shares')
-  await Promise.all(shares.map(async share => {
+  const listing = cloudDeadline(cloudReadTimeout)
+  const { data, error } = await Promise.resolve(table.select(columns)
+    .eq('space_id', space).abortSignal(listing.signal)).finally(listing.dispose)
+  if (error) throw error
+  const shares = data
+  const outdated = shares.filter(share => Number(share.revision ?? 0) <= revision &&
+    (Number(share.revision ?? 0) !== revision || Number(share.visibility_version) !== SHARE_VISIBILITY_VERSION))
+  for (let offset = 0; offset < outdated.length; offset += 2) {
+    const deadline = cloudDeadline(cloudReadTimeout)
+    try {
+      const results = await Promise.allSettled(outdated.slice(offset, offset + 2).map(share => updateShare(share, deadline.signal)))
+      const failed = results.find(result => result.status === 'rejected')
+      if (failed) throw failed.reason
+    } finally { deadline.dispose() }
+  }
+
+  async function updateShare(share: typeof shares[number], signal: AbortSignal) {
     let current = share
     for (let attempt = 0; attempt < 3; attempt++) {
       const published = Number(current.revision ?? 0)
@@ -30,5 +42,5 @@ export async function refreshPublications(space: string, workspace: Workspace, r
       current = latest.data
     }
     throw new Error('Публикация изменилась во время синхронизации.')
-  }))
+  }
 }

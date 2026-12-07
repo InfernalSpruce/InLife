@@ -3,7 +3,8 @@ param(
   [Parameter(Mandatory)][string]$Platform,
   [string]$WebDist = (Join-Path $PSScriptRoot '../dist'),
   [string]$SiteUrl = 'https://inlife-notes.vercel.app/',
-  [string]$Output = (Join-Path $PSScriptRoot 'release/InLife-Android.apk')
+  [string]$Output = (Join-Path $PSScriptRoot 'release/InLife-Android.apk'),
+  [switch]$PreferBundled
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,11 +19,15 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'res') -Destination $stage -Recu
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'AndroidManifest.xml'),(Join-Path $PSScriptRoot 'MainActivity.java') -Destination $stage
 $activityFile = Join-Path $stage 'MainActivity.java'
 $activity = [IO.File]::ReadAllText($activityFile)
+if ($PreferBundled) { $activity = $activity.Replace('PREFER_BUNDLED_SITE = false', 'PREFER_BUNDLED_SITE = true') }
+$webVersion = [IO.File]::ReadAllText((Join-Path $WebDist 'inlife-version.txt')).Trim()
+if ($webVersion -notmatch '^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$') { throw 'Invalid bundled InLife version.' }
+$activity = $activity.Replace('INLIFE_BUNDLED_VERSION', $webVersion)
 [IO.File]::WriteAllText($activityFile, $activity.Replace('inlife-notes.vercel.app', ([Uri]$origin).IdnHost))
 $assets = Join-Path $stage 'assets'
 $site = Join-Path $assets 'site'
 New-Item -ItemType Directory -Force -Path $site | Out-Null
-foreach ($name in @('index.html', 'inlife-startup.css', 'assets', 'twemoji', 'twemoji-license.txt', 'guide-examples', 'inlife-mark.svg', 'google-drive.webp', 'google-calendar.webp', 'figma-brand.svg', 'spotify-brand.svg', 'onedrive-brand.svg')) {
+foreach ($name in @('index.html', 'cloud-setup.sql', 'inlife-startup.css', 'assets', 'twemoji', 'twemoji-license.txt', 'guide-examples', 'inlife-mark.svg', 'google-drive.webp', 'google-calendar.webp', 'figma-brand.svg', 'spotify-brand.svg', 'onedrive-brand.svg')) {
   Copy-Item -LiteralPath (Join-Path $WebDist $name) -Destination $site -Recurse
 }
 node (Join-Path $PSScriptRoot '../scripts/android-security-headers.mjs') (Join-Path $site 'security-headers.txt')

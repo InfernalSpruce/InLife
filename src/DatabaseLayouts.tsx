@@ -132,7 +132,7 @@ export function StatusBoard({ rows, pages, openPage, showIcons, field, addRow, u
             dragged.current = { id: row.id, key }
           }} onDragEnd={clearDrag}>
             {view.cardPreview === 'cover' && pages.get(row.pageId)?.cover &&
-              <div className="board-preview"><PageCoverPreview value={pages.get(row.pageId)!.cover!} /></div>}
+              <div className="board-preview"><PageCoverPreview value={pages.get(row.pageId)!.cover!} position={pages.get(row.pageId)?.coverPosition}/></div>}
             <div className="card-record-actions">{recordActions(row)}</div>
             <RecordButton row={row} {...props} />
             <div className="board-card-fields" data-property-names={!!view.showPropertyNames}>

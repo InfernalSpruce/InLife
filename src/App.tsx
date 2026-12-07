@@ -20,6 +20,9 @@ import { StorageUsage } from './StorageUsage'
 import { Startup, WorkspaceBoundary } from './Startup'
 import { UpdateAction, UpdateNotice, UpdateNotes, useAppUpdates } from './AppUpdates'
 import { CloudSetup } from './CloudSetup'
+import { cloudSignInMessage } from './cloudConnection'
+import { MobileSidebarEdge, useMobileLayout } from './MobileBlockTools'
+import { isNativeAndroid, readCloudProject } from './cloudConfiguration'
 import { version } from '../package.json'
 import { blockPlacements } from './editorSchema'
 import { LinkDatabaseDialog } from './LinkDatabaseDialog'
@@ -160,16 +163,24 @@ function CloudDialog({ session, close, status, sync, readRecovery, syncError, se
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const [signingIn, setSigningIn] = useState(false)
+  const [slowSignIn, setSlowSignIn] = useState(false)
   const [changingPassword, setChangingPassword] = useState(false)
+  const [chooseProject, setChooseProject] = useState(false)
   const [dialog, setDialog] = useState<HTMLDialogElement | null>(null)
   useEffect(() => { if (dialog && !dialog.open) dialog.showModal() }, [dialog])
+  useEffect(() => {
+    if (!signingIn) return
+    const timer = window.setTimeout(() => setSlowSignIn(true), 8000)
+    return () => window.clearTimeout(timer)
+  }, [signingIn])
   return <dialog ref={setDialog} onClose={close} className="cloud-dialog" aria-labelledby="cloud-title">
     <div className="dialog-top">
       <div className="dialog-icon"><Cloud size={22} /></div>
       <button className="icon-button" aria-label="Закрыть" onClick={close}><X size={20} /></button>
     </div>
     <h2 id="cloud-title">Облачная синхронизация</h2>
-    {!cloud && <CloudSetup settle={settle} />}
+    {(!cloud || chooseProject) && <CloudSetup settle={settle} existing={chooseProject} back={chooseProject ? () => setChooseProject(false) : undefined} />}
     {cloud && session && <>
       <p>Вы вошли как <strong>{session.user.email}</strong>.</p>
       <p>Чтобы перенести заметки с устройства, откройте список пространств и выберите «Скопировать заметки с устройства».</p>
@@ -234,35 +245,48 @@ function CloudDialog({ session, close, status, sync, readRecovery, syncError, se
         } catch { setNotice('Не удалось прочитать резервную копию.') }
       }}>Скачать локальную копию правок</button>}
     </>}
-    {cloud && !session && <form onSubmit={async event => {
+    {cloud && !session && !chooseProject && <form onSubmit={async event => {
       event.preventDefault()
-      if (!cloud) return
+      if (!cloud || busy) return
       setBusy(true)
+      setSigningIn(true)
+      setSlowSignIn(false)
       setError('')
-      const { error } = await cloud.auth.signInWithPassword({ email: email.trim(), password })
-      setBusy(false)
-      if (error) {
+      try {
+        const { error } = await cloud.auth.signInWithPassword({ email: email.trim(), password })
+        if (!error) {
+          close()
+          return
+        }
         setError(error.code === 'invalid_credentials'
           ? 'Почта или пароль не подошли. Если «InLife» уже открыта в другом браузере, там можно проверить почту и сменить пароль.'
           : error.code === 'email_not_confirmed'
             ? 'Подтвердите почту для аккаунта «InLife» и повторите вход.'
-            : error.message)
-      } else {
-        close()
+            : cloudSignInMessage(error))
+      } catch {
+        setError('Не удалось завершить вход. Повторите попытку.')
+      } finally {
+        setSigningIn(false)
+        setSlowSignIn(false)
+        setBusy(false)
       }
     }}>
-      <p>Введите почту и пароль аккаунта, созданного для «InLife».</p>
+      <p>Введите почту и пароль InLife, которые используете на другом устройстве.</p>
+      {isNativeAndroid && <p className="cloud-connection-name">{readCloudProject()?.url.replace('https://', '') ?? 'Подключён проект InLife'}</p>}
       <label>Почта<input type="email" autoComplete="username" value={email} required onChange={event => setEmail(event.target.value)} /></label>
       <label>Пароль<input type="password" autoComplete="current-password" value={password} required onChange={event => setPassword(event.target.value)} /></label>
       <button className="button primary" disabled={busy}>{busy ? 'Вход…' : 'Войти'}</button>
+      {slowSignIn && <p role="status">Ждём ответ Supabase. Это может занять до минуты.</p>}
+      {isNativeAndroid && <button className="button secondary" type="button" disabled={busy}
+        onClick={() => { setError(''); setPassword(''); setChooseProject(true) }}>Подключить другой проект Supabase</button>}
     </form>}
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert" className="error-text">{error}</p>}
   </dialog>
 }
 
-function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPendingSpace, session, theme, toggleTheme }: {
-  scope: string; spaceId: string; switchSpace: (id: string, pending?: string) => void; pendingSpace?: string; clearPendingSpace: () => void; session: Session | null; theme: 'light' | 'dark'; toggleTheme: () => void
+function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPendingSpace, session, restoringSession, theme, toggleTheme }: {
+  restoringSession: boolean; scope: string; spaceId: string; switchSpace: (id: string, pending?: string) => void; pendingSpace?: string; clearPendingSpace: () => void; session: Session | null; theme: 'light' | 'dark'; toggleTheme: () => void
 }) {
   const copy = isCopyScope(scope)
   const { data, change, status, error, recovered, dismissRecovery, readRecovery, retry, settle } = useWorkspace(scope, spaceId)
@@ -372,6 +396,9 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
   }, [])
   const [mobileMenu, setMobileMenu] = useState(false)
   const [mobileTabs, setMobileTabs] = useState(false)
+  const mobile = useMobileLayout()
+  const [mobileBlocksSelected, setMobileBlocksSelected] = useState(false)
+  const [clearMobileSelection, setClearMobileSelection] = useState(0)
   const [cloudDialog, setCloudDialog] = useState(false)
   const [settingsShown, setSettingsShown] = useState(false)
   useEffect(() => {
@@ -666,6 +693,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
     if (template) {
       next.blocks = structuredClone(template.blocks).map(copyTree)
       next.cover = template.cover
+      next.coverPosition = template.coverPosition
     }
     const rowId = crypto.randomUUID()
     change(workspace => {
@@ -859,7 +887,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
                 if (fallback) openPage(fallback.id)
                 else closeTab(activeTab)
               }}>
-              <Editor key={activeTab + '/' + host.id} page={host} readOnly={!!exportMode} reveal={reveal?.pageId === host.id ? reveal : null} scope={scope} theme={exportMode ? 'light' : theme} onError={setFileError}
+              <Editor key={activeTab + '/' + host.id} page={host} readOnly={!!exportMode} onMobileSelection={setMobileBlocksSelected} clearMobileSelection={clearMobileSelection} reveal={reveal?.pageId === host.id ? reveal : null} scope={scope} theme={exportMode ? 'light' : theme} onError={setFileError}
                 createSubpage={() => addPage(host.id, false)}
                 createDatabase={layout => addDatabase(host.id, layout)}
                 linkablePages={pages.filter(item => item.id !== host.id)}
@@ -875,7 +903,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
     const placements = blockPlacements(host.blocks)
     const unlinked = pages.filter(item => item.parentId === host.id && !placements.pages.has(item.id))
     return <div className="main-shell">
-      {host.cover && <PageCover value={host.cover} change={() => {}}/>}
+      {host.cover && <PageCover value={host.cover} position={host.coverPosition} change={() => {}} readOnly/>}
       <main className={'content' + (host.fullWidth ? ' content-wide' : '') + (host.smallText ? ' content-small' : '') + (host.cover ? ' has-page-cover' : '')} data-page-font={host.font}>
         {renderHeading(host, mode)}
         {!!unlinked.length && <div className="children">{unlinked.map(item =>
@@ -940,6 +968,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
     style={{ '--sidebar-width': sidebarWidth + 'px', '--side-width': sideWidth + 'px' } as CSSProperties}>
     {mobileMenu && <button className="mobile-backdrop" aria-label="Закрыть меню" onClick={() => setMobileMenu(false)} />}
     <aside className={'sidebar' + (mobileMenu ? ' shown' : '')}>
+      {mobile && mobileMenu && <MobileSidebarEdge close={() => setMobileMenu(false)}/>}
       <div className="sidebar-top">
         {copy ? <div className="brand"><img className="brand-mark inlife-mark" src="/inlife-mark.svg" width="36" height="36" alt="" /><span><strong>InLife</strong><small>Локальная копия</small></span></div>
           : <SpacePicker local={!session} scope={scope} activeId={spaceId} ready={Boolean(data)} switching={switching} switchError={switchError}
@@ -1118,16 +1147,24 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
             <button type="button" className="icon-button mobile-tabs-toggle" aria-label="Вкладки"
               aria-controls="workspace-tabs" aria-expanded={mobileTabs} onClick={() => setMobileTabs(value => !value)}><PanelsTopLeft size={17}/></button>
             <ExportIndicator />
-            {page && <SharePageButton key={page.id} page={page} space={spaceId} enabled={!!session && !copy} settle={settle} />}
+            {page && !mobile && <SharePageButton key={page.id} page={page} space={spaceId} scope={scope} enabled={!!session && !copy} settle={settle} />}
             {copy ? <a className="button ghost small" href={location.pathname}>Основное пространство</a>
               : <button className="button ghost small sync-button" onClick={() => setCloudDialog(true)}>{session ? <Cloud size={17} /> : <CloudOff size={17} />}<span>{session ? syncLabels[status] : 'Войти'}</span></button>}
             {page && data && <>
-              <button className="icon-button favorite-button" aria-label={page.favorite ? 'Убрать из избранного' : 'Добавить в избранное'}
+              {!mobile && <button className="icon-button favorite-button" aria-label={page.favorite ? 'Убрать из избранного' : 'Добавить в избранное'}
                 aria-pressed={!!page.favorite} title={page.favorite ? 'Убрать из избранного' : 'Добавить в избранное'}
-                onClick={() => updatePage(page.id, item => ({ ...item, favorite: !item.favorite }))}><Star size={18} aria-hidden="true" /></button>
-              <details className="popover page-options" key={page.id}>
+                onClick={() => updatePage(page.id, item => ({ ...item, favorite: !item.favorite }))}><Star size={18} aria-hidden="true" /></button>}
+              {mobile && mobileBlocksSelected ? <button className="mobile-selection-done" type="button"
+                onClick={() => setClearMobileSelection(value => value + 1)}>Готово</button> : <details className="popover page-options" key={page.id}>
                 <summary className="icon-button" aria-label="Настройки страницы" title="Настройки страницы"><Ellipsis size={20} aria-hidden="true" /></summary>
                 <PageSettings page={page} fields={rowDatabase?.fields} moveTargets={moveTargets}
+                  mobileActions={mobile ? <>
+                    <button className="view-menu-item" type="button" aria-pressed={!!page.favorite}
+                      onClick={() => updatePage(page.id, item => ({ ...item, favorite: !item.favorite }))}>
+                      <Star size={16}/> {page.favorite ? 'Убрать из избранного' : 'Добавить в избранное'}
+                    </button>
+                    <SharePageButton menuItem key={page.id} page={page} space={spaceId} scope={scope} enabled={!!session && !copy} settle={settle} />
+                  </> : undefined}
                   update={settings => updatePage(page.id, item => ({ ...item, ...settings }))}
                   move={parentId => updatePage(page.id, item => ({ ...item, parentId }))}
                   copy={() => { void navigator.clipboard.writeText(pageUrl(page.id))
@@ -1137,13 +1174,16 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
                     setExportOpen(true)
                   }}
                   exportAll={() => exportWorkspace(data)} />
-              </details>
+              </details>}
             </>}
           </div>
         </header>
       </div>
-      {page?.cover && <PageCover value={page.cover} change={cover => updatePage(page.id, item => ({ ...item, cover }))} />}
+      {page?.cover && <PageCover value={page.cover} position={page.coverPosition}
+        change={cover => updatePage(page.id, item => ({ ...item, cover, coverPosition: item.cover === cover ? item.coverPosition : undefined }))}
+        changePosition={coverPosition => updatePage(page.id, item => ({ ...item, coverPosition }))} />}
       <main className={'content' + (page?.fullWidth ? ' content-wide' : '') + (page?.smallText ? ' content-small' : '') + (page?.cover ? ' has-page-cover' : '')} data-page-font={page?.font}>
+        {restoringSession && <p className="restore-banner" role="status">Облако долго отвечает. Пока открыты заметки с этого устройства.</p>}
         {switching && <p className="restore-banner" role="status">Переключаем пространство…</p>}
         {pendingSpace && pendingSpace !== spaceId && <div className="notice" role="status">
           <span>Правки в предыдущем пространстве сохранены только в этом браузере.</span>
@@ -1185,7 +1225,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
                 const name = String(new FormData(form).get('name') ?? '').trim()
                 if (!name) return
                 const template: RecordTemplate = {
-                  id: crypto.randomUUID(), name, title: page.title, icon: page.icon, cover: page.cover,
+                  id: crypto.randomUUID(), name, title: page.title, icon: page.icon, cover: page.cover, coverPosition: page.coverPosition,
                   blocks: structuredClone(page.blocks), cells: { ...activeRow.cells },
                 }
                 updateDatabase(rowDatabase.id, current => ({ ...current, templates: [...(current.templates ?? []), template] }))
@@ -1268,6 +1308,7 @@ export function App() {
   useEffect(() => { document.documentElement.dataset.theme = theme }, [theme])
   const [session, setSession] = useState<Session | null>(null)
   const [ready, setReady] = useState(!cloud)
+  const [localWhileRestoring, setLocalWhileRestoring] = useState(false)
   const [spaceId, setSpaceId] = useState(spaceFromUrl)
   const [pendingSpace, setPendingSpace] = useState<string>()
   const clearPendingSpace = useCallback(() => setPendingSpace(undefined), [])
@@ -1284,20 +1325,26 @@ export function App() {
   }
   useEffect(() => {
     if (!cloud) return
+    const timer = window.setTimeout(() => setLocalWhileRestoring(true), 2500)
     const { data } = cloud.auth.onAuthStateChange((_event, next) => {
+      window.clearTimeout(timer)
       setSession(next)
       setReady(true)
     })
-    return () => data.subscription.unsubscribe()
+    return () => {
+      window.clearTimeout(timer)
+      data.subscription.unsubscribe()
+    }
   }, [])
 
   const shared = new URLSearchParams(location.search).get('share')
   if (shared !== null) return <SharedPageView token={shared} />
   const requestedCopy = new URLSearchParams(location.search).get('copy')
   const copy = requestedCopy && isCopyScope(requestedCopy) ? requestedCopy : null
-  if (!ready && !copy) return <Startup />
+  if (!ready && !copy && !localWhileRestoring) return <Startup />
   const scope = copy ?? session?.user.id ?? 'local'
-  return <PageExports key={scope}><MediaScope.Provider value={scope}><WorkspaceView key={workspaceKey(scope, spaceId)} scope={scope} spaceId={copy ? MAIN_SPACE : spaceId} switchSpace={switchSpace} pendingSpace={pendingSpace} clearPendingSpace={clearPendingSpace} session={isCopyScope(scope) ? null : session} theme={theme} toggleTheme={() => {
+  const activeSpace = copy || !ready ? MAIN_SPACE : spaceId
+  return <PageExports key={scope}><MediaScope.Provider value={scope}><WorkspaceView key={workspaceKey(scope, activeSpace)} scope={scope} spaceId={activeSpace} switchSpace={switchSpace} pendingSpace={pendingSpace} clearPendingSpace={clearPendingSpace} session={isCopyScope(scope) ? null : session} restoringSession={!ready && !copy} theme={theme} toggleTheme={() => {
     const next = theme === 'dark' ? 'light' : 'dark'
     setTheme(next)
     localStorage.setItem('listva-theme', next)

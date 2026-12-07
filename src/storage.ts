@@ -1,12 +1,13 @@
 import { createClient } from '@supabase/supabase-js'
 import type { CachedWorkspace, Workspace } from './model'
-import { readCloudProject } from './cloudConfiguration'
+import { cloudDeadline, cloudReadTimeout, cloudWriteTimeout, supabaseFetch } from './cloudConnection'
+import { isNativeAndroid, readCloudProject } from './cloudConfiguration'
 
 const url = import.meta.env.VITE_SUPABASE_URL?.trim()
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim()
-const project = url && key ? { url, key } : readCloudProject()
+const project = (isNativeAndroid ? readCloudProject() : null) ?? (url && key ? { url, key } : readCloudProject())
 export const cloudProjectUrl = project?.url
-export const cloud = project ? createClient(project.url, project.key) : null
+export const cloud = project ? createClient(project.url, project.key, { global: { fetch: supabaseFetch } }) : null
 
 let database: Promise<IDBDatabase> | undefined
 
@@ -218,17 +219,25 @@ export async function readCloudHead() {
 
 export async function readCloud(newerThan?: number): Promise<CloudWorkspace | null> {
   if (!cloud) return null
-  const query = cloud.from('workspaces').select('revision,document').abortSignal(AbortSignal.timeout(10_000))
-  const { data, error } = await (newerThan === undefined ? query : query.gt('revision', newerThan)).maybeSingle()
-  if (error) throw error
-  return data as CloudWorkspace | null
+  const deadline = cloudDeadline(newerThan === undefined ? cloudReadTimeout : 10_000)
+  try {
+    const query = cloud.from('workspaces').select('revision,document').abortSignal(deadline.signal)
+    const { data, error } = await (newerThan === undefined ? query : query.gt('revision', newerThan)).maybeSingle()
+    if (deadline.signal.aborted) throw deadline.signal.reason
+    if (error) throw error
+    return data as CloudWorkspace | null
+  } finally { deadline.dispose() }
 }
 
 export async function saveCloud(data: Workspace, revision: number | null): Promise<number | null> {
   if (!cloud) return null
-  const { data: saved, error } = await cloud.rpc('save_listva_workspace', {
-    expected_revision: revision, next_document: data,
-  }).abortSignal(AbortSignal.timeout(12_000))
-  if (error) throw error
-  return saved as number | null
+  const deadline = cloudDeadline(cloudWriteTimeout)
+  try {
+    const { data: saved, error } = await cloud.rpc('save_listva_workspace', {
+      expected_revision: revision, next_document: data,
+    }).abortSignal(deadline.signal)
+    if (deadline.signal.aborted) throw deadline.signal.reason
+    if (error) throw error
+    return saved as number | null
+  } finally { deadline.dispose() }
 }

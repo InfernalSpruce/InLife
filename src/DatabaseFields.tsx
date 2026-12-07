@@ -47,7 +47,6 @@ export function DatabaseFields({ fields, databases, view, updateView, addField, 
     const index = fields.indexOf(field)
     const visible = !hidden.includes(field.id)
     const edit = (properties: Partial<Field>) => updateField(field.id, current => ({ ...current, ...properties }))
-    const Icon = itemIcon(field.icon, fieldFallback(field.kind))
     const kinds = Object.keys(FIELD_LABELS) as FieldKind[]
     const icons = Object.fromEntries(kinds.map(kind => {
       const KindIcon = itemIcon(undefined, fieldFallback(kind))
@@ -55,7 +54,9 @@ export function DatabaseFields({ fields, databases, view, updateView, addField, 
     }))
     return <section className="field-detail" aria-label={'Свойства поля «' + field.name + '»'} key={field.id}>
       <button type="button" className="button ghost small field-detail-back" onClick={() => setEditing('')}><ArrowLeft size={15}/> Все поля</button>
-      <header className="field-detail-header"><Icon size={19} aria-hidden="true"/>
+      <header className="field-detail-header">
+        <IconPicker value={field.icon} fallback={fieldFallback(field.kind)} className="field-detail-icon" size={19}
+          label="Изменить иконку поля" onChange={icon => edit({ icon })}/>
         <h3 title={field.name}>{field.name}</h3>
       </header>
       <div className="field-detail-section">
@@ -64,8 +65,6 @@ export function DatabaseFields({ fields, databases, view, updateView, addField, 
           onChange={event => edit({ kind: event.target.value as FieldKind })}>
           {kinds.map(kind => <option value={kind} key={kind}>{FIELD_LABELS[kind]}</option>)}
         </SettingsSelect></Setting>
-        <Setting label="Иконка"><IconPicker value={field.icon} fallback={fieldFallback(field.kind)}
-          label="Изменить иконку поля" onChange={icon => edit({ icon })}/></Setting>
         <TextSetting label="Описание" value={field.description} maxLength={240} placeholder="Для чего нужно поле" save={description => edit({ description: description || undefined })}/>
       </div>
       <FieldConfiguration key={field.kind} field={field} fields={fields} databases={databases} edit={edit}

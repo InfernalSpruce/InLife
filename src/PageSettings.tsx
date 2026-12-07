@@ -1,7 +1,8 @@
+import type { ReactNode } from 'react'
 import { Download, Link2, ListTree, Maximize, MoveUpRight, Type } from 'lucide-react'
 import { titleOf, type Field, type Page } from './model'
 
-export function PageSettings({ page, fields, moveTargets, update, move, copy, exportPage, exportAll }: {
+export function PageSettings({ page, fields, moveTargets, update, move, copy, exportPage, exportAll, mobileActions }: {
   page: Page
   fields?: Field[]
   moveTargets?: Page[]
@@ -10,9 +11,11 @@ export function PageSettings({ page, fields, moveTargets, update, move, copy, ex
   copy: () => void
   exportPage: () => void
   exportAll: () => void
+  mobileActions?: ReactNode
 
 }) {
   return <div className="popup page-settings">
+    {mobileActions && <div className="page-settings-group">{mobileActions}</div>}
     <div className="page-settings-group">
       <label><span><Maximize size={16} aria-hidden="true" /> На всю ширину</span>
         <input role="switch" type="checkbox" checked={!!page.fullWidth} onChange={event => update({ fullWidth: event.target.checked })} /></label>

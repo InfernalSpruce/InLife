@@ -1,13 +1,14 @@
 import { useState } from 'react'
 import { ArrowUpRight, Copy } from 'lucide-react'
+import { checkCloudProject } from './cloudConnection'
 import { saveCloudProject, validateCloudProject } from './cloudConfiguration'
 
 const dashboard = 'https://supabase.com/dashboard'
 const deploy = 'https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FInfernalSpruce%2FInLife&env=VITE_SUPABASE_URL%2CVITE_SUPABASE_PUBLISHABLE_KEY'
 const labels = ['Проект', 'Таблицы', 'Подключение']
 
-export function CloudSetup({ settle }: { settle: () => Promise<boolean> }) {
-  const [step, setStep] = useState(-1)
+export function CloudSetup({ settle, existing, back }: { settle: () => Promise<boolean>; existing?: boolean; back?: () => void }) {
+  const [step, setStep] = useState(existing ? 2 : -1)
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -19,10 +20,10 @@ export function CloudSetup({ settle }: { settle: () => Promise<boolean> }) {
   }
 
   if (step === -1) return <>
-    <p>Ваши страницы и файлы сохраняются на этом устройстве. Подключите своё облако, чтобы видеть правки на других устройствах.</p>
+    <p>Если InLife уже синхронизируется на другом устройстве, подключите здесь тот же проект Supabase.</p>
     <div className="cloud-actions">
       <button className="button primary" onClick={() => go(0)}>Настроить синхронизацию</button>
-      <button className="button secondary" onClick={() => go(2)}>У меня уже есть проект</button>
+      <button className="button secondary" onClick={() => go(2)}>Подключить существующий проект</button>
     </div>
   </>
 
@@ -61,8 +62,9 @@ export function CloudSetup({ settle }: { settle: () => Promise<boolean> }) {
     </>}
 
     {step === 2 && <>
-      <h3>Подключите этот компьютер</h3>
+      <h3>Подключите это устройство</h3>
       <p>В Supabase нажмите <b>Connect</b> и скопируйте <b>Project URL</b>. Публичный ключ есть в <b>Project Settings → API Keys → Publishable key</b>.</p>
+      <p>Затем войдите с той же почтой и паролем InLife. Проект, таблицы и пользователя достаточно создать один раз.</p>
       <form onSubmit={async event => {
         event.preventDefault()
         const fields = new FormData(event.currentTarget)
@@ -70,26 +72,22 @@ export function CloudSetup({ settle }: { settle: () => Promise<boolean> }) {
         setBusy(true)
         try {
           const project = validateCloudProject(String(fields.get('url')), String(fields.get('key')))
-          const response = await fetch(project.url + '/auth/v1/settings', {
-            headers: { apikey: project.key }, redirect: 'error', signal: AbortSignal.timeout(8000),
-          })
-          if (!response.ok) throw new Error('Supabase не принял URL или ключ. Проверьте оба значения.')
+          await checkCloudProject(project)
           if (!await settle()) throw new Error('Правки ещё сохраняются. Повторите через несколько секунд.')
           saveCloudProject(project)
           location.reload()
         } catch (reason) {
-          setError(reason instanceof TypeError || (reason instanceof DOMException && reason.name === 'TimeoutError')
-            ? 'Не удалось связаться с Supabase. Проверьте интернет и адрес проекта.'
-            : reason instanceof Error ? reason.message : 'Не удалось подключить проект.')
+          setError(reason instanceof Error ? reason.message : 'Не удалось подключить проект.')
         } finally { setBusy(false) }
       }}>
-        <label>Project URL<input name="url" type="url" required placeholder="https://….supabase.co" /></label>
-        <label>Publishable key<input name="key" required placeholder="sb_publishable_…" autoComplete="off" /></label>
+        <label>Адрес проекта<input name="url" type="url" autoCapitalize="none" spellCheck={false} required placeholder="https://….supabase.co" /></label>
+        <label>Публичный ключ<input name="key" autoCapitalize="none" spellCheck={false} required placeholder="sb_publishable_…" autoComplete="off" /></label>
         <button type="submit" className="button primary" disabled={busy}>{busy ? 'Проверяем подключение…' : 'Проверить и перейти ко входу'}</button>
       </form>
       <button className="button ghost small" type="button" aria-expanded={showWeb} onClick={() => setShowWeb(!showWeb)}>Также хочу пользоваться в браузере</button>
       {showWeb && <p>Откройте <a href={deploy} target="_blank" rel="noopener noreferrer">установку на Vercel</a>, вставьте эти же два значения в поля Supabase и нажмите <b>Deploy</b>. Vercel выдаст свободный адрес. В Supabase добавьте его в <b>Authentication → URL Configuration → Site URL</b>.</p>}
     </>}
+    {back && <button className="button ghost small" type="button" disabled={busy} onClick={back}>Вернуться ко входу</button>}
     {status && <p role="status">{status}</p>}
     {error && <p role="alert" className="error-text">{error}</p>}
   </section>

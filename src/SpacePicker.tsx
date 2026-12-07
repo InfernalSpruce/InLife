@@ -7,6 +7,27 @@ import type { CachedWorkspace, Workspace } from './model'
 import { createSpace, DEFAULT_SPACE_NAME, listSpaces, MAIN_SPACE, renameSpace, type Space } from './spaces'
 import { readLocal, writeLocal } from './storage'
 
+const spaceLists = new Map<string, { expires: number; request: Promise<Space[]> }>()
+
+function refreshSpaceList(scope: string) {
+  const cached = spaceLists.get(scope)
+  if (cached && cached.expires > Date.now()) return cached.request
+  const entry = { expires: Infinity, request: listSpaces(false).then(items => {
+    entry.expires = Date.now() + 60_000
+    return items
+  }, error => {
+    entry.expires = Date.now() + 15_000
+    throw error
+  }) }
+  spaceLists.set(scope, entry)
+  return entry.request
+}
+
+function rememberSpaceList(scope: string, items: Space[]) {
+  spaceLists.set(scope, { expires: Date.now() + 60_000, request: Promise.resolve(items) })
+}
+
+
 export function SpacePicker({ local, scope, activeId, ready, switching, switchError, open, setOpen, choose }: {
   local: boolean
   scope: string
@@ -29,27 +50,43 @@ export function SpacePicker({ local, scope, activeId, ready, switching, switchEr
   const trigger = useRef<HTMLButtonElement>(null)
   const cacheKey = scope + ':space-list'
 
+  const edited = useRef(0)
   useEffect(() => {
     let active = true
-    if (!local) void readLocal<Space[]>('workspaces', cacheKey).then(cached => {
-      if (active && cached) setSpaces(current => current.length > 1 ? current : cached)
-    }).catch(() => undefined)
-    if (!local && open) void readLocal<CachedWorkspace>('workspaces', 'local').then(cache => {
+    const generation = edited.current
+    const isCurrent = () => active && generation === edited.current
+    async function load() {
+      const cached = local ? undefined : await readLocal<Space[]>('workspaces', cacheKey).catch(() => undefined)
+      if (!isCurrent()) return
+      if (cached) {
+        setSpaces(current => current.length > 1 ? current : cached)
+        if (!open && cached.some(space => space.id === activeId)) return
+      }
+      try {
+        const items = local ? await listSpaces(true) : await refreshSpaceList(scope)
+        if (!isCurrent()) return
+        setSpaces(items)
+        if (!local) void writeLocal('workspaces', cacheKey, items).catch(() => undefined)
+      } catch {
+        if (isCurrent() && open) setError('Не удалось обновить список пространств. Доступны сохранённые в браузере.')
+      }
+    }
+    void load()
+    return () => { active = false }
+  }, [activeId, cacheKey, local, open, scope])
+
+  useEffect(() => {
+    if (local || !open) return
+    let active = true
+    void readLocal<CachedWorkspace>('workspaces', 'local').then(cache => {
       if (!active || !cache) return
       const pages = cache.data.pages.filter(page => !page.id.startsWith(LOCAL_GUIDE)).map(page =>
         page.parentId?.startsWith(LOCAL_GUIDE) ? { ...page, parentId: null } : page)
       const databases = cache.data.databases.filter(database => !database.id.startsWith(LOCAL_GUIDE))
       if (pages.length) setDeviceData({ schema: 1, pages, databases })
     }).catch(() => undefined)
-    void listSpaces(local).then(items => {
-      if (!active) return
-      setSpaces(items)
-      if (!local) void writeLocal('workspaces', cacheKey, items).catch(() => undefined)
-    }, () => {
-      if (active && open) setError('Не удалось обновить список пространств. Доступны сохранённые в браузере.')
-    })
     return () => { active = false }
-  }, [cacheKey, local, open])
+  }, [local, open])
 
   useEffect(() => {
     if (open && dialog.current && !dialog.current.open) dialog.current.showModal()
@@ -81,14 +118,22 @@ export function SpacePicker({ local, scope, activeId, ready, switching, switchEr
         if (source) await transferLocalFiles(scope, source)
         const created = await createSpace(local, title, source && { ownerId: scope, workspace: source })
         const next = [...spaces, created]
+        edited.current++
         setSpaces(next)
-        if (!local) await writeLocal('workspaces', cacheKey, next).catch(() => undefined)
+        if (!local) {
+          rememberSpaceList(scope, next)
+          await writeLocal('workspaces', cacheKey, next).catch(() => undefined)
+        }
         await choose(created.id)
       } else {
         await renameSpace(local, scope, editing.id, title)
         const next = spaces.map(space => space.id === editing.id ? { ...space, name: title } : space)
+        edited.current++
         setSpaces(next)
-        if (!local) await writeLocal('workspaces', cacheKey, next).catch(() => undefined)
+        if (!local) {
+          rememberSpaceList(scope, next)
+          await writeLocal('workspaces', cacheKey, next).catch(() => undefined)
+        }
       }
       setEditing(null)
     } catch (cause) {

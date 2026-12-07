@@ -1,6 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <rect x="1" y="1" width="62" height="62" rx="17" fill="#19273f"/>
-  <path d="M17 29v15M30 19v25h17" fill="none" stroke="#edf4ff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="17" cy="20" r="3" fill="#85b7ff"/>
-  <path d="M39 32c0-7 4-11 12-13-1 8-5 12-12 13Z" fill="#85b7ff"/>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="_Слой_1" xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1000">
+  <!-- Generator: Adobe Illustrator 29.4.0, SVG Export Plug-In . SVG Version: 2.1.0 Build 152)  -->
+  <defs>
+    <style>
+      .st0 {
+        fill: #142f56;
+      }
+
+      .st1 {
+        fill: #d5e9f9;
+      }
+
+      .st2 {
+        fill: #6b9ff6;
+      }
+    </style>
+  </defs>
+  <rect class="st0" width="1000" height="1000"/>
+  <path class="st1" d="M639.01,636.22v-378.99c0-41.52-33.66-75.19-75.19-75.19h0c-41.52,0-75.19,33.66-75.19,75.19v498.09c0,17.27,14,31.28,31.28,31.28h245.19c12.37,0,23.55-7.44,28.33-18.85l38.75-92.52c7.77-18.53-5.85-38.99-25.94-38.99h-167.25v-.02Z"/>
+  <path class="st2" d="M639.01,636.22s-28.34-62.45-124.38-62.45-186.4,104.22-186.4,104.22v108.6c166.16,0,184.5-150.37,310.78-150.37h0Z"/>
+  <path class="st1" d="M328.22,358.33h0c41.52,0,75.19,33.66,75.19,75.19v277.9c0,41.52-33.66,75.19-75.19,75.19h0c-41.52,0-75.19-33.66-75.19-75.19v-277.9c0-41.52,33.66-75.19,75.19-75.19h0Z"/>
+  <circle class="st1" cx="328.22" cy="259.92" r="77.87"/>
 </svg>

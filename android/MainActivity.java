@@ -45,8 +45,11 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
@@ -55,8 +58,11 @@ import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
     private static final String HOST = "inlife-notes.vercel.app";
+    private static final boolean PREFER_BUNDLED_SITE = false;
     private static final String HOME = "https://" + HOST + "/";
     private static final String WEBVIEW_STARTING = "webview-starting";
+    private static final String BUNDLED_VERSION = "INLIFE_BUNDLED_VERSION";
+    private static final int VERSION_CHECK_TIMEOUT = 1_500;
     private static final long SITE_START_TIMEOUT = 5_000;
     private static final int PICK_FILE = 1;
     private static final int SAVE_FILE = 2;
@@ -76,6 +82,7 @@ public final class MainActivity extends Activity {
     private final Handler tasks = new Handler(android.os.Looper.getMainLooper());
     private final Runnable exportTimeout = this::cancelExport;
     private final Runnable siteTimeout = () -> useBundledSite(web);
+    private int startupRequest;
     private boolean waitingForSite;
     private boolean navigationFailed;
 
@@ -137,7 +144,7 @@ public final class MainActivity extends Activity {
         recoveryActions.setGravity(Gravity.CENTER);
         Button retryButton = new Button(this);
         retryButton.setText("Повторить");
-        retryButton.setOnClickListener(view -> startWebView(null, false));
+        retryButton.setOnClickListener(view -> startPreferredWebView(null));
         recoveryActions.addView(retryButton);
         Button browserButton = new Button(this);
         browserButton.setText("Открыть в браузере");
@@ -152,8 +159,70 @@ public final class MainActivity extends Activity {
             if (isFinishing() || isDestroyed() || web != null) return;
             if (getPreferences(MODE_PRIVATE).getBoolean(WEBVIEW_STARTING, false)) {
                 showError("Предыдущий запуск InLife прервался. Повторите попытку или откройте сервис в браузере.");
-            } else startWebView(state, false);
+            } else startPreferredWebView(state);
         });
+    }
+
+    private void startPreferredWebView(Bundle state) {
+        showLoading();
+        if (PREFER_BUNDLED_SITE) {
+            startWebView(state, true);
+            return;
+        }
+        int request = ++startupRequest;
+        Runnable fallback = () -> startCheckedWebView(request, state, true);
+        tasks.postDelayed(fallback, VERSION_CHECK_TIMEOUT);
+        new Thread(() -> {
+            boolean useRemote = hasCurrentSiteVersion();
+            tasks.post(() -> {
+                tasks.removeCallbacks(fallback);
+                startCheckedWebView(request, state, !useRemote);
+            });
+        }, "inlife-site-version").start();
+    }
+
+    private void startCheckedWebView(int request, Bundle state, boolean bundled) {
+        if (request != startupRequest || isFinishing() || isDestroyed()) return;
+        startupRequest++;
+        startWebView(state, bundled);
+    }
+
+    private static boolean hasCurrentSiteVersion() {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL(HOME + "inlife-version.txt").openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setUseCaches(false);
+            connection.setRequestProperty("Cache-Control", "no-cache");
+            connection.setConnectTimeout(VERSION_CHECK_TIMEOUT);
+            connection.setReadTimeout(VERSION_CHECK_TIMEOUT);
+            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) return false;
+            try (InputStream input = connection.getInputStream()) {
+                byte[] bytes = new byte[32];
+                int size = 0;
+                while (size < bytes.length) {
+                    int count = input.read(bytes, size, bytes.length - size);
+                    if (count < 0) break;
+                    size += count;
+                }
+                return size < bytes.length && isCurrentSiteVersion(new String(bytes, 0, size, StandardCharsets.US_ASCII).trim());
+            }
+        } catch (IOException ignored) {
+            return false;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private static boolean isCurrentSiteVersion(String version) {
+        if (!version.matches("[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}")) return false;
+        String[] remote = version.split("\\.");
+        String[] bundled = BUNDLED_VERSION.split("\\.");
+        for (int i = 0; i < bundled.length; i++) {
+            int comparison = Integer.compare(Integer.parseInt(remote[i]), Integer.parseInt(bundled[i]));
+            if (comparison != 0) return comparison > 0;
+        }
+        return true;
     }
 
     private void startWebView(Bundle state, boolean bundled) {
@@ -196,7 +265,7 @@ public final class MainActivity extends Activity {
         if (request.isForMainFrame() && (path.isEmpty() || "/".equals(path))) path = "/index.html";
         if (!path.matches("/[A-Za-z0-9._/-]+") || path.contains("..")
             || !(path.equals("/index.html") || path.equals("/inlife-startup.css") || path.equals("/inlife-mark.svg")
-                || path.equals("/twemoji-license.txt") || path.startsWith("/assets/") || path.startsWith("/twemoji/") || path.startsWith("/guide-examples/")
+                || path.equals("/cloud-setup.sql") || path.equals("/twemoji-license.txt") || path.startsWith("/assets/") || path.startsWith("/twemoji/") || path.startsWith("/guide-examples/")
                 || path.equals("/google-drive.webp") || path.equals("/google-calendar.webp")
                 || path.equals("/figma-brand.svg") || path.equals("/spotify-brand.svg") || path.equals("/onedrive-brand.svg"))) return null;
 
@@ -211,7 +280,7 @@ public final class MainActivity extends Activity {
         else if (path.endsWith(".svg")) mime = "image/svg+xml";
         else if (path.endsWith(".png")) mime = "image/png";
         else if (path.endsWith(".webp")) mime = "image/webp";
-        else if (path.endsWith(".txt")) mime = "text/plain";
+        else if (path.endsWith(".txt") || path.endsWith(".sql")) mime = "text/plain";
         else return null;
 
         try {
@@ -241,6 +310,7 @@ public final class MainActivity extends Activity {
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
         settings.setUseWideViewPort(true);
+        settings.setUserAgentString(settings.getUserAgentString() + " InLifeAndroid/1");
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
 
         web.setWebViewClient(new WebViewClient() {

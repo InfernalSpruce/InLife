@@ -192,6 +192,7 @@ export function publishedDocument(workspace: Workspace, root: string, includeChi
         })) : undefined
       return { id, title: page.title, icon: allowDatabases ? publicIcon(page.icon) ?? 'file' : 'file',
         cover: allowDatabases ? publicMedia(page.cover) : undefined,
+        coverPosition: allowDatabases && publicMedia(page.cover) ? page.coverPosition : undefined,
         parentId: id !== root && page.parentId && included.has(page.parentId) ? page.parentId : null,
         fullWidth: page.fullWidth, smallText: page.smallText, font: page.font, databaseIds: [], linkedViews,
         blocks: allowDatabases ? sanitize(page.blocks, true) : [],

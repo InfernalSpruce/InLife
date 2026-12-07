@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronRight, Download, ExternalLink, Eye, Globe2, Link2, ListTree, Share2, Waypoints, X } from 'lucide-react'
 import { cloud } from './storage'
-import type { Page } from './model'
+import { cloudDeadline, cloudReadTimeout } from './cloudConnection'
+import type { CoverPosition, Page } from './model'
 import { readCloudSpace } from './spaces'
 import { visibleWorkspacePages } from './pageBranches'
 import { defaultPresentation, publishedDocument, type Presentation, type PublishedDocument } from './sharedDocument'
@@ -10,16 +11,39 @@ import { PageCoverPreview } from './PageMedia'
 import { useAnchoredPopover } from './useAnchoredPopover'
 
 type Line = { type: string; text: string; image?: string; target?: string; children?: Line[] }
-type SharedPage = { id: string; title: string; cover?: string; parentId?: string; lines: Line[] }
+type SharedPage = { id: string; title: string; cover?: string; coverPosition?: CoverPosition; parentId?: string; lines: Line[] }
 type SharedDocument = { root: string; pages: SharedPage[]; presentation?: Presentation }
 type ShareRow = { token: string; include_children: boolean; presentation?: Presentation | null }
 
-export function SharePageButton({ page, space, enabled, settle }: { page: Page; space: string; enabled: boolean; settle: () => Promise<'saved' | 'device' | 'failed'> }) {
+const shareMarkers = new Map<string, { expires: number; request: Promise<Set<string>> }>()
+
+function readShareMarkers(scope: string, space: string) {
+  const key = scope + '/' + space
+  const cached = shareMarkers.get(key)
+  if (cached && cached.expires > Date.now()) return cached.request
+  const deadline = cloudDeadline(cloudReadTimeout)
+  const query = cloud!.from('inlife_page_shares').select('page_id')
+    .eq('space_id', space).abortSignal(deadline.signal)
+  const entry = { expires: Infinity, request: Promise.resolve(query).then(({ data, error }) => {
+    if (error) throw error
+    entry.expires = Date.now() + 90_000
+    return new Set<string>(data.map(item => item.page_id))
+  }).catch((error: unknown) => {
+    entry.expires = Date.now() + 30_000
+    throw error
+  }).finally(deadline.dispose) }
+  shareMarkers.set(key, entry)
+  return entry.request
+}
+
+export function SharePageButton({ page, space, scope, enabled, settle, menuItem = false }: { page: Page; space: string; scope: string; enabled: boolean; menuItem?: boolean; settle: () => Promise<'saved' | 'device' | 'failed'> }) {
   const id = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   useAnchoredPopover(trigger, panel, 'end')
   const [share, setShare] = useState<ShareRow | null>(null)
+  const [marked, setMarked] = useState(false)
+  const markVersion = useRef(0)
   const [children, setChildren] = useState(false)
   const [presentation, setPresentation] = useState(defaultPresentation)
   const [loading, setLoading] = useState<'idle' | 'pending' | 'ready' | 'failed'>('idle')
@@ -31,19 +55,36 @@ export function SharePageButton({ page, space, enabled, settle }: { page: Page; 
 
   const load = useCallback(async () => {
     if (!enabled || !cloud) return
+    const version = ++markVersion.current
     setError(''); setCopied(false); setShowUrl(false); setLoading('pending')
+    const deadline = cloudDeadline(cloudReadTimeout)
     try {
       const { data, error } = await cloud.from('inlife_page_shares').select('token,include_children,presentation:document->presentation')
-        .eq('space_id', space).eq('page_id', page.id).maybeSingle()
+        .eq('space_id', space).eq('page_id', page.id).abortSignal(deadline.signal).maybeSingle()
+      if (markVersion.current !== version) return
       if (error) throw error
       setShare(data as ShareRow | null)
+      setMarked(!!data)
       setPresentation({ ...defaultPresentation, ...(data as ShareRow | null)?.presentation })
       setChildren(data?.include_children ?? false)
       setLoading('ready')
-    } catch { setLoading('failed') }
+    } catch {
+      if (markVersion.current === version) setLoading('failed')
+    } finally { deadline.dispose() }
   }, [enabled, page.id, space])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    const node = panel.current
+    if (!enabled || !cloud || !node) return
+    const version = markVersion.current
+    let active = true
+    void readShareMarkers(scope, space).then(ids => {
+      if (active && markVersion.current === version) setMarked(ids.has(page.id))
+    }, () => undefined)
+    const onOpen = () => { if (node.matches(':popover-open')) void load() }
+    node.addEventListener('toggle', onOpen)
+    return () => { active = false; node.removeEventListener('toggle', onOpen) }
+  }, [enabled, load, page.id, scope, space])
 
   async function publish(revoke = false) {
     if (!cloud || !enabled || busy || loading !== 'ready') return
@@ -54,6 +95,8 @@ export function SharePageButton({ page, space, enabled, settle }: { page: Page; 
         const { error } = await table.delete().eq('token', share.token)
         if (error) throw error
         setShare(null)
+        setMarked(false)
+        shareMarkers.delete(scope + '/' + space)
       } else {
         if (await settle() !== 'saved') throw new Error('Сначала синхронизируйте страницу.')
         for (let attempt = 0; attempt < 3; attempt++) {
@@ -75,6 +118,8 @@ export function SharePageButton({ page, space, enabled, settle }: { page: Page; 
           if (error) throw error
           if (!data) continue
           setShare(data as ShareRow)
+          setMarked(true)
+          shareMarkers.delete(scope + '/' + space)
           return
         }
         throw new Error('Публикация изменилась во время синхронизации.')
@@ -90,8 +135,9 @@ export function SharePageButton({ page, space, enabled, settle }: { page: Page; 
   }
 
   return <>
-    <button ref={trigger} className={'button small share-page-button ' + (enabled && share ? 'primary' : 'ghost')} type="button" aria-label="Доступ"
-      popoverTarget={id} title={enabled && share ? 'Публичный доступ открыт' : 'Доступ'}>
+    <button ref={trigger} className={menuItem ? 'view-menu-item share-menu-item' : 'button small share-page-button ' + (enabled && marked ? 'primary' : 'ghost')}
+      data-published={menuItem && enabled && marked ? 'true' : undefined} type="button" aria-label="Доступ"
+      popoverTarget={id} title={enabled && marked ? 'Публичный доступ открыт' : 'Доступ'}>
       <Share2 size={16}/> <span>Доступ</span>
     </button>
     <div ref={panel} id={id} className="popup share-popover" popover="auto" role="dialog" aria-labelledby={id + '-title'}>
@@ -244,7 +290,7 @@ export function SharedPageView({ token }: { token: string }) {
     <meta name="robots" content="noindex,nofollow" />
     {published ? <SharedWorkspace key={token} source={published} id={pageId} token={token}/>
       : document === undefined ? <p>Открываем страницу…</p> : !page ? <h1>Ссылка недоступна</h1> : <>
-      {page.cover && <PageCoverPreview value={page.cover} />}
+      {page.cover && <PageCoverPreview value={page.cover} position={page.coverPosition} />}
       {!!parents.length && (options.path ? <nav className="shared-path" aria-label="Путь к странице">{parents.map(parent =>
         <a key={parent.id} href={'#' + encodeURIComponent(parent.id)}>{parent.title}</a>)}</nav>
         : <a className="shared-back" href={'#' + encodeURIComponent(parents.at(-1)!.id)}>На уровень выше</a>)}

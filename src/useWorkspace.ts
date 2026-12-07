@@ -7,6 +7,7 @@ import { ATTACHMENT_PREFIX, attachmentParts, cloud, isCopyScope, isLocalScope, r
 
 import { refreshPublications } from './sharedPublication'
 import { MAIN_SPACE, readCloudSpace, saveCloudSpace, workspaceKey } from './spaces'
+import { nextSyncAt, syncBackoff } from './syncSchedule'
 
 type PublicationUpdate = { data: Workspace; revision: number }
 type SyncStatus = 'loading' | 'local' | 'saving' | 'saved' | 'offline' | 'error'
@@ -55,30 +56,45 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
   const recoveryKey = key + ':conflict-backup'
   const local = isLocalScope(scope)
   const current = useRef<CachedWorkspace | null>(null)
+  const baseline = useRef<Workspace | undefined>(undefined)
+  const compareBaselineValues = useRef(false)
+  const writeAttempt = useRef<{ id: string; snapshot: CachedWorkspace; baseline?: Workspace; compareValues?: boolean } | undefined>(undefined)
+  const active = useRef(false)
+  const [syncCycle, reschedule] = useState(0)
+  const schedule = useRef({ dirtySince: undefined as number | undefined, lastEditAt: 0, lastStartAt: -Infinity,
+    failures: 0, retryAt: 0 })
   const publicRevision = useRef(0)
   const publishing = useRef(false)
   const publicQueue = useRef<PublicationUpdate | null>(null)
-  const refreshShares = useCallback(async (data: Workspace, revision: number | null) => {
-    if (revision === null || Math.max(publicRevision.current, publicQueue.current?.revision ?? 0) >= revision) return
-    publicQueue.current = { data, revision }
-    if (publishing.current) return
-    publishing.current = true
-    try {
-      while (publicQueue.current) {
-        const next: PublicationUpdate = publicQueue.current
-        try {
-          await refreshPublications(spaceId, next.data, next.revision)
-          publicRevision.current = next.revision
-        } catch (error) {
-          console.warn('Не удалось обновить опубликованные страницы.', error)
+  const publicRetryAt = useRef(0)
+  const publicTimer = useRef<number | undefined>(undefined)
+  const refreshShares = useCallback((data: Workspace, revision: number | null) => {
+    if (!active.current || revision === null || revision <= publicRevision.current) return
+    if (revision >= (publicQueue.current?.revision ?? 0)) publicQueue.current = { data, revision }
+    if (publishing.current || publicTimer.current !== undefined) return
+    publicTimer.current = window.setTimeout(async () => {
+      publicTimer.current = undefined
+      if (!active.current) return
+      publishing.current = true
+      try {
+        while (active.current && publicQueue.current) {
+          const next = publicQueue.current
+          publicQueue.current = null
+          try {
+            await refreshPublications(spaceId, next.data, next.revision)
+            publicRevision.current = next.revision
+            publicRetryAt.current = 0
+          } catch (error) {
+            publicRetryAt.current = Date.now() + 30_000
+            console.warn('Не удалось обновить опубликованные страницы.', error)
+            break
+          }
         }
-        if (publicQueue.current === next) publicQueue.current = null
-      }
-    } finally { publishing.current = false }
+      } finally { publishing.current = false }
+    }, Math.max(2_000, publicRetryAt.current - Date.now()))
   }, [spaceId])
   const pending = useRef<Promise<void> | null>(null)
   const localWrite = useRef<Promise<boolean>>(Promise.resolve(true))
-  const active = useRef(false)
   const [snapshot, setSnapshot] = useState<CachedWorkspace | null>(null)
   const [status, setStatus] = useState<SyncStatus>('loading')
   const [error, setError] = useState('')
@@ -100,14 +116,20 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
     return write
   }, [key, report])
 
-  const assign = useCallback((next: CachedWorkspace, prepare = true) => {
+  const assign = useCallback((next: CachedWorkspace, prepare = true, fromCache = false) => {
     const dates = normalizeWorkspaceDates(migrateStatusFields(next.data))
     const prepared = prepare ? prepareWorkspaceBlocks(dates) : dates
     const normalized = prepare && scope === 'local' && spaceId === MAIN_SPACE ? withLocalGuide(prepared) : prepared
-    if (normalized !== next.data) next = { ...next, data: normalized, dirty: next.dirty || !local }
+    const migrated = normalized !== next.data
+    if (migrated) next = { ...next, data: normalized, dirty: next.dirty || !local }
+    const plan = schedule.current
+    if (next.dirty) {
+      plan.dirtySince ??= Date.now()
+      if (current.current?.data !== next.data) plan.lastEditAt = Date.now()
+    } else plan.dirtySince = undefined
     current.current = next
     setSnapshot(next)
-    void persist(next)
+    if (!fromCache || migrated) void persist(next)
     return next
   }, [persist, local, scope, spaceId])
 
@@ -118,7 +140,8 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
       const cached = await readLocal<CachedWorkspace>(STORE, key)
       if (!active.current) return
       if (cached) {
-        const loaded = assign(cached)
+        if (!cached.dirty) baseline.current = cached.data
+        const loaded = assign(cached, true, true)
         setStatus(local ? 'local' : loaded.dirty ? 'saving' : 'saved')
         return
       }
@@ -127,6 +150,7 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
       if (!remote && spaceId !== MAIN_SPACE) throw new Error('Пространство недоступно для этого аккаунта или браузера.')
       if (!active.current) return
       if (remote) {
+        baseline.current = remote.document
         const loaded = assign({ data: remote.document, revision: remote.revision, storageRevision: remote.storageRevision, dirty: false })
         setStatus(loaded.dirty ? 'saving' : 'saved')
       } else {
@@ -141,7 +165,11 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
   useEffect(() => {
     active.current = true
     void initialize()
-    return () => { active.current = false }
+    return () => {
+      active.current = false
+      window.clearTimeout(publicTimer.current)
+      publicTimer.current = undefined
+    }
   }, [initialize])
 
   const change = useCallback((update: (workspace: Workspace) => Workspace) => {
@@ -151,7 +179,8 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
     if (data === previous.data) return
     assign({ ...previous, data, dirty: !local }, false)
     if (local) setStatus('local')
-    else setStatus(navigator.onLine ? 'saving' : 'offline')
+    else if (!navigator.onLine) setStatus('offline')
+    else if (schedule.current.failures === 0) setStatus('saving')
   }, [assign, local])
 
   const acceptCloud = useCallback(async (remote: CloudWorkspace) => {
@@ -164,6 +193,9 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
     }
     if (!active.current) return
     if (localDraft?.dirty) setRecovered(localDraft.data)
+    baseline.current = remote.document
+    compareBaselineValues.current = false
+    writeAttempt.current = undefined
     const loaded = assign({
       data: remote.document, revision: remote.revision, storageRevision: remote.storageRevision, dirty: false,
     })
@@ -195,36 +227,68 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
         return
       }
       setStatus('saving')
-      const saved = await saveCloudSpace(spaceId, start.data, start.revision, start.storageRevision)
-      if (saved) void refreshShares(start.data, saved.revision)
+      if (!writeAttempt.current && !baseline.current && start.revision !== null) {
+        const remote = await readCloudSpace(spaceId)
+        if (!active.current) return
+        if (!remote) throw new Error('Облачная копия недоступна.')
+        if (remote.revision !== start.revision) {
+          if (remote.revision < start.revision) throw new Error('Облако вернуло более старую версию. Локальные правки сохранены.')
+          await acceptCloud(remote)
+          return
+        }
+        baseline.current = remote.document
+        compareBaselineValues.current = true
+        const latest = current.current ?? start
+        if (latest.storageRevision !== remote.storageRevision)
+          assign({ ...latest, storageRevision: remote.storageRevision }, false)
+      }
+      const attempt = writeAttempt.current ??= { id: crypto.randomUUID(), snapshot: current.current ?? start,
+        baseline: baseline.current, compareValues: compareBaselineValues.current }
+      const sent = attempt.snapshot
+      const saved = await saveCloudSpace(spaceId, sent.data, sent.revision, sent.storageRevision, attempt)
       if (!active.current) return
+      writeAttempt.current = undefined
       if (!saved) {
         const remote = await readCloudSpace(spaceId)
         if (!active.current) return
         if (!remote) throw new Error('Облачная копия недоступна.')
-        if (spaceId === MAIN_SPACE && remote.revision === start.revision) {
-          assign({ ...(current.current ?? start), storageRevision: remote.storageRevision }, false)
+        if (spaceId === MAIN_SPACE && remote.revision === sent.revision) {
+          baseline.current = remote.document
+          compareBaselineValues.current = true
+          assign({ ...(current.current ?? sent), storageRevision: remote.storageRevision }, false)
           return
         }
         await acceptCloud(remote)
         return
       }
-      const latest = current.current ?? start
-      const next = { ...latest, ...saved, dirty: latest.data !== start.data }
+      baseline.current = sent.data
+      compareBaselineValues.current = false
+      refreshShares(sent.data, saved.revision)
+      const latest = current.current ?? sent
+      const next = { ...latest, ...saved, dirty: latest.data !== sent.data }
       assign(next, false)
       setStatus(next.dirty ? 'saving' : 'saved')
     } catch (cause) {
       report(cause, 'Не удалось синхронизировать изменения.')
+      throw cause
     }
-  }, [acceptCloud, assign, local, refreshShares, report, scope, spaceId])
+  }, [acceptCloud, assign, local, refreshShares, report, spaceId])
 
-  const sync = useCallback(async () => {
-    const running = pending.current
-    if (running) {
-      await running
-      if (!current.current?.dirty || pending.current) return
-    }
-    const task = synchronize().finally(() => { pending.current = null })
+  const sync = useCallback((manual = false) => {
+    if (pending.current) return pending.current
+    const plan = schedule.current
+    const now = Date.now()
+    if (!current.current || !navigator.onLine || (!manual && now < plan.retryAt)) return
+    plan.lastStartAt = now
+    const task = synchronize().then(() => {
+      plan.failures = 0
+      plan.retryAt = 0
+    }, () => {
+      plan.retryAt = Date.now() + syncBackoff(++plan.failures)
+    }).finally(() => {
+      pending.current = null
+      if (active.current) reschedule(value => value + 1)
+    })
     pending.current = task
     return task
   }, [synchronize])
@@ -257,41 +321,42 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
       setError('')
       if (local) setStatus('local')
     }
-    if (!local) await sync()
+    if (!local) await sync(true)
   }
 
   useEffect(() => {
-    if (local || !snapshot?.dirty) return
-    const timer = window.setTimeout(sync, 350)
-    return () => window.clearTimeout(timer)
-  }, [snapshot, sync, local])
-
-  const dirty = Boolean(snapshot?.dirty)
-  useEffect(() => {
-    if (local || !dirty) return
-    const timer = window.setTimeout(sync, 1_500)
-    return () => window.clearTimeout(timer)
-  }, [dirty, local, sync])
-
-  const loaded = snapshot !== null
-  useEffect(() => {
-    if (!local && loaded && current.current && !current.current.dirty) void sync()
-  }, [loaded, local, sync])
-
-  useEffect(() => {
     if (local) return
-    const onFocus = () => { if (!document.hidden) void sync() }
-    const timer = window.setInterval(onFocus, 3500)
+    let timer: number | undefined
+    const queue = (focus = false) => {
+      window.clearTimeout(timer)
+      if (!snapshot || pending.current || !navigator.onLine || (document.hidden && !snapshot.dirty)) return
+      const now = Date.now()
+      const { dirtySince, lastEditAt, lastStartAt, retryAt } = schedule.current
+      const due = nextSyncAt(now, dirtySince, lastEditAt, lastStartAt, retryAt, focus)
+      timer = window.setTimeout(() => { void sync() }, due - now)
+    }
+    const onFocus = () => queue(!document.hidden)
+    const onOnline = () => {
+      schedule.current.retryAt = 0
+      queue(true)
+    }
+    const onOffline = () => {
+      window.clearTimeout(timer)
+      setStatus('offline')
+    }
+    queue()
     window.addEventListener('focus', onFocus)
-    window.addEventListener('online', onFocus)
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
     document.addEventListener('visibilitychange', onFocus)
     return () => {
-      window.clearInterval(timer)
+      window.clearTimeout(timer)
       window.removeEventListener('focus', onFocus)
-      window.removeEventListener('online', onFocus)
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
       document.removeEventListener('visibilitychange', onFocus)
     }
-  }, [sync, local])
+  }, [snapshot, sync, local, syncCycle])
 
   return { data: snapshot?.data, change, status, error, recovered, dismissRecovery: () => setRecovered(undefined),
     readRecovery: () => readLocal<Workspace>(STORE, recoveryKey), settle, retry }

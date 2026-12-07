@@ -62,7 +62,7 @@ export function WorkspaceTrash({ pages, restore, scope, theme, renderDatabase, r
       <span>Корзина</span>
       <button className="icon-button" aria-label="Закрыть просмотр" type="button" onClick={() => modal.current?.close()}><X size={18}/></button>
     </header>
-    {preview.cover && <PageCoverPreview value={preview.cover}/>}
+    {preview.cover && <PageCoverPreview value={preview.cover} position={preview.coverPosition}/>}
     <h2 id="trash-preview-title"><Icon size={24} aria-hidden="true"/>{titleOf(preview)}</h2>
     {renderProperties(preview, index)}
     {error && <p role="alert" className="error-text">{error}</p>}

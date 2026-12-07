@@ -162,7 +162,7 @@ export function SharedWorkspace({ source, id, token }: { source: PublishedDocume
     setTimeout(() => URL.revokeObjectURL(href), 30_000)
   }
   return <article className={'content shared-document' + (page.fullWidth ? ' content-wide' : '') + (page.smallText ? ' content-small' : '')} data-page-font={page.font}>
-    {page.cover && <PageCoverPreview value={page.cover}/>}
+    {page.cover && <PageCoverPreview value={page.cover} position={page.coverPosition}/>}
     {!!parents.length && (source.presentation.path ? <nav className="shared-path" aria-label="Путь к странице">
       {parents.map(parent => <a key={parent.id} href={'#' + encodeURIComponent(parent.id)}>{titleOf(parent)}</a>)}
       </nav> : <a href={'#' + encodeURIComponent(parents.at(-1)!.id)}>На уровень выше</a>)}

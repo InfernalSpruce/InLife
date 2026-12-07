@@ -1,6 +1,6 @@
 import { blockColors as colors } from './blockColors'
 import { PageLinkSettings } from './PageLinkCard'
-import { SideMenuExtension, SuggestionMenu } from '@blocknote/core/extensions'
+import { SideMenuExtension } from '@blocknote/core/extensions'
 import {
   AddBlockButton,
   SideMenu,
@@ -47,6 +47,7 @@ import { BlockTypeIcon } from './blockTypeIcons'
 import { titleOf, type Page } from './model'
 import { columnDestination, moveIntoColumn } from './columnDrop'
 import { copyTree, rootBlocks, useBlockRange } from './useBlockRange'
+import { MobileBlockTools, MobileSheetGrip, useMobileLayout } from './MobileBlockTools'
 
 const choices = [
   ['paragraph', 'Текст', 'paragraph'],
@@ -85,6 +86,8 @@ export type BlockActionsProps = {
   onError: (message: string) => void
   editSource?: (id: string) => void
   editMediaSize?: (id: string) => void
+  onMobileSelection?: (selected: boolean) => void
+  clearMobileSelection?: number
 }
 
 function textOf(content: unknown): string {
@@ -168,15 +171,18 @@ export function EditorBlockControls({
   editSource,
   editMediaSize,
   exportBlocks,
+  onMobileSelection,
+  clearMobileSelection,
 }: BlockActionsProps) {
   const { getPage } = useContext(PageBlocks)
   const editor = useBlockNoteEditor(editorSchema)
   const sideMenu = useExtension(SideMenuExtension)
   const owner = useId()
-  const { selected, paint } = useBlockRange(editor, owner)
+  const mobile = useMobileLayout()
+  const [mobileIds, setMobileIds] = useState<string[]>([])
+  const [sheetHeight, setSheetHeight] = useState(0)
+  const { selected, paint } = useBlockRange(editor, owner, mobile ? setMobileIds : undefined)
   const [request, setRequest] = useState<Request | null>(null)
-  const [touchBlock, setTouchBlock] = useState<string>()
-  const suggestions = useExtension(SuggestionMenu)
   const [sub, setSub] = useState<Sub | null>(null)
   const [query, setQuery] = useState('')
   const [comment, setComment] = useState('')
@@ -200,6 +206,31 @@ export function EditorBlockControls({
     },
     [paint],
   )
+  const hasSelection = mobile && mobileIds.length > 0
+  const sheetOpen = mobile && !!request
+  useEffect(() => { onMobileSelection?.(hasSelection) }, [hasSelection, onMobileSelection])
+  useEffect(() => () => onMobileSelection?.(false), [onMobileSelection])
+  useEffect(() => { close() }, [clearMobileSelection, close, mobile])
+
+  function selectMobile(id: string, anchor: HTMLElement) {
+    if (!editor.getBlock(id)) return
+    const ids = mobileIds.includes(id) ? mobileIds.filter(value => value !== id) : [...mobileIds, id]
+    if (!ids.length) { close(); return }
+    paint(ids)
+    if (request) {
+      setSub(null)
+      setRequest({ ...request, ids, active: ids.includes(request.active) ? request.active : ids[0] })
+    } else if (!mobileIds.length) {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+      setSheetHeight(Math.round(innerHeight / 2))
+      open({ active: id, ids, anchor, top: 0, left: 0 })
+    }
+  }
+
+  function dismissSheet() {
+    setSub(null)
+    setRequest(null)
+  }
 
   useEffect(() => {
     const listeners = new AbortController()
@@ -245,15 +276,6 @@ export function EditorBlockControls({
       },
       options,
     )
-    document.addEventListener('pointerup', event => {
-      if (event.pointerType !== 'touch' || !matchMedia('(max-width: 680px)').matches) return
-      const target = event.target
-      if (!(target instanceof Element) || target.closest('.mobile-block-toolbar,[popover]')) return
-      const root = editor.domElement
-      if (!root?.contains(target)) { setTouchBlock(undefined); return }
-      const row = target.closest<HTMLElement>('.bn-block[data-id]')
-      setTouchBlock(row?.dataset.id)
-    }, { signal: listeners.signal })
     document.addEventListener(
       'pointercancel',
       () => {
@@ -383,7 +405,7 @@ export function EditorBlockControls({
 
   useLayoutEffect(() => {
     const el = box.current
-    if (!request || !el) return
+    if (mobile || !request || !el) return
     sideMenu.freezeMenu()
     el.showPopover()
     list.current?.querySelector('button')?.focus({ preventScroll: true })
@@ -404,10 +426,17 @@ export function EditorBlockControls({
       if (el.matches(':popover-open')) el.hidePopover()
       sideMenu.unfreezeMenu()
     }
-  }, [request, sideMenu, close])
+  }, [mobile, request, sideMenu, close])
 
   useLayoutEffect(() => {
-    if (!request || !list.current) return
+    const panel = box.current
+    if (!sheetOpen || !panel) return
+    panel.showPopover()
+    return () => { if (panel.matches(':popover-open')) panel.hidePopover() }
+  }, [sheetOpen])
+
+  useLayoutEffect(() => {
+    if (mobile || !request || !list.current) return
     const position = () => {
       const main = list.current
       if (!main) return
@@ -442,7 +471,7 @@ export function EditorBlockControls({
       main.removeEventListener('scroll', position)
       window.removeEventListener('resize', position)
     }
-  }, [request, sub])
+  }, [mobile, request, sub])
 
   const blocks = rootBlocks(editor, request?.ids ?? [])
   const hasSync = (block: NoteBlock): boolean => block.type === 'listvaSynced' || !!block.children?.some(hasSync)
@@ -583,7 +612,7 @@ export function EditorBlockControls({
     }
     if (focus)
       requestAnimationFrame(() =>
-        child.current?.querySelector<HTMLElement>('input,button:not(.sub-back),textarea')?.focus(),
+        child.current?.querySelector<HTMLElement>('input,button:not(.sub-back),textarea')?.focus({ preventScroll: true }),
       )
   }
   function item(label: string, Icon: LucideIcon, act: () => void, key?: string) {
@@ -613,7 +642,7 @@ export function EditorBlockControls({
         aria-haspopup="dialog"
         onPointerEnter={(event) => {
           const bounds = list.current?.getBoundingClientRect()
-          if (event.pointerType === 'mouse' && bounds && Math.max(bounds.left, innerWidth - bounds.right) >= 236)
+          if (!mobile && event.pointerType === 'mouse' && bounds && Math.max(bounds.left, innerWidth - bounds.right) >= 236)
             showSub(name, event.currentTarget)
         }}
         onClick={(event) => showSub(name, event.currentTarget, true)}
@@ -649,25 +678,8 @@ export function EditorBlockControls({
       : []
   return (
     <ControlsOwner.Provider value={owner}>
-      {touchBlock && !request && createPortal(<div className="mobile-block-toolbar" aria-label="Управление блоком">
-        <button type="button" className="icon-button" aria-label="Добавить блок после текущего" onClick={() => {
-          const block = editor.getBlock(touchBlock)
-          if (!block) return
-          const [next] = editor.insertBlocks([{ type: 'paragraph' }], block, 'after')
-          editor.setTextCursorPosition(next)
-          editor.focus()
-          suggestions.openSuggestionMenu('/', { ignoreQueryLength: true })
-          setTouchBlock(undefined)
-        }}><Plus size={19}/></button>
-        <button type="button" className="icon-button" aria-label="Настроить текущий блок" onClick={event => {
-          if (!editor.getBlock(touchBlock)) return
-          const anchor = editor.domElement?.querySelector<HTMLElement>('.bn-block[data-id="' + CSS.escape(touchBlock) + '"]')
-          if (!anchor) return
-          const rect = event.currentTarget.getBoundingClientRect()
-          open({ active: touchBlock, ids: [touchBlock], anchor, top: rect.top, left: rect.left })
-        }}><GripVertical size={18}/></button>
-      </div>, editor.domElement?.closest('dialog[open]') ?? document.body)}
-      <SideMenuController
+      {mobile && <MobileBlockTools editor={editor} owner={owner} ids={mobileIds} choose={selectMobile} reportError={onError} />}
+      {!mobile && <SideMenuController
         sideMenu={BlockTools}
         floatingUIOptions={{
           useFloatingOptions: {
@@ -697,17 +709,25 @@ export function EditorBlockControls({
             ],
           },
         }}
-      />
+      />}
       {request &&
         createPortal(
           <div
             ref={box}
-            popover="auto"
+            popover={mobile ? "manual" : "auto"}
             role="dialog"
             aria-label="Действия блока"
-            className="block-menu-layer"
+            className={mobile ? "block-menu-layer mobile-block-sheet" : "block-menu-layer"}
+            style={mobile ? { height: sheetHeight || undefined } : undefined}
+            data-submenu={mobile && !!sub ? "true" : undefined}
             data-block-owner={owner}
             onKeyDown={(event) => {
+              if (mobile && event.key === 'Escape' && !sub) {
+                event.preventDefault()
+                event.stopPropagation()
+                dismissSheet()
+                return
+              }
               if (
                 event.key === 'Escape' ||
                 (event.key === 'ArrowLeft' && sub && !(event.target instanceof HTMLInputElement))
@@ -734,6 +754,7 @@ export function EditorBlockControls({
               }
             }}
           >
+            {mobile && <MobileSheetGrip height={sheetHeight} resize={setSheetHeight} dismiss={dismissSheet}/>}
             <div ref={list} className="block-menu-panel block-actions-popover">
               {source && editSource && item('Изменить источник', FilePenLine, () => finish(() => editSource(source.id)))}
               {source && (source.type === 'image' || source.type === 'video') && source.props.url && editMediaSize &&
@@ -957,7 +978,7 @@ export function EditorBlockControls({
                   </>
                 )}
                 {sub === 'link' && link && <PageLinkSettings style={link.props}
-                  hasCover={!!getPage?.(link.props.pageId)?.cover}
+                  chooseFormat={mobile} hasCover={!!getPage?.(link.props.pageId)?.cover}
                   change={props => editor.updateBlock(link, { props })} />}
                 {sub === 'moveTo' && (
                   <>

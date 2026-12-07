@@ -21,7 +21,9 @@ import { isLiveService, type LiveService } from './embeddedSources'
 import { BookmarkDialog, bookmarkUrl, emptyBookmark } from './WebBookmark'
 import { resolveFile, uploadFile } from './storage'
 
-export function Editor({ page, reveal, scope, theme, readOnly = false, publicView = false, sharedChecks, onChange, onError, createSubpage, createDatabase, chooseDatabase, renderDatabase, renderPageLink, getPage, updateIcon, linkablePages, destinations, sendToPage, toSubpage, saveComment, exportBlocks, pageHref, openPage }: {
+export function Editor({ page, reveal, scope, theme, readOnly = false, publicView = false, sharedChecks, onChange, onError, createSubpage, createDatabase, chooseDatabase, renderDatabase, renderPageLink, getPage, updateIcon, linkablePages, destinations, sendToPage, toSubpage, saveComment, exportBlocks, pageHref, openPage, onMobileSelection, clearMobileSelection }: {
+  onMobileSelection?: BlockActionsProps['onMobileSelection']
+  clearMobileSelection?: number
   pageHref?: (id: string) => string
   openPage?: (id: string) => void
   exportBlocks?: BlockActionsProps['exportBlocks']
@@ -197,7 +199,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
       applied.current = blocks
       onChange(blocks)
     }}>
-      {!readOnly && <EditorBlockControls page={page} destinations={destinations} sendToPage={sendToPage} toSubpage={toSubpage} onError={onError} saveComment={saveComment} exportBlocks={exportBlocks} editSource={setAssetAt} editMediaSize={setSizeAt} persistIds={() => onChange(editor.document)} />}
+      {!readOnly && <EditorBlockControls page={page} onMobileSelection={onMobileSelection} clearMobileSelection={clearMobileSelection} destinations={destinations} sendToPage={sendToPage} toSubpage={toSubpage} onError={onError} saveComment={saveComment} exportBlocks={exportBlocks} editSource={setAssetAt} editMediaSize={setSizeAt} persistIds={() => onChange(editor.document)} />}
       {!readOnly && <SuggestionMenuController triggerCharacter="/" getItems={async query => {
         const items = getDefaultReactSlashMenuItems(editor).filter(item => !('key' in item && (item.key === 'heading_5' || item.key === 'heading_6' || item.key === 'emoji')))
         items.push({ title: 'Сворачиваемый заголовок 4', aliases: ['heading 4', 'раскрываемый заголовок', 'toggle'],

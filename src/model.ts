@@ -1,12 +1,14 @@
 import type { NoteBlock } from './editorSchema'
 
 export type PageIcon = string
+export type CoverPosition = { x: number; y: number }
 export type Page = {
   id: string
   parentId: string | null
   title: string
   icon: PageIcon
   cover?: string
+  coverPosition?: CoverPosition
   trashed?: boolean
   blocks: NoteBlock[]
   databaseIds: string[]
@@ -88,7 +90,7 @@ export type TableView = {
   filter?: { fieldId: string; value: string }
   sort?: { fieldId: string; direction: 'asc' | 'desc' }
 }
-export type RecordTemplate = { id: string; name: string; title: string; icon: string; cover?: string; blocks: Page['blocks']; cells: Record<string, Cell> }
+export type RecordTemplate = { id: string; name: string; title: string; icon: string; cover?: string; coverPosition?: CoverPosition; blocks: Page['blocks']; cells: Record<string, Cell> }
 export type Database = { id: string; name: string; fields: Field[]; rows: Row[]; views?: TableView[]; titleIcon?: string; titleFieldName?: string; templates?: RecordTemplate[]; defaultTemplateId?: string }
 
 export const DEFAULT_TABLE_VIEW: TableView = { id: 'default', name: 'Таблица' }

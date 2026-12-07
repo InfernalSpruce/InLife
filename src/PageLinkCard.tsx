@@ -11,13 +11,19 @@ const formats = [
   ['row', 'Строка', AlignLeft], ['medium', 'Широкая строка', PanelRight], ['card', 'Карточка', Square],
 ] as const
 
-export function PageLinkSettings({ style, hasCover, change }: {
-  style: PageLinkStyle; hasCover: boolean; change: (props: Partial<PageLinkStyle>) => void
+export function PageLinkSettings({ style, hasCover, change, chooseFormat }: {
+  style: PageLinkStyle; hasCover: boolean; chooseFormat?: boolean; change: (props: Partial<PageLinkStyle>) => void
 }) {
   const format = style.appearance === 'medium' ? 'medium' : 'card'
   const isCard = style.appearance !== 'row'
   const canDim = isCard && hasCover && style.showCover
   return <div className="block-link-style">
+    {chooseFormat && <div className="mobile-link-formats" role="group" aria-label="Вид ссылки">
+      {formats.map(([value, name, Glyph]) => <button type="button" className="block-action" key={value}
+        aria-pressed={(style.appearance || 'row') === value} onClick={() => change({ appearance: value })}>
+        <Glyph size={16}/> {name} {(style.appearance || 'row') === value && <Check className="tail" size={14}/>}
+      </button>)}
+    </div>}
     {isCard && <fieldset className="page-link-layout">
       <legend>Оформление</legend>
       <div className="link-layout-options">{([['split', 'Стандартное'], ['cover', 'На обложке']] as const).map(([id, name]) =>
@@ -71,7 +77,7 @@ export function PageLinkCard({ page, style, href, navigate, change, updateIcon }
     <div className={'embedded-page-link link-' + format} data-link-layout={layout}
       data-link-tone={format === 'row' ? undefined : style.cardColor} data-link-cover={!!cover}>
       {format !== 'row' && <div className="page-link-art" data-link-dim={!!cover && !!style.dimCover}>
-        {cover && <PageCoverPreview value={cover}/>}
+        {cover && <PageCoverPreview value={cover} position={page.coverPosition}/>}
       </div>}
       <div className="page-link-main">
         {(format !== 'row' || style.showIcon) && <span className="page-link-icon-slot">
