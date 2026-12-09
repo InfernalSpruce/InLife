@@ -1,3 +1,4 @@
+import { codeBlockOptions } from '@blocknote/code-block'
 import { blockColors as colors } from './blockColors'
 import { PageLinkSettings } from './PageLinkCard'
 import { SideMenuExtension } from '@blocknote/core/extensions'
@@ -178,6 +179,8 @@ export function EditorBlockControls({
   const editor = useBlockNoteEditor(editorSchema)
   const sideMenu = useExtension(SideMenuExtension)
   const owner = useId()
+  const pageDropState = useRef({ pageId: page.id, destinations, sendToPage, onError })
+  pageDropState.current = { pageId: page.id, destinations, sendToPage, onError }
   const mobile = useMobileLayout()
   const [mobileIds, setMobileIds] = useState<string[]>([])
   const [sheetHeight, setSheetHeight] = useState(0)
@@ -208,6 +211,20 @@ export function EditorBlockControls({
   )
   const hasSelection = mobile && mobileIds.length > 0
   const sheetOpen = mobile && !!request
+  useEffect(() => {
+    if (!sheetOpen) return
+    const viewport = window.visualViewport
+    const sheet = box.current
+    if (!viewport || !sheet) return
+    const position = () => {
+      sheet.style.setProperty('--sheet-keyboard-offset', Math.max(0, innerHeight - viewport.offsetTop - viewport.height) + 'px')
+      sheet.style.setProperty('--sheet-visible-height', viewport.height + 'px')
+    }
+    position()
+    viewport.addEventListener('resize', position)
+    viewport.addEventListener('scroll', position)
+    return () => { viewport.removeEventListener('resize', position); viewport.removeEventListener('scroll', position) }
+  }, [sheetOpen])
   useEffect(() => { onMobileSelection?.(hasSelection) }, [hasSelection, onMobileSelection])
   useEffect(() => () => onMobileSelection?.(false), [onMobileSelection])
   useEffect(() => { close() }, [clearMobileSelection, close, mobile])
@@ -238,7 +255,19 @@ export function EditorBlockControls({
     let dragging = false
     let moving: string[] = []
     let marker: HTMLElement | undefined
+    let pageMarker: HTMLElement | undefined
+    function pageDestination(event: DragEvent) {
+      const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-page-drop-target]') : null
+      const id = target?.dataset.pageDropTarget
+      const { pageId, sendToPage, destinations } = pageDropState.current
+      if (!id || id === pageId || !sendToPage || !destinations?.some(item => item.id === id)) return null
+      const roots = rootBlocks(editor, moving)
+      const hasTarget = (block: NoteBlock): boolean => (block.type === 'listvaSubpage' && block.props?.pageId === id) || !!block.children?.some(hasTarget)
+      return roots.length && !roots.some(hasTarget) ? { target, id, roots } : null
+    }
     function clearMarker() {
+      pageMarker?.removeAttribute('data-block-page-drop')
+      pageMarker = undefined
       marker?.removeAttribute('data-column-drop')
       marker = undefined
     }
@@ -307,8 +336,16 @@ export function EditorBlockControls({
     )
     document.addEventListener('dragover', (event) => {
       if (!dragging) return
-      const next = columnDestination(editor, event, moving)
+      const destination = pageDestination(event)
       clearMarker()
+      if (destination) {
+        event.preventDefault(); event.stopImmediatePropagation()
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+        pageMarker = destination.target
+        pageMarker?.setAttribute('data-block-page-drop', '')
+        return
+      }
+      const next = columnDestination(editor, event, moving)
       if (!next) return
       event.preventDefault()
       event.stopImmediatePropagation()
@@ -318,8 +355,16 @@ export function EditorBlockControls({
     }, options)
     document.addEventListener('drop', (event) => {
       if (!dragging) return
-      const next = columnDestination(editor, event, moving)
+      const destination = pageDestination(event)
       clearMarker()
+      if (destination) {
+        event.preventDefault(); event.stopImmediatePropagation()
+        try { pageDropState.current.sendToPage?.(destination.id, destination.roots, true) }
+        catch { pageDropState.current.onError?.('Не удалось перенести блоки на страницу.') }
+        paint([]); dragging = false; moving = []; sideMenu.blockDragEnd(); sideMenu.unfreezeMenu()
+        return
+      }
+      const next = columnDestination(editor, event, moving)
       if (!next) return
       event.preventDefault()
       event.stopImmediatePropagation()
@@ -756,6 +801,14 @@ export function EditorBlockControls({
           >
             {mobile && <MobileSheetGrip height={sheetHeight} resize={setSheetHeight} dismiss={dismissSheet}/>}
             <div ref={list} className="block-menu-panel block-actions-popover">
+              {blocks.length === 1 && blocks[0].type === 'codeBlock' && <label className="block-code-language">Язык кода
+                <select aria-label="Язык кода" value={blocks[0].props.language} onChange={event => {
+                  editor.updateBlock(blocks[0], { props: { language: event.currentTarget.value } })
+                }}>
+                  {Object.entries(codeBlockOptions.supportedLanguages ?? {}).map(([id, language]) =>
+                    <option key={id} value={id}>{id === 'text' ? 'Обычный текст' : language.name}</option>)}
+                </select>
+              </label>}
               {source && editSource && item('Изменить источник', FilePenLine, () => finish(() => editSource(source.id)))}
               {source && (source.type === 'image' || source.type === 'video') && source.props.url && editMediaSize &&
                 item('Размер на странице', Scale, () => finish(() => editMediaSize(source.id)))}
@@ -1004,7 +1057,6 @@ export function EditorBlockControls({
                         onClick={() =>
                           finish(() => {
                             sendToPage?.(p.id, blocks, sub === 'moveTo')
-                            if (sub === 'moveTo') editor.removeBlocks(blocks)
                           })
                         }
                       >

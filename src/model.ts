@@ -95,7 +95,7 @@ export type Database = { id: string; name: string; fields: Field[]; rows: Row[];
 
 export const DEFAULT_TABLE_VIEW: TableView = { id: 'default', name: 'Таблица' }
 export type Workspace = { schema: 1; pages: Page[]; databases: Database[] }
-export type CachedWorkspace = { data: Workspace; revision: number | null; storageRevision?: number; dirty: boolean }
+export type CachedWorkspace = { data: Workspace; revision: number | null; storageRevision?: number; dirty: boolean; cloudBase?: Workspace; cloudAttempt?: { id: string; snapshot: Omit<CachedWorkspace, 'cloudAttempt'> } }
 
 export const HOME_ID = 'home'
 export const STATUS_OPTIONS = ['В процессе', 'Запланировано', 'Готово']

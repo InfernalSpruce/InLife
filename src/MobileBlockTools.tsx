@@ -17,7 +17,7 @@ export function useMobileLayout() {
 type Row = { id: string; top: number; left: number; link: boolean }
 type ElementRow = { id: string; element: HTMLElement; body: HTMLElement }
 type Target = { id: string; where: 'before' | 'after'; top: number; left: number; width: number }
-type Hold = { pointer: number; x: number; y: number; timer: number; active: boolean; yNow: number }
+type Hold = { pointer: number; x: number; y: number; timer: number; active: boolean; yNow: number; readyIds: string[] }
 
 const calloutRow = '.bn-block[data-id]:has(> .node-listvaCallout)'
 const columnRow = '.bn-block[data-id]:has(> .node-listvaColumns)'
@@ -137,7 +137,7 @@ export function MobileBlockTools({ editor, owner, ids, choose, reportError }: {
       let nearest = Infinity
       target = undefined
       for (const { id, element, body } of visibleRows(root!)) {
-        if (selectedRow(element)) continue
+        if (selectedRow(element) || (hold?.readyIds ?? []).some(id => element.closest('.bn-block[data-id="' + CSS.escape(id) + '"]'))) continue
         const box = body.getBoundingClientRect()
         const distance = Math.max(box.top - y, y - box.bottom, 0) + Math.max(box.left - x, x - box.right, 0) * .3
         if (distance >= nearest) continue
@@ -172,14 +172,17 @@ export function MobileBlockTools({ editor, owner, ids, choose, reportError }: {
       cancelAnimationFrame(scrollFrame)
       surface!.classList.remove('mobile-moving-blocks')
     }
-    root.addEventListener('pointerdown', event => {
+    surface.addEventListener('pointerdown', event => {
       const row = rowAt(event)
-      if (event.button !== 0 || !selectedRow(row)) return
+      const handle = event.target instanceof Element ? event.target.closest<HTMLElement>('.mobile-row-control') : null
+      const id = handle?.dataset.blockId
+      if (event.button !== 0 || (!selectedRow(row) && !id)) return
+      const readyIds = id && !selected.current.includes(id) ? [id] : selected.current
       resetHold()
       event.preventDefault()
-      event.stopPropagation()
-      root.setPointerCapture(event.pointerId)
-      hold = { pointer: event.pointerId, x: event.clientX, y: event.clientY, yNow: event.clientY,
+      if (!id) { event.stopPropagation(); root.setPointerCapture(event.pointerId) }
+      else handle?.setPointerCapture(event.pointerId)
+      hold = { pointer: event.pointerId, x: event.clientX, y: event.clientY, yNow: event.clientY, readyIds,
         active: false, timer: window.setTimeout(() => {
           if (!hold) return
           hold.active = true
@@ -188,7 +191,7 @@ export function MobileBlockTools({ editor, owner, ids, choose, reportError }: {
           autoScroll()
         }, 380) }
     }, capture)
-    root.addEventListener('pointermove', event => {
+    surface.addEventListener('pointermove', event => {
       if (!hold || hold.pointer !== event.pointerId) return
       if (!hold.active) {
         if (Math.hypot(event.clientX - hold.x, event.clientY - hold.y) > 10) resetHold()
@@ -199,13 +202,14 @@ export function MobileBlockTools({ editor, owner, ids, choose, reportError }: {
       hold.yNow = event.clientY
       findTarget(event.clientY, event.clientX)
     }, capture)
-    root.addEventListener('pointerup', event => {
+    surface.addEventListener('pointerup', event => {
       if (!hold || hold.pointer !== event.pointerId) return
       const destination = hold.active ? target : undefined
-      suppressClickUntil = performance.now() + 400
+      const ids = hold.readyIds
+      if (hold.active) suppressClickUntil = performance.now() + 400
       resetHold()
       if (!destination) return
-      const ordered = visibleRows(root).map(row => row.id).filter(id => selected.current.includes(id))
+      const ordered = visibleRows(root).map(row => row.id).filter(id => ids.includes(id))
       const blocks = rootBlocks(editor, ordered)
       const anchor = editor.getBlock(destination.id)
       if (!blocks.length || !anchor) return
@@ -220,12 +224,12 @@ export function MobileBlockTools({ editor, owner, ids, choose, reportError }: {
         onError.current('Не удалось переместить блоки.')
       }
     }, capture)
-    root.addEventListener('pointercancel', resetHold, capture)
-    root.addEventListener('lostpointercapture', resetHold, capture)
+    surface.addEventListener('pointercancel', resetHold, capture)
+    surface.addEventListener('lostpointercapture', resetHold, capture)
     root.addEventListener('contextmenu', event => {
       if (selectedRow(rowAt(event))) event.preventDefault()
     }, capture)
-    root.addEventListener('click', event => {
+    surface.addEventListener('click', event => {
       const row = rowAt(event)
       if (selectedRow(row) || performance.now() < suppressClickUntil) {
         event.preventDefault()
@@ -250,7 +254,7 @@ export function MobileBlockTools({ editor, owner, ids, choose, reportError }: {
   return surface && createPortal(<div ref={setLayer} className="mobile-block-controls" data-export-control data-block-owner={owner}>
     {rows.filter(row => ids.length || row.link || row.id === focused).map(row => {
       const checked = ids.includes(row.id)
-      return <button key={row.id} type="button" className="mobile-row-control"
+      return <button key={row.id} type="button" className="mobile-row-control" data-block-id={row.id}
         style={{ top: row.top, left: row.left }}
         aria-label={ids.length ? (checked ? 'Снять выделение блока' : 'Выделить блок') : 'Действия блока'}
         aria-pressed={ids.length ? checked : undefined}

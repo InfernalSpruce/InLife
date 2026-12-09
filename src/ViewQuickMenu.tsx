@@ -10,6 +10,7 @@ export type ViewActions = {
   copy: (id: string) => void
   canCopy?: (id: string) => boolean
   exportCsv?: { id: string; run: () => void }
+  exportRecords?: { id: string; run: () => void }
   duplicate: (id: string) => void
   remove?: (id: string) => void
 }
@@ -93,6 +94,8 @@ export function ViewQuickMenu({ view, id, trigger, actions, beforeConfigure }: {
       <hr/>
       {actions.exportCsv?.id === view.id && <button className="view-quick-action" type="button"
         onClick={() => run(() => actions.exportCsv?.run())}><Download size={16}/><span>Скачать CSV</span></button>}
+      {actions.exportRecords?.id === view.id && <button className="view-quick-action" type="button"
+        onClick={() => run(() => actions.exportRecords?.run())}><Download size={16}/><span>Экспорт страниц записей</span></button>}
       <button className="view-quick-action" type="button" disabled={actions.canCopy?.(view.id) === false}
         title={actions.canCopy?.(view.id) === false ? 'Этот вид существует только в текущем сеансе' : undefined}
         onClick={() => run(() => actions.copy(view.id))}>

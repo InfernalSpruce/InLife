@@ -1,4 +1,4 @@
-import { useId, useRef } from 'react'
+import { useId, useRef, useState } from 'react'
 import { AlignLeft, Check, PanelRight, PencilLine, Square, X } from 'lucide-react'
 import { blockColors } from './blockColors'
 import type { PageLinkStyle } from './editorSchema'
@@ -6,6 +6,7 @@ import { IconPicker, itemIcon } from './IconPicker'
 import { titleOf, type Page } from './model'
 import { PageCoverPreview } from './PageMedia'
 import { useAnchoredPopover } from './useAnchoredPopover'
+import { pageDragType } from './pageMove'
 
 const formats = [
   ['row', 'Строка', AlignLeft], ['medium', 'Широкая строка', PanelRight], ['card', 'Карточка', Square],
@@ -59,21 +60,32 @@ export function PageLinkSettings({ style, hasCover, change, chooseFormat }: {
   </div>
 }
 
-export function PageLinkCard({ page, style, href, navigate, change, updateIcon }: {
-  page: Page; style: PageLinkStyle; href: string; navigate?: () => void;
+export function PageLinkCard({ page, style, href, navigate, change, updateIcon, movePage }: {
+  page: Page; style: PageLinkStyle; href: string; navigate?: () => void; movePage?: (id: string) => void;
   change?: (props: Partial<PageLinkStyle>) => void; updateIcon?: (icon: string) => void
 }) {
   const id = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   useAnchoredPopover(trigger, panel, 'end', true)
+  const [pageDrop, setPageDrop] = useState(false)
   const format = style.appearance === 'card' || style.appearance === 'medium' ? style.appearance : 'row'
   const cover = format !== 'row' && style.showCover ? page.cover : undefined
   const layout = style.coverLayout === 'cover' ? 'cover' : 'split'
   const title = titleOf(page)
   const Icon = itemIcon(page.icon)
   const size = format === 'row' ? 17 : 36
-  return <div className="page-link-block" data-link-format={format}>
+  return <div className="page-link-block" data-link-format={format} data-page-drop-target={movePage ? page.id : undefined}
+    data-block-page-drop={pageDrop ? '' : undefined} onDragOver={event => {
+      if (!movePage || !event.dataTransfer.types.includes(pageDragType)) return
+      event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setPageDrop(true)
+    }} onDragLeave={event => {
+      if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setPageDrop(false)
+    }} onDrop={event => {
+      const source = event.dataTransfer.getData(pageDragType)
+      if (!movePage || !source) return
+      event.preventDefault(); event.stopPropagation(); setPageDrop(false); movePage(source)
+    }}>
     <div className={'embedded-page-link link-' + format} data-link-layout={layout}
       data-link-tone={format === 'row' ? undefined : style.cardColor} data-link-cover={!!cover}>
       {format !== 'row' && <div className="page-link-art" data-link-dim={!!cover && !!style.dimCover}>

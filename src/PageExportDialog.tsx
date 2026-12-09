@@ -8,8 +8,8 @@ const formats: [ExportFormat, string, string][] = [
   ['pdf', 'PDF', 'Листы A4'], ['docx', 'Word', 'Редактируемый документ'], ['png', 'PNG', 'Изображение страницы'], ['md', 'Markdown', 'Текст и вложения'],
 ]
 
-export function PageExportDialog({ close, downloadData, running, start, blockCount }: {
-  close: () => void; downloadData?: () => void; blockCount?: number; running: boolean; start: (options: ExportOptions) => boolean
+export function PageExportDialog({ close, downloadData, running, start, blockCount, completeDatabase }: {
+  close: () => void; downloadData?: () => void; blockCount?: number; completeDatabase?: boolean; running: boolean; start: (options: ExportOptions) => boolean
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [format, setFormat] = useState<ExportFormat>('pdf')
@@ -30,9 +30,9 @@ export function PageExportDialog({ close, downloadData, running, start, blockCou
       onChange={event => setDescendants(event.target.checked)}/> Включить вложенные страницы</label>}
     {format === 'md' && descendants && <label className="export-children"><input type="checkbox" checked={folders}
       onChange={event => setFolders(event.target.checked)}/> Создать папки для подстраниц</label>}
-    <label className="export-children"><input type="checkbox" checked={current}
-      onChange={event => setCurrent(event.target.checked)}/> Сохранить в текущем виде</label>
-    <p className="share-note">{current ? 'Сохраняются раскрытые блоки, активные виды и показанные записи.'
+    {!completeDatabase && <label className="export-children"><input type="checkbox" checked={current}
+      onChange={event => setCurrent(event.target.checked)}/> Сохранить в текущем виде</label>}
+    <p className="share-note">{completeDatabase ? 'В экспорт войдут все записи базы, их свойства и содержимое страниц.' : current ? 'Сохраняются раскрытые блоки, активные виды и показанные записи.'
       : 'Экспортируются раскрытые блоки и полное содержимое баз.'}</p>
     {(format === 'png' || format === 'md') && <p className="share-note">Несколько файлов скачиваются одним ZIP-архивом.</p>}
     {running && <p className="share-note" role="status">Другой файл уже готовится. Его статус виден в меню «Экспорты».</p>}

@@ -2,7 +2,7 @@ import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useState } from 'react'
 import { FolderInput, Link2, X } from 'lucide-react'
 import { buildinSpaceId, mergeBuildinWorkspace, readBuildinArchive, uploadBuildinFiles, type BuildinArchive } from './buildinImport'
-import { connectBuildin, hasDirectBuildin, readBuildinSelection, watchBuildinCooldown, type BuildinProgress, type BuildinSource } from './buildinDirect'
+import { buildinPageFromLink, connectBuildin, hasDirectBuildin, readBuildinSelection, watchBuildinCooldown, type BuildinProgress, type BuildinSource } from './buildinDirect'
 import { createSpace, listSpaces, readCloudSpace, saveCloudSpace, workspaceKey, type Space } from './spaces'
 import { isLocalScope, readLocal, updateWorkspaceCache } from './storage'
 import type { CachedWorkspace, Workspace } from './model'
@@ -38,6 +38,7 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
   const [error, setError] = useState('')
   const [inputs, setInputs] = useState<{ archive: BuildinArchive; file?: File; name: string }[]>([])
   const [source, setSource] = useState<BuildinSource>()
+  const [sourceLink, setSourceLink] = useState('')
   const [roots, setRoots] = useState<Set<string>>(new Set())
   const [selected, setSelected] = useState<boolean[]>([])
   const [destination, setDestination] = useState(spaceId)
@@ -218,6 +219,19 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
       </div>
         {source && <>
           <h3>{source.name}</h3>
+          {!source.roots.length && <p>Если в Buildin вы выдали доступ отдельным страницам, добавьте их по ссылкам.</p>}
+          <form onSubmit={async event => {
+            event.preventDefault(); setError(''); setBusy(true)
+            try {
+              const root = await buildinPageFromLink(sourceLink)
+              setSource(current => current && ({ ...current, roots: [...current.roots.filter(item => item.id !== root.id), root] }))
+              setRoots(current => new Set([...current, root.id])); setSourceLink('')
+            } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось прочитать страницу Buildin.') }
+            finally { setBusy(false) }
+          }}>
+            <label>Ссылка на страницу или базу Buildin<input value={sourceLink} disabled={busy} onChange={event => setSourceLink(event.target.value)} required /></label>
+            <button type="submit" className="button secondary small" disabled={busy || !sourceLink.trim()}>Добавить страницу</button>
+          </form>
           <ul className="buildin-import-sources">
             {source.roots.map(root => <li key={root.id}><label>
               <input type="checkbox" checked={roots.has(root.id)} disabled={busy} onChange={event => {

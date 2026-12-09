@@ -228,7 +228,7 @@ export function DateCalendar({ rows, pages, openPage, showIcons, field, endField
     .filter(day => !hideWeekends || (day.getDay() !== 0 && day.getDay() !== 6))
   const navigate = (direction: 1 | -1) => showDay(week
     ? new Date(year, month, selectedDay.getDate() + direction * 7) : new Date(year, month + direction, 1))
-  const toolbarTitle = week ? shortDay.format(days[0]) + ' — ' + dayName.format(days[days.length - 1]) : monthName.format(firstDay)
+  const toolbarTitle = week ? shortDay.format(days[0]) + ' — ' + dayName.format(days[days.length - 1]) : monthName.format(firstDay).replace(/\s+г\.?$/iu, '')
 
   function entrySpan(row: Row) {
     const start = dateInputValue(row.cells[field.id])
@@ -355,7 +355,7 @@ export function DateCalendar({ rows, pages, openPage, showIcons, field, endField
             {!!entries.length && <button type="button" className="calendar-mobile-count"
               aria-label={dayName.format(date) + ' · записей: ' + entries.length}
               onClick={() => showDay(date, true)}>
-              {entries.length}
+              {entries.length > 999 ? String(entries.length).slice(0, 3) + '…' : entries.length}
             </button>}
             {entries.slice(0, week ? 7 : 3).map(row => {
               const page = pages.get(row.pageId)

@@ -194,6 +194,20 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
       event.stopPropagation()
       setBookmark({ id: block.id, url: plain, pasted: true })
     }} onChange={() => {
+      if (!readOnly && matchMedia('(max-width: 680px)').matches) requestAnimationFrame(() => {
+        const selection = window.getSelection()
+        const root = editor.domElement
+        if (!selection?.rangeCount || !selection.isCollapsed || !root?.contains(selection.anchorNode)) return
+        const rect = selection.getRangeAt(0).getBoundingClientRect()
+        const viewport = window.visualViewport
+        const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight
+        if (rect.height && rect.bottom > bottom - 20) {
+          const pane = root.closest('.side-pane-scroll, .main-shell')
+          const delta = rect.bottom - bottom + 32
+          if (pane && pane.scrollHeight > pane.clientHeight && /auto|scroll/.test(getComputedStyle(pane).overflowY)) pane.scrollBy(0, delta)
+          else window.scrollBy(0, delta)
+        }
+      })
       if (readOnly || replacing.current) return
       const blocks = editor.document
       applied.current = blocks
@@ -269,7 +283,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
         const ordered = items.map(item => {
           const key = 'key' in item && typeof item.key === 'string' ? item.key : customKeys[item.title]
           const order = menuKeys.get(key)
-          return { ...item, icon: <BlockTypeIcon name={key}/>, group: order?.group ?? 'Дополнительно', rank: order?.rank ?? 999 }
+          return { ...item, title: key === 'paragraph' ? 'Абзац' : item.title, subtext: undefined, icon: <BlockTypeIcon name={key}/>, group: order?.group ?? 'Дополнительно', rank: order?.rank ?? 999 }
         }).sort((a, b) => a.rank - b.rank)
         return filterSuggestionItems(ordered, query)
       }} />}

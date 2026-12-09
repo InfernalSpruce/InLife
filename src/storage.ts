@@ -47,7 +47,11 @@ export async function writeLocal<T>(store: string, key: string, value: T): Promi
   })
 }
 
-export async function updateWorkspaceCache(key: string, update: (current?: CachedWorkspace) => CachedWorkspace | undefined) {
+export function updateWorkspaceCache(key: string, update: (current?: CachedWorkspace) => CachedWorkspace | undefined) {
+  return updateWorkspaceValue(key, update)
+}
+
+export async function updateWorkspaceValue<T>(key: string, update: (current?: T) => T | undefined) {
   const db = await openLocal()
   await new Promise<void>((resolve, reject) => {
     const transaction = db.transaction('workspaces', 'readwrite')

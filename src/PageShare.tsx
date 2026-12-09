@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ChevronRight, Download, ExternalLink, Eye, Globe2, Link2, ListTree, Share2, Waypoints, X } from 'lucide-react'
-import { cloud } from './storage'
+import { ChevronRight, Download, ExternalLink, Eye, Globe2, Link2, ListTree, Share2, FolderTree, X } from 'lucide-react'
+import { cloud, cloudProjectUrl } from './storage'
 import { cloudDeadline, cloudReadTimeout } from './cloudConnection'
 import type { CoverPosition, Page } from './model'
 import { readCloudSpace } from './spaces'
@@ -51,7 +51,18 @@ export function SharePageButton({ page, space, scope, enabled, settle, menuItem 
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
   const [showUrl, setShowUrl] = useState(false)
-  const url = share ? new URL('?share=' + encodeURIComponent(share.token), location.href).href : ''
+  const localShell = location.hostname === 'inlife.example'
+  const sitePreference = 'inlife:publication-site:' + cloudProjectUrl
+  const [site, setSite] = useState(() => localStorage.getItem(sitePreference) ??
+    (cloudProjectUrl === 'https://lajkdeppbalyyvffkvag.supabase.co' ? 'https://inlife-notes.vercel.app' : ''))
+  let base = localShell ? undefined : location.href
+  if (localShell) {
+    try {
+      const address = new URL(site.trim())
+      if (address.protocol === 'https:' && !address.username && !address.password && !address.search && !address.hash && address.hostname !== 'inlife.example') base = address.href
+    } catch { /* An incomplete address is not usable. */ }
+  }
+  const url = share && base ? new URL('?share=' + encodeURIComponent(share.token), base).href : ''
 
   const load = useCallback(async () => {
     if (!enabled || !cloud) return
@@ -154,16 +165,22 @@ export function SharePageButton({ page, space, scope, enabled, settle, menuItem 
             <button type="button" className="share-switch" role="switch" aria-label="Публичный доступ" aria-checked={!!share}
               disabled={busy} onClick={() => void publish(!!share)} />
           </div>
+          {localShell && <label className="share-site">Адрес веб-версии InLife
+            <input type="url" placeholder="https://ваш-сайт.vercel.app" value={site} onChange={event => {
+              setSite(event.target.value); setCopied(false); setShowUrl(false)
+              localStorage.setItem(sitePreference, event.target.value)
+            }} />
+          </label>}
           <div className="share-link">
             <Eye size={16} aria-hidden="true"/>
             <div>Доступ по ссылке<small>Просмотр и локальные изменения</small></div>
-            {share && <button className="button ghost small" type="button" disabled={busy} onClick={() => void copyLink()}>
+            {share && <button className="button ghost small" type="button" disabled={busy || !url} onClick={() => void copyLink()}>
               <Link2 size={15}/> Копировать ссылку
             </button>}
           </div>
           {showUrl && <input className="share-url" aria-label="Публичная ссылка" value={url} readOnly onFocus={event => event.currentTarget.select()}/>}
           <div className="share-options">
-            <label className="share-children"><Waypoints size={16}/> <span>Включить подстраницы</span>
+            <label className="share-children"><FolderTree size={16}/> <span>Включить подстраницы</span>
               <input type="checkbox" checked={children} disabled={busy} onChange={event => { setChildren(event.target.checked); setCopied(false) }} />
             </label>
             {([
@@ -181,7 +198,7 @@ export function SharePageButton({ page, space, scope, enabled, settle, menuItem 
           {share && <footer className="share-buttons">
             <button type="button" className="button secondary small" disabled={busy}
               onClick={() => void publish()}>Сохранить настройки</button>
-            <a className="button ghost small" href={url} target="_blank" rel="noopener noreferrer" aria-label="Открыть опубликованную страницу"><ExternalLink size={16}/></a>
+            {url && <a className="button ghost small" href={url} target="_blank" rel="noopener noreferrer" aria-label="Открыть опубликованную страницу"><ExternalLink size={16}/></a>}
           </footer>}
 
         </>}

@@ -71,8 +71,14 @@ export type BuildinSource = { id: string; name: string; roots: { id: string; nam
 export async function connectBuildin(): Promise<BuildinSource> {
   const space = await call('connect')
   const id = sourceId(space.id)
+  if (space.restricted === true) return { id: 'buildin-selected-pages', name: 'Выбранные страницы Buildin', roots: [] }
   if (!validId(id)) throw new Error('Buildin не вернул идентификатор пространства.')
-  const directory = await call('buildin_list_workspace_directory', { page_size: 100 })
+  let directory: Dict
+  try { directory = await call('buildin_list_workspace_directory', { page_size: 100 }) }
+  catch (error) {
+    if (!(error instanceof BuildinReadError) || ![401, 403].includes(Number(error.status))) throw error
+    return { id, name: title(space.name) || 'Выбранные страницы Buildin', roots: [] }
+  }
   const sections = [
     ['team', 'buildin_list_team_pages'], ['shared', 'buildin_list_share_pages'], ['private', 'buildin_list_private_pages'],
   ]
@@ -89,6 +95,29 @@ export async function connectBuildin(): Promise<BuildinSource> {
     roots.set(key, { id: key, name: title(item.title) || 'Без названия', database: item.page_type === 'database' })
   }
   return { id, name: title(space.name) || 'Buildin', roots: [...roots.values()] }
+}
+
+export async function buildinPageFromLink(raw: string): Promise<BuildinSource['roots'][number]> {
+  const input = raw.trim()
+  let path = input
+  if (/^https:\/\//i.test(input)) {
+    const link = new URL(input)
+    if (link.hostname !== 'buildin.ai' && !link.hostname.endsWith('.buildin.ai')) throw new Error('Вставьте ссылку на страницу Buildin.')
+    path = link.pathname
+  }
+  const matches = path.toLowerCase().match(/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}|[\da-f]{32}/g)
+  const value = matches?.at(-1)
+  const id = value?.length === 32 ? value.replace(/^(........)(....)(....)(....)(............)$/, '$1-$2-$3-$4-$5') : value
+  if (!id || !validId(id)) throw new Error('В ссылке не найден ID страницы Buildin.')
+  try {
+    const page = await call('buildin_get_page', { page_id: id })
+    const columns = Object.values(asObject(page.properties)).map(asObject)
+    return { id, name: title(page.title) || title(columns.find(column => column.type === 'title')?.title) || 'Страница Buildin', database: page.page_type === 'database' }
+  } catch (error) {
+    if (!(error instanceof BuildinReadError) || ![403, 404].includes(Number(error.status))) throw error
+    const database = await call('buildin_get_database', { database_id: id })
+    return { id, name: title(database.title) || 'База Buildin', database: true }
+  }
 }
 
 async function stableId(id: string) {
@@ -187,6 +216,21 @@ export async function readBuildinSelection(source: BuildinSource, ids: Set<strin
         await page(id, pageId, title(value.title))
         if (pages.has(id)) result.push({ type: 'listvaSubpage', props: { pageId: await mapId(id), appearance: 'row' } })
         finished()
+        continue
+      }
+      if (type === 'table') {
+        const rows = await readAvailable(() => remaining('buildin_get_block_children', { block_id: id }), 'Строки обычной таблицы')
+        const cells = (rows ?? []).filter(row => row.type === 'table_row' && row.in_trash !== true)
+          .map(row => {
+            const value = asObject(row.table_row).cells
+            return Array.isArray(value) ? value.map(cell => title(cell)) : []
+          }).filter(row => row.length)
+        const width = Math.max(Number(value.table_width) || 0, ...cells.map(row => row.length))
+        if (cells.length && width > 0) result.push({ type: 'table', content: {
+          type: 'tableContent', headerRows: value.has_column_header === true ? 1 : undefined,
+          headerCols: value.has_row_header === true ? 1 : undefined,
+          rows: cells.map(row => ({ cells: Array.from({ length: width }, (_, index) => row[index] ?? '') })),
+        } })
         continue
       }
       const children = raw.has_children === true ? await blocks(id, pageId) : undefined

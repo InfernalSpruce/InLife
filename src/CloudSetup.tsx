@@ -5,14 +5,14 @@ import { saveCloudProject, validateCloudProject } from './cloudConfiguration'
 
 const dashboard = 'https://supabase.com/dashboard'
 const deploy = 'https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FInfernalSpruce%2FInLife&env=VITE_SUPABASE_URL%2CVITE_SUPABASE_PUBLISHABLE_KEY'
-const labels = ['Проект', 'Таблицы', 'Подключение']
+const labels = ['Проект', 'Таблицы', 'Подключение', 'Веб-доступ']
+const guideUrl = 'https://github.com/InfernalSpruce/InLife/blob/main/docs/SYNC.md'
 
-export function CloudSetup({ settle, existing, back }: { settle: () => Promise<boolean>; existing?: boolean; back?: () => void }) {
-  const [step, setStep] = useState(existing ? 2 : -1)
+export function CloudSetup({ settle, existing, guide, back }: { settle: () => Promise<boolean>; existing?: boolean; guide?: boolean; back?: () => void }) {
+  const [step, setStep] = useState(guide ? 3 : existing ? 2 : -1)
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [showWeb, setShowWeb] = useState(false)
   const go = (next: number) => {
     setStatus('')
     setError('')
@@ -65,7 +65,7 @@ export function CloudSetup({ settle, existing, back }: { settle: () => Promise<b
       <h3>Подключите это устройство</h3>
       <p>В Supabase нажмите <b>Connect</b> и скопируйте <b>Project URL</b>. Публичный ключ есть в <b>Project Settings → API Keys → Publishable key</b>.</p>
       <p>Затем войдите с той же почтой и паролем InLife. Проект, таблицы и пользователя достаточно создать один раз.</p>
-      <form onSubmit={async event => {
+      {guide ? <p>На другом устройстве откройте <b>Войти → Подключить существующий проект</b>, введите адрес и ключ, затем войдите под тем же аккаунтом.</p> : <form onSubmit={async event => {
         event.preventDefault()
         const fields = new FormData(event.currentTarget)
         setError('')
@@ -83,11 +83,25 @@ export function CloudSetup({ settle, existing, back }: { settle: () => Promise<b
         <label>Адрес проекта<input name="url" type="url" autoCapitalize="none" spellCheck={false} required placeholder="https://….supabase.co" /></label>
         <label>Публичный ключ<input name="key" autoCapitalize="none" spellCheck={false} required placeholder="sb_publishable_…" autoComplete="off" /></label>
         <button type="submit" className="button primary" disabled={busy}>{busy ? 'Проверяем подключение…' : 'Проверить и перейти ко входу'}</button>
-      </form>
-      <button className="button ghost small" type="button" aria-expanded={showWeb} onClick={() => setShowWeb(!showWeb)}>Также хочу пользоваться в браузере</button>
-      {showWeb && <p>Откройте <a href={deploy} target="_blank" rel="noopener noreferrer">установку на Vercel</a>, вставьте эти же два значения в поля Supabase и нажмите <b>Deploy</b>. Vercel выдаст свободный адрес. В Supabase добавьте его в <b>Authentication → URL Configuration → Site URL</b>.</p>}
+      </form>}
+      <div className="cloud-actions"><button className="button secondary" type="button" disabled={busy} onClick={() => go(3)}>Настроить веб-доступ</button></div>
     </>}
-    {back && <button className="button ghost small" type="button" disabled={busy} onClick={back}>Вернуться ко входу</button>}
+    {step === 3 && <>
+      <h3>Откройте InLife в браузере</h3>
+      <p>Для сайта используйте тот же проект Supabase, к которому уже подключён InLife.</p>
+      <ol>
+        <li>Откройте настройку Vercel, войдите и подключите GitHub. Выберите аккаунт, в котором Vercel создаст копию репозитория InLife.</li>
+        <li>В поле <code>VITE_SUPABASE_URL</code> вставьте <b>Project URL</b>, а в <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> — публичный ключ этого проекта. Используйте ключ <code>sb_publishable_…</code>. Секретный ключ и пароль базы держите в Supabase.</li>
+        <li>Нажмите <b>Deploy</b>. Готовый адрес найдёте в <b>Settings → Domains</b>. Там же можно проверить доступность другого адреса или подключить свой домен.</li>
+        <li>В Supabase откройте <b>Authentication → URL Configuration</b> и укажите адрес сайта в <b>Site URL</b>.</li>
+        <li>Откройте сайт InLife и войдите с той же почтой и паролем. Проверьте, что ваши заметки видны в браузере. Если они пока только на устройстве, выберите «Скопировать заметки с устройства» в списке пространств.</li>
+      </ol>
+      <div className="cloud-actions">
+        <a className="button primary" href={deploy} target="_blank" rel="noopener noreferrer">Открыть настройку Vercel <ArrowUpRight size={14}/></a>
+        <a className="button secondary" href={guideUrl} target="_blank" rel="noopener noreferrer">Инструкция на GitHub <ArrowUpRight size={14}/></a>
+      </div>
+    </>}
+    {back && <button className="button ghost small" type="button" disabled={busy} onClick={back}>{guide ? 'Вернуться к синхронизации' : 'Вернуться ко входу'}</button>}
     {status && <p role="status">{status}</p>}
     {error && <p role="alert" className="error-text">{error}</p>}
   </section>

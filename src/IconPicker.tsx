@@ -73,7 +73,12 @@ export function IconPicker({ value, fallback, label, onChange, className, size, 
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState<'icons' | 'emoji' | 'image'>('icons')
   const [open, setOpen] = useState(false)
-  useLayoutEffect(() => { if (open && !dialog.current?.open) dialog.current?.showModal() }, [open])
+  useLayoutEffect(() => {
+    const modal = dialog.current
+    if (!open || !modal) return
+    if (!modal.open) modal.showModal()
+    modal.querySelector<HTMLInputElement>('input[placeholder="Поиск эмодзи"], input[aria-label="Поиск иконок"]')?.focus({ preventScroll: true })
+  }, [open, tab])
   const Icon = itemIcon(value, fallback)
   const select = (value: string) => { onChange(value); dialog.current?.close() }
   const results = Object.entries(icons).filter(([id, [, name]]) =>
@@ -85,8 +90,8 @@ export function IconPicker({ value, fallback, label, onChange, className, size, 
         <button type="button" className="icon-button" aria-label="Закрыть" onClick={() => dialog.current?.close()}><X size={18} /></button>
       </div>
       <div className="media-tabs">
-        <button type="button" aria-pressed={tab === 'icons'} onClick={() => { setTab('icons'); setQuery('') }}>Иконки</button>
         <button type="button" aria-pressed={tab === 'emoji'} onClick={() => { setTab('emoji'); setQuery('') }}>Эмодзи</button>
+        <button type="button" aria-pressed={tab === 'icons'} onClick={() => { setTab('icons'); setQuery('') }}>Иконки</button>
         <button type="button" aria-pressed={tab === 'image'} onClick={() => setTab('image')}>Изображение</button>
       </div>
       {open && (tab === 'image' ? <ImageSourceForm choose={source => select('image:' + source)} /> : tab === 'emoji' ? <EmojiCatalog value={value} select={select} /> : <>
@@ -105,7 +110,7 @@ export function IconPicker({ value, fallback, label, onChange, className, size, 
   )
   return <>
     <button type="button" className={className ?? 'field-icon-button'} aria-label={label} title={label}
-      onClick={() => { setQuery(''); setTab(value?.startsWith('image:') ? 'image' : value && !Object.hasOwn(icons, value) ? 'emoji' : 'icons'); setOpen(true) }}>
+      onClick={() => { setQuery(''); setTab('emoji'); setOpen(true) }}>
       <Icon size={size ?? (className ? 29 : 15)} aria-hidden="true" />
     </button>
     {open && (portal ? createPortal(content, document.body) : content)}

@@ -68,6 +68,9 @@ export function PageCover({ value, position, change, changePosition, readOnly = 
   changePosition?: (position: CoverPosition) => void; readOnly?: boolean
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const [showActions, setShowActions] = useState(false)
+  const controlsTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(controlsTimer.current), [])
   const image = useRef<HTMLDivElement>(null)
   const [draft, setDraft] = useState<{ source: string; position: CoverPosition }>()
   const drag = useRef<{ pointer: number; x: number; y: number; start: CoverPosition; overflowX: number; overflowY: number }>(undefined)
@@ -92,10 +95,16 @@ export function PageCover({ value, position, change, changePosition, readOnly = 
     drag.current = undefined
     setDraft(undefined)
   }
-  return <div className={'page-cover-area' + (value ? ' has-cover' : '')} data-adjusting={adjusting || undefined} onKeyDown={event => {
+  return <div className={'page-cover-area' + (value ? ' has-cover' : '')} data-adjusting={adjusting || undefined} data-show-actions={showActions || undefined} onKeyDown={event => {
     if (adjusting && event.key === 'Escape') { event.preventDefault(); cancel() }
   }}>
     {value && <div ref={image} className="page-cover" data-cover={cover || undefined} data-adjusting={adjusting || undefined}
+      onClick={() => {
+        if (readOnly || adjusting || !matchMedia('(max-width: 680px)').matches) return
+        setShowActions(true)
+        window.clearTimeout(controlsTimer.current)
+        controlsTimer.current = window.setTimeout(() => setShowActions(false), 5000)
+      }}
       style={coverStyle(current)} tabIndex={adjusting ? 0 : undefined}
       aria-label={adjusting ? 'Положение обложки. Используйте клавиши со стрелками' : undefined}
       onPointerDown={event => {
@@ -134,7 +143,7 @@ export function PageCover({ value, position, change, changePosition, readOnly = 
         cancel()
       }}>Применить</button>
     </> : <>
-    <button type="button" className="button secondary small cover-button" onClick={() => { setTab('gallery'); dialog.current?.showModal() }}>
+    <button type="button" className="button secondary small cover-button" onClick={() => { setShowActions(false); setTab('gallery'); dialog.current?.showModal() }}>
       <ImagePlus size={15} aria-hidden="true" /> {value ? 'Изменить обложку' : 'Добавить обложку'}
     </button>
     {value && !cover && changePosition && <button type="button" className="button secondary small cover-button" onClick={() => {

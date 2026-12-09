@@ -60,7 +60,7 @@ type Props = {
   exportMode?: 'current' | 'full'
   databases: Database[]
   pages: Map<string, Page>
-  openPage: (id: string, mode: TableView['openMode']) => void
+  openPage: (id: string, mode: TableView['openMode'], hiddenFields: string[]) => void
   rename: (name: string) => void
   updateViews: (update: (views?: TableView[]) => TableView[]) => void
   viewId?: string
@@ -120,6 +120,8 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
   const [bulkNotice, setBulkNotice] = useState<{ text: string; undo?: RecordBatch }>()
   const [rowTools, setRowTools] = useState<{ pageId: string; top: number }>()
   const [draftPage, setDraftPage] = useState('')
+  const rowOpenTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(rowOpenTimer.current), [])
   const [shownByView, setShownByView] = useState<Record<string, number>>({})
 
   const available = (items?: TableView[]) => items?.length ? items : [DEFAULT_TABLE_VIEW]
@@ -137,7 +139,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
     return id
   }
 
-  const openPage = (id: string) => navigate(id, view.openMode)
+  const openPage = (id: string) => navigate(id, view.openMode, view.hiddenFieldIds ?? [])
   const layout = view.layout ?? 'table'
   const aggregates = layout === 'chart' || layout === 'dashboard'
   const candidates = database.fields.filter(field => aggregates
@@ -426,6 +428,24 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
   const selectedIds = [...picked].filter(id => layout === 'table' ? visibleIds.has(id) : pages.has(id))
   const [csvStatus, setCsvStatus] = useState('')
   const [csvBusy, setCsvBusy] = useState(false)
+  async function exportRecordPages() {
+    if (csvBusy) return
+    setCsvBusy(true)
+    setCsvStatus('Готовим страницы записей…')
+    try {
+      const { exportFile } = await import('./pageExport')
+      const root: Page = { id: crypto.randomUUID(), icon: 'table', title: database.name + ' — страницы записей', parentId: null, databaseIds: [], blocks: [] }
+      const records = new Set(database.rows.map(row => row.pageId))
+      const included = [...pages.values()].map(page => records.has(page.id) ? { ...page, parentId: root.id } : page)
+      const result = await exportFile('md', { schema: 1, pages: [root, ...included], databases }, root, true, scope, undefined, true)
+      const link = document.createElement('a')
+      const url = URL.createObjectURL(result.blob)
+      link.href = url; link.download = result.name; link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 30_000)
+      setCsvStatus(result.unavailable ? 'Экспорт готов. Недоступных файлов: ' + result.unavailable + '.' : 'Страницы записей скачаны.')
+    } catch { setCsvStatus('Не удалось экспортировать страницы записей.') }
+    finally { setCsvBusy(false) }
+  }
   async function exportRows(selectionOnly = false) {
     if (csvBusy) return
     setCsvBusy(true)
@@ -533,6 +553,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
         <ViewTabs views={views} active={view.id} actions={{
           update: patchView, copy: copyView, canCopy: canCopyView,
           exportCsv: allowCsv && layout === 'table' && !csvBusy ? { id: view.id, run: () => void exportRows() } : undefined,
+          exportRecords: allowCsv && !csvBusy ? { id: view.id, run: () => void exportRecordPages() } : undefined,
           duplicate: duplicateView, remove: views.length > 1 ? removeView : undefined,
           configure: (id, anchor) => { if (id !== view.id) selectView(id); openSettings(anchor) },
         }} select={id => {
@@ -730,7 +751,14 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
               onKeyDown={event => {
                 if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur()
               }} />
-              : <button className="row-link" onClick={() => openPage(row.pageId)}>{view.showIcons !== false && <Icon size={15} aria-hidden="true" />}<span className="row-title" title={titleOf(pages.get(row.pageId))}>{titleOf(pages.get(row.pageId))}</span><ChevronRight size={14} /></button>}
+              : <button className="row-link" onClick={event => {
+                window.clearTimeout(rowOpenTimer.current)
+                if (exportMode || !(event.target instanceof Element) || !event.target.closest('.row-title') || event.detail === 0 || !matchMedia('(hover: hover)').matches) openPage(row.pageId)
+                else if (event.detail === 1) rowOpenTimer.current = window.setTimeout(() => openPage(row.pageId), 450)
+              }} onDoubleClick={event => {
+                window.clearTimeout(rowOpenTimer.current)
+                if (!exportMode && event.target instanceof Element && event.target.closest('.row-title')) setDraftPage(row.pageId)
+              }}>{view.showIcons !== false && <Icon size={15} aria-hidden="true" />}<span className="row-title" title={titleOf(pages.get(row.pageId))}>{titleOf(pages.get(row.pageId))}</span><ChevronRight size={14} /></button>}
               {compactRows && !exportMode && <span className="compact-row-actions" data-export-control>{renderRecordActions(row)}</span>}
             </div></td>
             {orderedVisible.map(field => <td key={field.id} style={sticky(field.id)}>

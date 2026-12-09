@@ -10,10 +10,11 @@ import { Editor } from './Editor'
 import { itemIcon } from './IconPicker'
 import type { Cell, Field, Page, Row } from './model'
 
-export function RecordPreview({ page, row, fields, context, scope, theme, mode, close, navigate, updatePage, updateCell, optionActions, resize, editorProps }: {
+export function RecordPreview({ page, row, fields, hiddenIds, context, scope, theme, mode, close, navigate, updatePage, updateCell, optionActions, resize, editorProps }: {
   page: Page
   row: Row
   fields: Field[]
+  hiddenIds: string[]
   context: FieldContext
   scope: string
   theme: 'light' | 'dark'
@@ -35,15 +36,18 @@ export function RecordPreview({ page, row, fields, context, scope, theme, mode, 
   const Icon = itemIcon(page.icon)
 
   const content = <>
-    <input className="record-preview-title" aria-label="Название записи" placeholder="Без названия" value={page.title}
+    <textarea rows={1} className="record-preview-title" aria-label="Название записи" placeholder="Без названия" value={page.title}
       onChange={event => {
-        const title = event.target.value
+        const title = event.target.value.replace(/\n/g, '')
         updatePage(current => ({ ...current, title }))
       }} />
     {!!fields.length && <section className="record-properties" aria-label="Свойства записи">
-      {fields.map(field => <div className="record-property" key={field.id}><span className="record-property-name">{(() => { const Icon = itemIcon(field.icon, fieldFallback(field.kind)); return field.kind !== 'date' || (field.icon && field.icon !== 'date') ? <Icon size={15} aria-hidden="true" /> : null })()}<span className="property-label" title={field.name}>{field.name}</span></span>
+      {[false, true].map(hidden => {
+        const properties = fields.filter(field => hiddenIds.includes(field.id) === hidden).map(field => <div className="record-property" key={field.id}><span className="record-property-name">{(() => { const Icon = itemIcon(field.icon, fieldFallback(field.kind)); return field.kind !== 'date' || (field.icon && field.icon !== 'date') ? <Icon size={15} aria-hidden="true" /> : null })()}<span className="property-label" title={field.name}>{field.name}</span></span>
         <EditableCell context={context} field={field} value={row.cells[field.id]} options={optionActions} update={value => updateCell(field.id, value)} />
-      </div>)}
+      </div>)
+        return hidden ? properties.length > 0 && <details key="hidden" className="record-hidden-properties"><summary>Скрытые поля ({properties.length})</summary>{properties}</details> : properties
+      })}
     </section>}
     {error && <p role="alert" className="error-text">{error}</p>}
     <Editor page={page} scope={scope} theme={theme} {...editorProps} onError={setError}

@@ -54,7 +54,12 @@ internal sealed class BuildinConnection
                 var tools = AsObject(await Rpc("tools/list", new {}));
                 available = new HashSet<string>();
                 foreach (var item in (object[])tools["tools"]) available.Add(Text(AsObject(item), "name"));
-                return await Tool("buildin_get_space", new Dictionary<string, object>());
+                try { return await Tool("buildin_get_space", new Dictionary<string, object>()); }
+                catch (BuildinReadException error)
+                {
+                    if (error.Status != 401 && error.Status != 403) throw;
+                    return new { restricted = true };
+                }
             }
             return await Tool(action, args ?? new Dictionary<string, object>());
         }
@@ -105,6 +110,7 @@ internal sealed class BuildinConnection
             int status = details != null && details.TryGetValue("statusCode", out rawStatus) && rawStatus is int ? (int)rawStatus : 0;
             var code = details == null ? null : Text(details, "code");
             if (status == 0 && code == "not_found") status = 404;
+            if (status == 0 && (code == "unauthorized" || code == "unauthenticated")) status = 401;
             if (status == 0 && (code == "forbidden" || code == "permission_denied")) status = 403;
             if (code == "rate_limited" || status == 429)
             {

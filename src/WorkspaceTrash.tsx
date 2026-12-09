@@ -16,6 +16,7 @@ export function WorkspaceTrash({ pages, restore, scope, theme, renderDatabase, r
   const [previewId, setPreviewId] = useState('')
   const [error, setError] = useState('')
   const modal = useRef<HTMLDialogElement>(null)
+  const trash = useRef<HTMLElement>(null)
   const index = useMemo(() => new Map(pages.map(page => [page.id, page])), [pages])
   const preview = index.get(previewId)
   const Icon = itemIcon(preview?.icon)
@@ -39,7 +40,7 @@ export function WorkspaceTrash({ pages, restore, scope, theme, renderDatabase, r
   }, [pages, index])
   const needle = query.trim().toLocaleLowerCase('ru')
   const results = trashed.filter(item => (item.title + ' ' + item.path).toLocaleLowerCase('ru').includes(needle))
-  return <><section id="workspace-trash" popover="auto" className="popup workspace-popover workspace-trash-panel" aria-label="Корзина"
+  return <><section id="workspace-trash" ref={trash} popover="auto" className="popup workspace-popover workspace-trash-panel" aria-label="Корзина"
     onBeforeToggle={event => { if (event.newState === 'open') setQuery('') }}>
     <h2>Корзина</h2>
     {!!trashed.length && <label className="trash-search"><Search size={16} aria-hidden="true"/>
@@ -57,7 +58,11 @@ export function WorkspaceTrash({ pages, restore, scope, theme, renderDatabase, r
     </li>})}</ul> : <p>{trashed.length ? 'Ничего не найдено.' : 'Корзина пуста.'}</p>}
   </section>
   {preview && <DismissibleDialog ref={modal} className="cloud-dialog trash-preview" aria-labelledby="trash-preview-title"
-    onClose={() => setPreviewId('')}>
+    onClose={event => {
+      event.stopPropagation()
+      setPreviewId('')
+      if (trash.current && !trash.current.matches(':popover-open')) trash.current.showPopover()
+    }}>
     <header className="dialog-top">
       <span>Корзина</span>
       <button className="icon-button" aria-label="Закрыть просмотр" type="button" onClick={() => modal.current?.close()}><X size={18}/></button>

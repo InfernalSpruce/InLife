@@ -5,7 +5,7 @@ type CollectionPatch<T> = { changed: Record<string, T>; order?: string[] }
 type DatabasePatch = { replace: Database } | { metadata: Omit<Database, 'rows'>; rows?: CollectionPatch<Row> }
 export type WorkspacePatch = { pages?: CollectionPatch<Page>; databases?: CollectionPatch<DatabasePatch> }
 
-function sameJson(left: unknown, right: unknown): boolean {
+export function sameJson(left: unknown, right: unknown): boolean {
   if (left === right) return true
   if (Array.isArray(left) || Array.isArray(right))
     return Array.isArray(left) && Array.isArray(right) && left.length === right.length &&

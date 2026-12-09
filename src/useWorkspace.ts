@@ -3,10 +3,12 @@ import { decodeFile } from './fieldValues'
 import { prepareWorkspaceBlocks } from './workspaceBlocks'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { migrateStatusFields, normalizeWorkspaceDates, seedWorkspace, type CachedWorkspace, type Workspace } from './model'
-import { ATTACHMENT_PREFIX, attachmentParts, cloud, isCopyScope, isLocalScope, readLocal, writeLocal, type CloudWorkspace } from './storage'
+import { ATTACHMENT_PREFIX, attachmentParts, cloud, isCopyScope, isLocalScope, readLocal, updateWorkspaceValue, writeLocal, type CloudWorkspace } from './storage'
 
 import { refreshPublications } from './sharedPublication'
 import { MAIN_SPACE, readCloudSpace, saveCloudSpace, workspaceKey } from './spaces'
+import { mergeWorkspace } from './workspaceMerge'
+import { sameJson } from './workspacePatch'
 import { nextSyncAt, syncBackoff } from './syncSchedule'
 
 type PublicationUpdate = { data: Workspace; revision: number }
@@ -102,7 +104,7 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
 
   const report = useCallback((cause: unknown, fallback: string) => {
     if (!active.current) return
-    const message = cause instanceof Error ? cause.message : ''
+    const message = cause instanceof Error ? cause.message : cause && typeof cause === 'object' && 'message' in cause && typeof cause.message === 'string' ? cause.message : ''
     setError(message ? fallback + ' ' + message : fallback)
     setStatus(navigator.onLine ? 'error' : 'offline')
   }, [])
@@ -122,6 +124,9 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
     const normalized = prepare && scope === 'local' && spaceId === MAIN_SPACE ? withLocalGuide(prepared) : prepared
     const migrated = normalized !== next.data
     if (migrated) next = { ...next, data: normalized, dirty: next.dirty || !local }
+    const attempt = next.dirty ? writeAttempt.current : undefined
+    next = { ...next, cloudBase: !local && next.dirty ? baseline.current : undefined,
+      cloudAttempt: attempt ? { id: attempt.id, snapshot: attempt.snapshot } : undefined }
     const plan = schedule.current
     if (next.dirty) {
       plan.dirtySince ??= Date.now()
@@ -140,7 +145,10 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
       const cached = await readLocal<CachedWorkspace>(STORE, key)
       if (!active.current) return
       if (cached) {
-        if (!cached.dirty) baseline.current = cached.data
+        baseline.current = cached.dirty ? cached.cloudBase : cached.data
+        compareBaselineValues.current = !!cached.dirty && !!cached.cloudBase
+        if (cached.dirty && cached.cloudAttempt) writeAttempt.current = { ...cached.cloudAttempt,
+          baseline: cached.cloudBase, compareValues: true }
         const loaded = assign(cached, true, true)
         setStatus(local ? 'local' : loaded.dirty ? 'saving' : 'saved')
         return
@@ -185,19 +193,25 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
 
   const acceptCloud = useCallback(async (remote: CloudWorkspace) => {
     let localDraft = current.current
+    let merged = remote.document
     while (localDraft?.dirty) {
-      await writeLocal(STORE, recoveryKey, localDraft.data)
+      const result = mergeWorkspace(baseline.current, localDraft.data, remote.document)
+      if (result.conflict) {
+        const copy = { at: new Date().toISOString(), data: localDraft.data }
+        await updateWorkspaceValue<typeof copy[]>(recoveryKey + ':history', history => [...(history ?? []), copy])
+        if (active.current) setRecovered(localDraft.data)
+      }
       if (!active.current) return
+      merged = result.document
       if (localDraft === current.current) break
       localDraft = current.current
     }
     if (!active.current) return
-    if (localDraft?.dirty) setRecovered(localDraft.data)
     baseline.current = remote.document
-    compareBaselineValues.current = false
+    compareBaselineValues.current = true
     writeAttempt.current = undefined
     const loaded = assign({
-      data: remote.document, revision: remote.revision, storageRevision: remote.storageRevision, dirty: false,
+      data: merged, revision: remote.revision, storageRevision: remote.storageRevision, dirty: !sameJson(remote.document, merged),
     })
     if (!loaded.dirty) void refreshShares(loaded.data, loaded.revision)
     setStatus(loaded.dirty ? 'saving' : 'saved')
@@ -239,11 +253,17 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
         baseline.current = remote.document
         compareBaselineValues.current = true
         const latest = current.current ?? start
-        if (latest.storageRevision !== remote.storageRevision)
-          assign({ ...latest, storageRevision: remote.storageRevision }, false)
+        assign({ ...latest, storageRevision: remote.storageRevision }, false)
       }
-      const attempt = writeAttempt.current ??= { id: crypto.randomUUID(), snapshot: current.current ?? start,
-        baseline: baseline.current, compareValues: compareBaselineValues.current }
+      if (!writeAttempt.current) {
+        const latest = current.current ?? start
+        writeAttempt.current = { id: crypto.randomUUID(), snapshot: latest,
+          baseline: baseline.current, compareValues: compareBaselineValues.current }
+      }
+      const attempt = writeAttempt.current
+      if (current.current?.cloudAttempt?.id !== attempt.id) assign(current.current ?? start, false)
+      if (!await localWrite.current) throw new Error('Локальные правки не удалось сохранить перед отправкой.')
+      if (!active.current) return
       const sent = attempt.snapshot
       const saved = await saveCloudSpace(spaceId, sent.data, sent.revision, sent.storageRevision, attempt)
       if (!active.current) return
@@ -359,5 +379,10 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
   }, [snapshot, sync, local, syncCycle])
 
   return { data: snapshot?.data, change, status, error, recovered, dismissRecovery: () => setRecovered(undefined),
-    readRecovery: () => readLocal<Workspace>(STORE, recoveryKey), settle, retry }
+    readRecovery: async () => {
+      const history = await readLocal<{ at: string; data: Workspace }[]>(STORE, recoveryKey + ':history')
+      if (history?.length) return history
+      const copy = await readLocal<Workspace>(STORE, recoveryKey)
+      return copy ? [{ at: '', data: copy }] : []
+    }, settle, retry }
 }

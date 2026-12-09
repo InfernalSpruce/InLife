@@ -4,7 +4,7 @@ import { dateCellText, dateInputValue, optionColor, OPTION_COLORS, statusOptions
 import { useAnchoredPopover } from './useAnchoredPopover'
 
 export function Picker({ label, preview, renderPanel, calendar = false, onOpen }: {
-  label: string; preview: ReactNode; renderPanel: () => ReactNode; calendar?: boolean; onOpen?: () => void
+  label: string; preview: ReactNode; renderPanel: (close: () => void) => ReactNode; calendar?: boolean; onOpen?: () => void
 }) {
   const panel = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -18,7 +18,7 @@ export function Picker({ label, preview, renderPanel, calendar = false, onOpen }
     <div ref={panel} id={id} className={'popup cell-picker-panel' + (calendar ? ' date-picker-panel' : '')}
       popover="auto" role="dialog" aria-label={label}
       onToggle={event => { if (!event.currentTarget.matches(':popover-open')) setOpen(false) }}>
-      {open && renderPanel()}
+      {open && renderPanel(() => panel.current?.hidePopover())}
     </div>
   </div>
 }
@@ -106,6 +106,7 @@ export function ChoiceCell({ field, value, update, options }: {
 }) {
   const multiple = field.kind === 'multi-select'
   const chosen = Array.isArray(value) ? value : value ? [String(value)] : []
+  const [draft, setDraft] = useState<string[]>([])
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<string>()
   const [confirm, setConfirm] = useState(false)
@@ -113,25 +114,28 @@ export function ChoiceCell({ field, value, update, options }: {
   const [shade, setShade] = useState<OptionColor>('gray')
   const [dragged, setDragged] = useState('')
   const chip = (option: string) => <span className="option-chip" data-color={optionColor(field, option)}>{option}</span>
-  function pick(option: string) {
-    update(multiple ? chosen.includes(option) ? chosen.filter(item => item !== option) : [...chosen, option] : chosen[0] === option ? '' : option)
+  function pick(option: string, close: () => void) {
+    if (multiple) setDraft(items => items.includes(option) ? items.filter(item => item !== option) : [...items, option])
+    else { update(option); close() }
     setQuery('')
   }
 
-  return <Picker label={field.name} preview={chosen.length ? chosen.map(option => <span key={option}>{chip(option)}</span>) : <span className="cell-placeholder">Пусто</span>} renderPanel={() => {
+  return <Picker label={field.name} preview={chosen.length ? chosen.map(option => <span key={option}>{chip(option)}</span>) : <span className="cell-placeholder">Пусто</span>} onOpen={() => { setDraft(chosen); setQuery(''); setSelected(undefined) }} renderPanel={close => {
+    const selection = multiple ? draft : chosen
     const all = [...new Set([...statusOptions(field), ...chosen])]
     const needle = query.trim().toLocaleLowerCase('ru')
     const filtered = all.filter(item => item.toLocaleLowerCase('ru').includes(needle))
     return <>
-    <input type="search" aria-label="Найти вариант" placeholder={options ? 'Найти или создать вариант' : 'Найти вариант'} value={query} onChange={event => setQuery(event.target.value)} />
+    <div className="choice-picker-header"><input type="search" aria-label="Найти вариант" placeholder={options ? 'Найти или создать вариант' : 'Найти вариант'} value={query} onChange={event => setQuery(event.target.value)} />
+    {multiple && <button type="button" className="button primary small" aria-label="Применить выбор" onClick={() => { update(draft); close() }}><Check size={16}/></button>}</div>
     <div className="choice-picker-list">{filtered.map(option => <div className="choice-picker-row" key={option}
       onDragOver={event => { if (dragged && dragged !== option) event.preventDefault() }}
       onDrop={event => { event.preventDefault(); if (dragged !== option && dragged) options?.reorder(field, dragged, option); setDragged('') }}>
       {options && <button className="icon-button choice-grip" type="button" draggable aria-label={'Перетащить «' + option + '»'}
         onDragStart={event => { event.dataTransfer.setData('text/plain', option); setDragged(option) }}
         onDragEnd={() => setDragged('')}><GripVertical size={15}/></button>}
-      <button type="button" className="choice-picker-value" aria-pressed={chosen.includes(option)} onClick={() => pick(option)}>
-        {chip(option)}{chosen.includes(option) && <Check size={14} />}</button>
+      <button type="button" className="choice-picker-value" aria-pressed={selection.includes(option)} onClick={() => pick(option, close)}>
+        {chip(option)}{selection.includes(option) && <Check size={14} />}</button>
       {options && <button className="icon-button" type="button" aria-label={'Настроить «' + option + '»'} aria-expanded={selected === option}
         onClick={() => { setSelected(selected === option ? undefined : option); setName(option); setShade(optionColor(field, option)); setConfirm(false) }}><Ellipsis size={15}/></button>}
       {options && selected === option && <div className="choice-picker-edit">
@@ -140,17 +144,17 @@ export function ChoiceCell({ field, value, update, options }: {
           <button key={id} type="button" className="option-chip color-tile" data-color={id} title={label} aria-label={label}
             aria-pressed={shade === id} onClick={() => setShade(id)} />)}</div>
         <button type="button" className="button secondary small" disabled={!name.trim() || name.trim() !== option && all.includes(name.trim())}
-          onClick={() => { options.change(field, option, name.trim(), shade); setSelected(undefined) }}>Сохранить</button>
+          onClick={() => { options.change(field, option, name.trim(), shade); setDraft(items => items.map(item => item === option ? name.trim() : item)); setSelected(undefined) }}>Сохранить</button>
         <button type="button" className="button ghost small danger-text" onClick={() => {
           if (!confirm) { setConfirm(true); return }
-          options.remove(field, option); setSelected(undefined)
+          options.remove(field, option); setDraft(items => items.filter(item => item !== option)); setSelected(undefined)
         }}><Trash2 size={14}/>{confirm ? 'Удалить у всех записей' : 'Удалить'}</button>
       </div>}
     </div>)}</div>
     {options && query.trim() && !all.includes(query.trim()) && <button type="button" className="button ghost small" onClick={() => {
       const option = query.trim()
       options.change(field, '', option, 'gray')
-      pick(option)
+      pick(option, close)
     }}><Plus size={14}/> Создать «{query.trim()}»</button>}
     </>
   }} />

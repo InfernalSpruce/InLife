@@ -27,6 +27,7 @@ export function DatabaseFields({ fields, databases, view, updateView, addField, 
   const [editing, setEditing] = useState(initialField ?? '')
   const [drag, setDrag] = useState('')
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null)
+  const [confirmDelete, setConfirmDelete] = useState('')
   const [query, setQuery] = useState('')
   const needle = query.trim().toLocaleLowerCase('ru')
   const results = fields.filter(field => field.name.toLocaleLowerCase('ru').includes(needle))
@@ -80,6 +81,11 @@ export function DatabaseFields({ fields, databases, view, updateView, addField, 
             onClick={() => move(field.id, fields[index + 1].id, true)}><ArrowDown size={16}/></button>
         </div></Setting>
       </div>
+      <button type="button" className="button ghost small danger-text" onClick={() => {
+        if (confirmDelete !== field.id) { setConfirmDelete(field.id); return }
+        fieldAction('delete', field.id, { name: field.name, kind: field.kind })
+        setConfirmDelete(''); setEditing('')
+      }}><Trash2 size={15}/>{confirmDelete === field.id ? 'Подтвердить удаление поля' : 'Удалить поле'}</button>
     </section>
   }
 

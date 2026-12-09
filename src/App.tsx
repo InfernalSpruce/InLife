@@ -27,13 +27,13 @@ import { version } from '../package.json'
 import { blockPlacements } from './editorSchema'
 import { LinkDatabaseDialog } from './LinkDatabaseDialog'
 import { useCallback, useDeferredValue, useEffect, useMemo, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, Cloud, CloudOff, Download, Ellipsis, FileText, Menu, Moon, PanelsTopLeft, Plus, RotateCcw, Search, Settings, Star, Sun, Trash2, Upload, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, Cloud, CloudAlert, CloudCheck, CloudOff, Download, Ellipsis, FileText, Menu, Moon, PanelsTopLeft, Plus, RotateCcw, Search, Settings, Star, Sun, Trash2, Upload, X } from 'lucide-react'
 import type { Session } from '@supabase/supabase-js'
 import { DatabaseTable, EditableCell } from './DatabaseTable'
 import { Editor } from './Editor'
 import { IconPicker, itemIcon } from './IconPicker'
 import { RecordPreview } from './RecordPreview'
-import { ancestry, createPage, DEFAULT_TABLE_VIEW, HOME_ID, newRecordCells, titleOf, changeOption, removeFieldOption, statusOptions, type Cell, type Database, type Page, type RecordTemplate, type ViewLayout, type Workspace } from './model'
+import { ancestry, createPage, DEFAULT_TABLE_VIEW, HOME_ID, newRecordCells, titleOf, changeOption, removeFieldOption, statusOptions, type Cell, type Database, type Field, type Page, type RecordTemplate, type ViewLayout, type Workspace } from './model'
 import { cloud, isCopyScope } from './storage'
 import { useWorkspace } from './useWorkspace'
 import { searchBreadcrumb, searchWorkspace, type SearchHit, type SearchMode } from './workspaceSearch'
@@ -78,7 +78,7 @@ function PageTree({ pages, selected, openPage, addChild, act, drag, changeIcon, 
     const expanded = hasChildren && (toggled.has(page.id))
     return <li key={page.id}>
       <div className={'tree-line' + (page.id === selected ? ' current' : '')}
-        data-page-drop={drop?.id === page.id ? drop.position : undefined}
+        data-page-drop-target={page.id} data-page-drop={drop?.id === page.id ? drop.position : undefined}
         onDragOver={event => {
           if (!drag.source || drag.source === page.id || !event.dataTransfer.types.includes(pageDragType)) return
           const rect = event.currentTarget.getBoundingClientRect()
@@ -156,7 +156,7 @@ function exportWorkspace(data: Workspace) {
 
 function CloudDialog({ session, close, status, sync, readRecovery, syncError, settle }: {
   session: Session | null; close: () => void; status: keyof typeof syncLabels; sync: () => Promise<unknown>
-  readRecovery: () => Promise<Workspace | undefined>; syncError: string; settle: () => Promise<boolean>
+  readRecovery: () => Promise<{ at: string; data: Workspace }[]>; syncError: string; settle: () => Promise<boolean>
 }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -167,6 +167,7 @@ function CloudDialog({ session, close, status, sync, readRecovery, syncError, se
   const [slowSignIn, setSlowSignIn] = useState(false)
   const [changingPassword, setChangingPassword] = useState(false)
   const [chooseProject, setChooseProject] = useState(false)
+  const [showGuide, setShowGuide] = useState(false)
   const [dialog, setDialog] = useState<HTMLDialogElement | null>(null)
   useEffect(() => { if (dialog && !dialog.open) dialog.showModal() }, [dialog])
   useEffect(() => {
@@ -179,7 +180,8 @@ function CloudDialog({ session, close, status, sync, readRecovery, syncError, se
       <div className="dialog-icon"><Cloud size={22} /></div>
       <button className="icon-button" aria-label="Закрыть" onClick={close}><X size={20} /></button>
     </div>
-    <h2 id="cloud-title">Облачная синхронизация</h2>
+    <h2 id="cloud-title">{showGuide ? 'Настройка синхронизации и веб-доступа' : 'Облачная синхронизация'}</h2>
+    {showGuide ? <CloudSetup guide settle={settle} back={() => setShowGuide(false)} /> : <>
     {(!cloud || chooseProject) && <CloudSetup settle={settle} existing={chooseProject} back={chooseProject ? () => setChooseProject(false) : undefined} />}
     {cloud && session && <>
       <p>Вы вошли как <strong>{session.user.email}</strong>.</p>
@@ -239,11 +241,12 @@ function CloudDialog({ session, close, status, sync, readRecovery, syncError, se
       </div>}
       {!changingPassword && <button className="button ghost small" type="button" onClick={async () => {
         try {
-          const copy = await readRecovery()
-          if (copy) exportWorkspace(copy)
+          const copies = await readRecovery()
+          if (copies.length === 1) exportWorkspace(copies[0].data)
+          else if (copies.length) downloadJson(copies, 'InLife-история-локальных-правок.json')
           else setNotice('На этом устройстве пока нет резервной копии несинхронизированных правок.')
         } catch { setNotice('Не удалось прочитать резервную копию.') }
-      }}>Скачать локальную копию правок</button>}
+      }}>Скачать резервные копии правок</button>}
     </>}
     {cloud && !session && !chooseProject && <form onSubmit={async event => {
       event.preventDefault()
@@ -280,8 +283,12 @@ function CloudDialog({ session, close, status, sync, readRecovery, syncError, se
       {isNativeAndroid && <button className="button secondary" type="button" disabled={busy}
         onClick={() => { setError(''); setPassword(''); setChooseProject(true) }}>Подключить другой проект Supabase</button>}
     </form>}
+    {cloud && !chooseProject && !changingPassword && <div className="cloud-actions">
+      <button className="button secondary" type="button" disabled={busy} onClick={() => setShowGuide(true)}>Инструкция по синхронизации и веб-доступу</button>
+    </div>}
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert" className="error-text">{error}</p>}
+    </>}
   </dialog>
 }
 
@@ -417,7 +424,9 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
   const exports = usePageExports()
   const [fileError, setFileError] = useState('')
   const [newPage, setNewPage] = useState('')
+  const recordViewFields = useRef(new Map<string, string[]>())
   const [preview, setPreview] = useState<{ pageId: string; databaseId: string; mode: 'side' | 'center' } | null>(null)
+  const panesByTab = useRef(new Map<string, { side: string; preview: typeof preview }>())
   const [activeViews, setActiveViews] = useState<Record<string, string>>(() => {
     try { return JSON.parse(sessionStorage.getItem(tabsKey + ':views') ?? '{}') ?? {} } catch { return {} }
   })
@@ -520,12 +529,17 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
   }
 
   function switchTab(id: string, pageId: string) {
-    if (activeTab) scrollByTab.current.set(activeTab, split ? mainShell.current?.scrollTop ?? 0 : window.scrollY)
+    if (id === activeTab) return
+    if (activeTab) {
+      scrollByTab.current.set(activeTab, split ? mainShell.current?.scrollTop ?? 0 : window.scrollY)
+      panesByTab.current.set(activeTab, { side: sidePageId, preview })
+    }
     pendingTabScroll.current = id
     history.replaceState(null, '', pageUrl(pageId))
     sessionStorage.setItem(lastPageKey, pageId)
     setActiveTab(id)
-    setPreview(null); setSidePageId(''); setReveal(null); setNewPage('')
+    const panes = panesByTab.current.get(id)
+    setPreview(panes?.preview ?? null); setSidePageId(panes?.side ?? ''); setReveal(null); setNewPage('')
   }
 
   function addTab(pageId = page?.id ?? firstPage?.id ?? HOME_ID) {
@@ -549,6 +563,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
         setPreview(null); setSidePageId(''); setReveal(null); setNewPage('')
       }
     }
+    panesByTab.current.delete(id)
     scrollByTab.current.delete(id)
     setTabs(items => items.filter(tab => tab.id !== id))
     requestAnimationFrame(() => mainShell.current?.querySelector<HTMLButtonElement>(
@@ -569,8 +584,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
     return next.id
   }
 
-  function updatePage(id: string, update: (page: Page) => Page) {
-    change(workspace => {
+  function editWorkspacePage(workspace: Workspace, id: string, update: (page: Page) => Page) {
       const original = workspace.pages.find(item => item.id === id)
       if (!original) return workspace
       const updated = update(original)
@@ -592,7 +606,10 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
         return { ...next, databaseIds, linkedViews }
       })
       return { ...workspace, pages }
-    })
+  }
+
+  function updatePage(id: string, update: (page: Page) => Page) {
+    change(workspace => editWorkspacePage(workspace, id, update))
   }
 
   function updateDatabase(id: string, update: (database: Database) => Database) {
@@ -646,7 +663,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
         sendToTrash([item.id])
         if (page?.id === item.id || path.some(ancestor => ancestor.id === item.id)) openPage(HOME_ID)
         break
-      case 'side': changeSide(() => { setPreview(null); setSidePageId(item.id); setMobileMenu(false) }); break
+      case 'side': if (matchMedia('(max-width: 680px)').matches) { openPage(item.id); break } changeSide(() => { setPreview(null); setSidePageId(item.id); setMobileMenu(false) }); break
       case 'new-tab': window.open(pageUrl(item.id), '_blank', 'noopener,noreferrer'); break
     }
   }
@@ -730,14 +747,16 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
     const viewKey = activeTab + '/' + placement
     const activeId = availableViews.some(view => view.id === explicitView) ? explicitView : activeViews[viewKey]
     const render = (tab?: string) => <DatabaseTable key={activeTab + '/' + placement + (tab ?? '')} exportMode={exportMode} databases={data.databases} database={linkedViews ? { ...database, views: linkedViews } : database}
-      pages={recordPages} openPage={(pageId, mode) => {
-        if (mode === 'side' || mode === 'center') { changeSide(() => { setSidePageId(''); setPreview({ pageId, databaseId: id, mode }) }) }
+      pages={recordPages} openPage={(pageId, mode, hiddenFields) => {
+        recordViewFields.current.set(pageId, hiddenFields)
+        if (!matchMedia('(max-width: 680px)').matches && (mode === 'side' || mode === 'center')) { changeSide(() => { setSidePageId(''); setPreview({ pageId, databaseId: id, mode }) }) }
         else openPage(pageId)
       }} renameRow={(rowPageId, title) => updatePage(rowPageId, item => ({ ...item, title }))}
       recordAction={(row, action: RecordAction) => {
         if (action === 'tab') addTab(row.pageId)
         if (action === 'open') openPage(row.pageId)
-        if (action === 'side') changeSide(() => { setSidePageId(''); setPreview({ pageId: row.pageId, databaseId: id, mode: 'side' }) })
+        if (action === 'side' && matchMedia('(max-width: 680px)').matches) openPage(row.pageId)
+        else if (action === 'side') changeSide(() => { setSidePageId(''); setPreview({ pageId: row.pageId, databaseId: id, mode: 'side' }) })
         if (action === 'copy') copyPageLink(row.pageId)
         if (action === 'trash') sendToTrash([row.pageId])
       }}
@@ -831,9 +850,21 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
           return { ...block, id: newId, props: move ? block.props : portableColumnProps(block), children: block.children?.map(transfer) } as Page['blocks'][number]
         }
         const transferred = blocks.map(transfer)
-        updatePage(id, target => ({ ...target, blocks: [...target.blocks, ...transferred],
-          blockComments: { ...target.blockComments, ...comments },
-        }))
+        change(workspace => {
+          if (id === host.id || !workspace.pages.some(target => target.id === id && !target.trashed)) return workspace
+          const withDestination = editWorkspacePage(workspace, id, target => ({ ...target,
+            blocks: [...target.blocks, ...transferred], blockComments: { ...target.blockComments, ...comments },
+          }))
+          if (!move) return withDestination
+          const selected = new Set(blocks.map(block => block.id).filter(Boolean))
+          const remove = (items: Page['blocks']): Page['blocks'] => items.flatMap(block => {
+            if (selected.has(block.id)) return []
+            return [block.children?.length ? { ...block, children: remove(block.children) } : block]
+          })
+          return editWorkspacePage(withDestination, host.id, source => ({ ...source, blocks: remove(source.blocks),
+            blockComments: Object.fromEntries(Object.entries(source.blockComments ?? {}).filter(([key]) => !Object.hasOwn(comments, key))),
+          }))
+        })
       },
       saveComment: (id: string, text: string) => updatePage(host.id, target => ({ ...target,
         blockComments: { ...target.blockComments, [id]: [...(target.blockComments?.[id] ?? []), text] },
@@ -852,6 +883,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
         const target = pageMap.get(id)
         if (!target) return <span className="unavailable-page-link">Страница недоступна или перемещена в корзину</span>
         return <PageLinkCard page={target} style={style} href={pageUrl(id)}
+          movePage={exportMode ? undefined : source => moveTreePage(source, id, 'inside')}
           navigate={exportMode ? undefined : () => openPage(id)} change={exportMode ? undefined : change}
           updateIcon={exportMode ? undefined : icon => updatePage(id, item => ({ ...item, icon }))}/>
       },
@@ -860,25 +892,35 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
   function renderHeading(host: Page, exportMode?: 'current' | 'full') {
     const database = data?.databases.find(item => item.rows.some(row => row.pageId === host.id))
     const record = database?.rows.find(row => row.pageId === host.id)
+    const renderProperty = (field: Field) => database && record ? <div className="record-property" key={field.id}>
+      <span className="record-property-name">{(() => {
+        const Icon = itemIcon(field.icon, fieldFallback(field.kind))
+        return field.kind !== 'date' || (field.icon && field.icon !== 'date') ? <Icon size={15} aria-hidden="true" /> : null
+      })()}<span className="property-label" title={field.name}>{field.name}</span></span>
+      <EditableCell field={field} value={record.cells[field.id]} context={{ row: record, page: host,
+        fields: database.fields, databases: data!.databases, pages: pageMap, scope }} options={optionActions(database.id)}
+        update={value => setCell(database.id, record.id, field.id, value)} />
+    </div> : null
+    const hiddenIds = new Set([...(host.hiddenPropertyIds ?? []), ...(recordViewFields.current.get(host.id) ?? database?.views?.[0]?.hiddenFieldIds ?? [])])
+    const hidden = database?.fields.filter(field => hiddenIds.has(field.id)) ?? []
     return (
           <div className={'page-heading' + (host.id === HOME_ID ? ' hero' : '')}>
             <IconPicker value={host.icon} fallback="file" className="page-icon" size={62} label="Изменить иконку страницы"
               onChange={icon => updatePage(host.id, item => ({ ...item, icon }))} />
-            <h1><input key={host.id} aria-label="Название страницы" placeholder="Без названия" value={host.title}
+            <h1><input className={record ? "record-title-desktop" : undefined} key={host.id} aria-label="Название страницы" placeholder="Без названия" value={host.title}
               autoFocus={!exportMode && newPage === host.id} onChange={event => {
                 const title = event.target.value
                 updatePage(host.id, item => ({ ...item, title }))
-              }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /></h1>
-            {!!database?.fields.some(field => !host.hiddenPropertyIds?.includes(field.id)) && record && <section className="record-properties" aria-label="Свойства записи">
-              {database.fields.filter(field => !host.hiddenPropertyIds?.includes(field.id)).map(field => <div className="record-property" key={field.id}>
-                <span className="record-property-name">{(() => {
-                  const Icon = itemIcon(field.icon, fieldFallback(field.kind))
-                  return field.kind !== 'date' || (field.icon && field.icon !== 'date') ? <Icon size={15} aria-hidden="true" /> : null
-                })()}<span className="property-label" title={field.name}>{field.name}</span></span>
-                <EditableCell field={field} value={record.cells[field.id]} context={{ row: record, page: host,
-                  fields: database.fields, databases: data!.databases, pages: pageMap, scope }} options={optionActions(database.id)}
-                  update={value => setCell(database.id, record.id, field.id, value)} />
-              </div>)}
+              }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} />{record && !exportMode && <span className="record-title-mobile">
+                <span aria-hidden="true">{host.title || 'Без названия'}</span>
+                <textarea aria-label="Название записи" rows={2} placeholder="Без названия" value={host.title} onChange={event => {
+                  const title = event.currentTarget.value.replace(/\n/g, '')
+                  updatePage(host.id, item => ({ ...item, title }))
+                }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur() } }} />
+              </span>}</h1>
+            {!!database?.fields.length && record && <section className="record-properties" aria-label="Свойства записи">
+              {database.fields.filter(field => exportMode === 'full' || !hiddenIds.has(field.id)).map(renderProperty)}
+              {!!hidden.length && !exportMode && <details className="record-hidden-properties"><summary>Скрытые поля ({hidden.length})</summary>{hidden.map(renderProperty)}</details>}
             </section>}
             {host.showOutline && <PageOutline page={host} />}
             <div className="editor-container">
@@ -917,6 +959,9 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
   function startExport({ format, descendants, current, folders }: ExportOptions) {
     if (!page || !data) return false
     const fragment = exportSelection
+    const completeDatabase = !!fragment && blockPlacements(fragment.blocks).databases.size > 0
+    if (completeDatabase) current = false
+    const includePages = completeDatabase || descendants && !fragment
     const selected = new Set(fragment?.blocks.map(block => block.id))
     const host = fragment ? { ...fragment.page, blocks: fragment.blocks, cover: undefined, databaseIds: [] } : page
     const destination = fragment ? 'Блоки — ' + titleOf(host) : titleOf(host)
@@ -931,13 +976,13 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
         const hasSelection = !fragment || !!source.querySelector('[data-id="' + CSS.escape(fragment.blocks[0]?.id ?? '') + '"]')
         const snapshot = current && hasSelection ? snapshotPage(source, width, true, fragment ? selected : undefined) : undefined
         const { exportVisual } = await import('./pageExportVisual')
-        const render = fragment ? (item: Page, mode: 'current' | 'full') => <div className="main-shell">
+        const render = fragment ? (item: Page, mode: 'current' | 'full') => item.id !== host.id ? exportRender(item, mode) : <div className="main-shell">
           <main className="content" data-page-font={host.font}><Editor page={item} readOnly scope={scope} theme="light"
             onError={() => {}} onChange={() => {}} {...editorLinks(item, mode)} /></main></div> : exportRender
-        return exportVisual(format, data, host, descendants && !fragment, scope, width, snapshot, render, current, state, signal, report, destination)
+        return exportVisual(format, data, host, includePages, scope, width, snapshot, render, current, state, signal, report, destination)
       }
       const { exportFile } = await import('./pageExport')
-      return exportFile(format, data, host, descendants && !fragment, scope, state, folders, signal, !!fragment)
+      return exportFile(format, data, host, includePages, scope, state, folders, signal, !!fragment)
     })
   }
   const pendingScroll = useRef<{ top: number; left: number; pageId: string } | null>(null)
@@ -1149,7 +1194,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
             <ExportIndicator />
             {page && !mobile && <SharePageButton key={page.id} page={page} space={spaceId} scope={scope} enabled={!!session && !copy} settle={settle} />}
             {copy ? <a className="button ghost small" href={location.pathname}>Основное пространство</a>
-              : <button className="button ghost small sync-button" onClick={() => setCloudDialog(true)}>{session ? <Cloud size={17} /> : <CloudOff size={17} />}<span>{session ? syncLabels[status] : 'Войти'}</span></button>}
+              : <button className="button ghost small sync-button" onClick={() => setCloudDialog(true)}>{!session ? <CloudOff size={17} /> : status === 'saving' || status === 'loading' ? <RotateCcw className="sync-progress-icon" size={17} /> : status === 'error' || status === 'offline' ? <CloudAlert size={17} /> : <CloudCheck size={17} />}<span>{session ? syncLabels[status] : 'Войти'}</span></button>}
             {page && data && <>
               {!mobile && <button className="icon-button favorite-button" aria-label={page.favorite ? 'Убрать из избранного' : 'Добавить в избранное'}
                 aria-pressed={!!page.favorite} title={page.favorite ? 'Убрать из избранного' : 'Добавить в избранное'}
@@ -1201,7 +1246,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
         {(error || fileError) && <div className="notice" role="alert"><span>{fileError || error}</span>
           <button className="button secondary small" onClick={() => fileError ? setFileError('') : retry()}>{fileError ? 'Закрыть' : 'Повторить'}</button></div>}
         {recovered && <div className="notice" role="status">
-          <span>Открыта свежая облачная версия. Правки с этого устройства сохранены в резервной копии.</span>
+          <span>Заметки объединены. Исходная версия с этого устройства сохранена в резервной копии.</span>
           <button className="button secondary small" onClick={() => exportWorkspace(recovered)}>Скачать копию</button>
           <button className="icon-button" aria-label="Скрыть сообщение" onClick={dismissRecovery}><X size={15}/></button>
         </div>}
@@ -1255,7 +1300,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
       </main>
     </div>
     {exportOpen && page && data && <PageExportDialog key={page.id} start={startExport} running={!!exports.running}
-      blockCount={exportSelection?.blocks.length}
+      blockCount={exportSelection?.blocks.length} completeDatabase={!!exportSelection && blockPlacements(exportSelection.blocks).databases.size > 0}
       close={() => { setExportOpen(false); setExportSelection(undefined) }} downloadData={exportSelection ? undefined : () => {
         const ids = new Set([...page.databaseIds, ...blockPlacements(page.blocks).databases, rowDatabase?.id])
         downloadJson({ page, databases: data.databases.filter(database => ids.has(database.id)), record: activeRow }, titleOf(page) + '.json')
@@ -1263,7 +1308,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
       }} />}
     {preview && previewPage && previewDatabase && previewRow && <RecordPreview key={preview.pageId}
       page={previewPage} row={previewRow} context={{ row: previewRow, page: previewPage, fields: previewDatabase.fields,
-        databases: data?.databases ?? [], pages: pageMap, scope, open: () => openPage(previewPage.id) }} fields={previewDatabase.fields.filter(field => !previewPage.hiddenPropertyIds?.includes(field.id))} scope={scope} theme={theme} mode={preview.mode}
+        databases: data?.databases ?? [], pages: pageMap, scope, open: () => openPage(previewPage.id) }} fields={previewDatabase.fields} hiddenIds={[...(previewPage.hiddenPropertyIds ?? []), ...(recordViewFields.current.get(previewPage.id) ?? previewDatabase.views?.[0]?.hiddenFieldIds ?? [])]} scope={scope} theme={theme} mode={preview.mode}
       resize={resizeSide} editorProps={editorLinks(previewPage)} close={() => changeSide(() => setPreview(null))} navigate={() => openPage(preview.pageId)}
       updatePage={update => updatePage(preview.pageId, update)}
       optionActions={optionActions(previewDatabase.id)}

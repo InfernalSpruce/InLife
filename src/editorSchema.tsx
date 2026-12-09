@@ -6,7 +6,7 @@ import { EmojiArtwork } from './EmojiCatalog'
 import { standaloneEmoji } from './emoji'
 import { isLiveService, liveServices, liveServiceLink, providerVideo } from './embeddedSources'
 import { codeBlockOptions } from '@blocknote/code-block'
-import { createCodeBlockSpec, createHeadingBlockSpec, createImageBlockConfig, createVideoBlockConfig, defaultProps, imageParse, videoParse } from '@blocknote/core'
+import { createCodeBlock, createCodeBlockSpec, createHeadingBlockSpec, createImageBlockConfig, createVideoBlockConfig, defaultProps, imageParse, videoParse } from '@blocknote/core'
 import { DriveDocument } from './DriveDocument'
 import { calendarLink, GoogleCalendar } from './GoogleCalendar'
 import { driveLink } from './driveLink'
@@ -84,7 +84,7 @@ const imageBlock = createReactBlockSpec(createImageBlockConfig, config => ({
   meta: { fileBlockAccept: ['image/*'] },
   runsBefore: ['file'],
   parse: imageParse(config),
-  render: props => <ImageBlock key={props.block.props.previewWidth} {...props}/>,
+  render: props => <ImageBlock {...props}/>,
   toExternalHTML: ImageToExternalHTML,
 }))
 
@@ -103,7 +103,7 @@ const videoBlock = createReactBlockSpec(createVideoBlockConfig, config => ({
       name={props.block.props.name} width={props.block.props.previewWidth ?? 0} showPreview={props.block.props.showPreview}
       readOnly={!!readOnly && (!publicView || source.privateLink)}
       resize={readOnly ? undefined : previewWidth => props.editor.updateBlock(props.block, { props: { previewWidth } })}/>
-      : <VideoBlock key={props.block.props.previewWidth} {...props}/>
+      : <VideoBlock {...props}/>
   },
   toExternalHTML: props => {
     const { url, name, caption, previewWidth, showPreview } = props.block.props
@@ -329,7 +329,19 @@ const columnsSpec = createReactBlockSpec({
     ? { widths: (element.dataset.columnWidths ?? '').slice(0, 1000) } : undefined,
 })
 const columnSpec = createReactBlockSpec({ type: 'listvaColumn', propSchema: {}, content: 'none' }, {
-  render: () => <div contentEditable={false} />,
+  render: ({ block, editor }) => {
+    const { readOnly } = useContext(PageBlocks)
+    return <div contentEditable={false}>{!readOnly && <button type="button" className="column-add-below" data-export-control
+      aria-label="Добавить блок в колонку" onMouseDown={event => event.preventDefault()} onClick={() => {
+        const tools = editor as unknown as NoteEditor
+        const column = tools.getBlock(block.id)
+        if (!column) return
+        const last = column.children.at(-1)
+        const next = last ? tools.insertBlocks([{ type: 'paragraph' }], last, 'after')[0]
+          : tools.updateBlock(column, { children: [{ type: 'paragraph' }] }).children[0]
+        if (next) { tools.setTextCursorPosition(next); tools.focus() }
+      }}>+</button>}</div>
+  },
   toExternalHTML: () => <div data-listva-column="listvaColumn" />,
   parse: element => element.dataset.listvaColumn === 'listvaColumn' ? {} : undefined,
 })
@@ -371,10 +383,39 @@ const emojiBlock = createReactBlockSpec({
   toExternalHTML: ({ block }) => <span data-inlife-emoji={block.props.emoji}>{block.props.emoji}</span>,
 })
 
+const codeLanguages = Object.entries(codeBlockOptions.supportedLanguages)
+  .filter(([id]) => id !== 'text')
+  .sort(([, a], [, b]) => a.name.localeCompare(b.name, 'en'))
+const codeBlockSpec = createCodeBlockSpec({ ...codeBlockOptions, defaultLanguage: 'text', indentLineWithTab: true })
+codeBlockSpec.implementation.render = (block, editor) => {
+  const rendered = createCodeBlock(block, editor)
+  const header = document.createElement('div')
+  header.className = 'code-language-heading'
+  header.contentEditable = 'false'
+  const select = document.createElement('select')
+  select.setAttribute('aria-label', 'Язык программирования')
+  select.add(new Option('Обычный текст', 'text'))
+  for (const [id, language] of codeLanguages) select.add(new Option(language.name, id))
+  const current = block.props.language
+  if (!Array.from(select.options).some(option => option.value === current)) select.add(new Option(current, current))
+  select.value = current
+  select.addEventListener('pointerdown', event => event.stopPropagation())
+  select.addEventListener('mousedown', event => event.stopPropagation())
+  select.addEventListener('keydown', event => event.stopPropagation())
+  select.addEventListener('change', () => {
+    if (editor.isEditable && editor.getBlock(block.id)) editor.updateBlock(block.id, { props: { language: select.value } })
+    else select.value = current
+  })
+  const label = document.createElement('span')
+  label.textContent = select.selectedOptions[0]?.text ?? current
+  header.append(select, label)
+  rendered.dom.prepend(header)
+  return rendered
+}
+
 export const editorSchema = BlockNoteSchema.create().extend({ blockSpecs: {
   heading: createHeadingBlockSpec({ levels: [1, 2, 3, 4], allowToggleHeadings: true }),
-  codeBlock: createCodeBlockSpec({ ...codeBlockOptions, defaultLanguage: 'text', indentLineWithTab: true,
-    supportedLanguages: { ...codeBlockOptions.supportedLanguages, text: { ...codeBlockOptions.supportedLanguages.text, name: 'Обычный текст' } } }),
+  codeBlock: codeBlockSpec,
   listvaEmoji: emojiBlock(),
   listvaSharedCheck: sharedCheckBlock(),
   listvaMindMap: mindMapBlock(),
