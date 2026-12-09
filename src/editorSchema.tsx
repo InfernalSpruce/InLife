@@ -1,3 +1,4 @@
+import { bindAnchoredPopover } from './useAnchoredPopover'
 import { bookmarkUrl, previewImage, WebBookmark } from './WebBookmark'
 import { LiveEmbed, LinkedVideo } from './EmbeddedMedia'
 import { portableColumnProps } from './columnWidths'
@@ -392,25 +393,70 @@ codeBlockSpec.implementation.render = (block, editor) => {
   const header = document.createElement('div')
   header.className = 'code-language-heading'
   header.contentEditable = 'false'
-  const select = document.createElement('select')
-  select.setAttribute('aria-label', 'Язык программирования')
-  select.add(new Option('Обычный текст', 'text'))
-  for (const [id, language] of codeLanguages) select.add(new Option(language.name, id))
   const current = block.props.language
-  if (!Array.from(select.options).some(option => option.value === current)) select.add(new Option(current, current))
-  select.value = current
-  select.addEventListener('pointerdown', event => event.stopPropagation())
-  select.addEventListener('mousedown', event => event.stopPropagation())
-  select.addEventListener('keydown', event => event.stopPropagation())
-  select.addEventListener('change', () => {
-    if (editor.isEditable && editor.getBlock(block.id)) editor.updateBlock(block.id, { props: { language: select.value } })
-    else select.value = current
-  })
+  const currentName = current === 'text' ? 'Обычный текст' : codeLanguages.find(([id]) => id === current)?.[1].name ?? current
   const label = document.createElement('span')
-  label.textContent = select.selectedOptions[0]?.text ?? current
-  header.append(select, label)
-  rendered.dom.prepend(header)
-  return rendered
+  label.className = 'code-language-label'
+  label.textContent = currentName
+
+  const menu = document.createElement('div')
+  menu.className = 'popup settings-select-options code-language-menu'
+  menu.popover = 'auto'
+  menu.id = 'code-language-' + crypto.randomUUID()
+  menu.setAttribute('role', 'listbox')
+  menu.setAttribute('aria-label', 'Язык программирования')
+
+  const trigger = document.createElement('button')
+  trigger.type = 'button'
+  trigger.className = 'code-language-trigger'
+  trigger.textContent = currentName
+  trigger.setAttribute('aria-haspopup', 'listbox')
+  trigger.setAttribute('aria-expanded', 'false')
+  trigger.setAttribute('aria-label', 'Язык программирования: ' + currentName)
+  trigger.popoverTargetElement = menu
+  trigger.addEventListener('click', event => { if (!editor.isEditable) event.preventDefault() })
+  const choices = [['text', { name: 'Обычный текст' }] as const, ...codeLanguages]
+  const buttons = choices.map(([id, language]) => {
+    const option = document.createElement('button')
+    option.type = 'button'
+    option.setAttribute('role', 'option')
+    option.setAttribute('aria-selected', String(id === current))
+    const caption = document.createElement('span')
+    caption.textContent = language.name
+    option.append(caption)
+    option.addEventListener('click', () => {
+      menu.hidePopover()
+      trigger.focus({ preventScroll: true })
+      if (id !== current && editor.isEditable && editor.getBlock(block.id)) {
+        editor.updateBlock(block.id, { props: { language: id } })
+      }
+    })
+    menu.append(option)
+    return option
+  })
+  menu.addEventListener('toggle', () => trigger.setAttribute('aria-expanded', String(menu.matches(':popover-open'))))
+  trigger.addEventListener('keydown', event => {
+    if (!editor.isEditable || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
+    event.preventDefault()
+    if (!menu.matches(':popover-open')) menu.showPopover({ source: trigger })
+    const selected = buttons.find(button => button.getAttribute('aria-selected') === 'true') ?? buttons[0]
+    selected?.focus()
+  })
+  menu.addEventListener('keydown', event => {
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+    event.preventDefault()
+    const index = buttons.findIndex(button => button === document.activeElement)
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+      : (index + (event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length
+    buttons[next]?.focus()
+  })
+  for (const event of ['pointerdown', 'mousedown', 'keydown', 'click']) header.addEventListener(event, input => input.stopPropagation())
+  header.append(trigger, label, menu)
+  const frame = document.createElement('div')
+  frame.className = 'inlife-code-block'
+  frame.append(header, rendered.dom)
+  const unbind = bindAnchoredPopover(trigger, menu)
+  return { ...rendered, dom: frame, destroy: () => { unbind(); rendered.destroy() } }
 }
 
 export const editorSchema = BlockNoteSchema.create().extend({ blockSpecs: {

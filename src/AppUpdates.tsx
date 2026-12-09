@@ -1,7 +1,7 @@
 import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDownToLine, X } from 'lucide-react'
-import { fetchNewRelease } from './releaseUpdates'
+import { androidVersion, fetchNewRelease } from './releaseUpdates'
 
 type Release = NonNullable<Awaited<ReturnType<typeof fetchNewRelease>>>
 type UpdateBridge = EventTarget & { postMessage: (message: string) => void }
@@ -24,6 +24,30 @@ export function useAppUpdates(beforeRestart: () => Promise<boolean>) {
   const restart = useRef(beforeRestart)
   restart.current = beforeRestart
   const bridge = getBridge()
+  const [androidPort, setAndroidPort] = useState<MessagePort>()
+  useEffect(() => {
+    if (!androidVersion) return
+    let port: MessagePort | undefined
+    function connect(event: MessageEvent) {
+      if (event.data !== 'inlife:android-update' || !event.ports[0]) return
+      port?.close()
+      port = event.ports[0]
+      port.onmessage = ({ data }) => {
+        if (typeof data !== 'string' || !Object.hasOwn(messages, data)) return
+        setMessage(messages[data])
+        setBusy(data === 'permission')
+      }
+      setAndroidPort(port)
+    }
+    const messages: Record<string, string> = {
+      permission: 'Разрешите InLife устанавливать обновления в настройках Android.',
+      'permission-denied': 'Android не разрешил установку. Можно повторить попытку.',
+      installer: 'Подтвердите обновление в окне установки Android.',
+      failed: 'Не удалось скачать или проверить обновление. Повторите попытку.',
+    }
+    window.addEventListener('message', connect)
+    return () => { window.removeEventListener('message', connect); port?.close() }
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -40,7 +64,7 @@ export function useAppUpdates(beforeRestart: () => Promise<boolean>) {
       finally { pending = false }
     }
     const checkSite = async () => {
-      if (bridge || !loaded || document.hidden || !navigator.onLine) return
+      if (bridge || androidVersion || !loaded || document.hidden || !navigator.onLine) return
       try {
         const response = await fetch('/index.html', { cache: 'no-store', signal: controller.signal })
         if (!response.ok) return
@@ -93,7 +117,17 @@ export function useAppUpdates(beforeRestart: () => Promise<boolean>) {
 
   async function update() {
     if (busy) return
-    if (webUpdate) {
+    if (androidPort && release?.androidDigest) {
+      setBusy(true)
+      try {
+        if (!await restart.current()) throw new Error()
+        setMessage('Скачиваем и проверяем APK…')
+        androidPort.postMessage(release.tag + ' ' + release.androidDigest)
+      } catch {
+        setMessage('Не удалось подготовить обновление. Повторите попытку.')
+        setBusy(false)
+      }
+    } else if (webUpdate) {
       setBusy(true)
       try {
         if (await restart.current()) location.reload()
@@ -110,7 +144,7 @@ export function useAppUpdates(beforeRestart: () => Promise<boolean>) {
   }
 
   return { webUpdate, release, message, busy, notes, setNotes, update,
-    canInstall: webUpdate || !!(bridge && release?.windows),
+    canInstall: webUpdate || !!(bridge && release?.windows) || !!(androidPort && release?.androidDigest),
     available: webUpdate || !!release,
     bannerVisible: webUpdate ? hidden !== 'web' : !!release && hidden !== release.tag,
     hideBanner: () => {
@@ -131,7 +165,7 @@ export function UpdateAction({ updates }: { updates: Updates }) {
     onClick={() => void updates.update()}>{updates.busy ? 'Обновление…' : 'Обновить'}</button>
   if (!updates.release) return null
   return <a className="button primary small" href={updates.release.downloadUrl} target="_blank" rel="noopener noreferrer">
-    {updates.release.windows ? 'Скачать для Windows' : 'Скачать исходники'}
+    {updates.release.androidDigest && androidVersion ? 'Скачать APK' : updates.release.windows ? 'Скачать для Windows' : 'Скачать исходники'}
   </a>
 }
 

@@ -16,3 +16,7 @@ node scripts/vercel-deploy-link.mjs https://github.com/OWNER/REPOSITORY
 ```
 
 Документация Vercel по [подключению домена](https://vercel.com/docs/domains/working-with-domains/add-a-domain) и [кнопке Deploy](https://vercel.com/docs/deploy-button).
+
+## Автоматический выпуск на Vercel
+
+После публикации релиза этап `web` собирает этот же тег и отправляет его на Vercel. Для официального сайта значения задаются в окружении `production-web` в настройках репозитория GitHub. Добавьте секрет `VERCEL_TOKEN` и переменные `VERCEL_ORG_ID` и `VERCEL_PROJECT_ID`. Идентификаторы можно посмотреть в локальном `.vercel/project.json` после `vercel link`. Адрес и публичный ключ Supabase должны быть заданы в Production Environment Variables на Vercel. Обновление появляется у пользователей при открытии или перезагрузке сайта.

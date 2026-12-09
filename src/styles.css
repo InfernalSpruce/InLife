@@ -2635,8 +2635,31 @@ body:has([data-column-drop]) .prosemirror-dropcursor-block { visibility: hidden;
 }
 .block-code-language { display: grid; gap: 5px; padding: 5px 8px; color: var(--muted); }
 .block-code-language select { width: 100%; color: var(--ink); background: var(--page); border: 1px solid var(--border); padding: 5px; }
-.code-language-heading { display: flex; padding: 5px 8px; background: var(--sidebar); }
-.code-language-heading select { max-width: 100%; padding: 3px 7px; color: var(--ink); background: var(--page); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
-.code-language-heading > span { display: none; }
-.bn-editor[contenteditable=false] .code-language-heading select { display: none; }
-.bn-editor[contenteditable=false] .code-language-heading > span { display: inline; }
+.inlife-code-block {
+  background: color-mix(in srgb, var(--page) 92%, #000);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  min-width: 0;
+}
+[data-theme=dark] .inlife-code-block, .bn-editor[data-color-scheme=dark] .inlife-code-block {
+  background: color-mix(in srgb, var(--page) 67%, #000);
+}
+.notes-editor .inlife-code-block pre {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  margin: 0;
+  padding: 6px 12px 12px;
+  max-width: 100%;
+  overflow: auto;
+}
+.code-language-heading { display: flex; padding: 5px 8px; }
+.code-language-trigger { display: inline-flex; align-items: center; gap: 7px; padding: 3px 7px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
+.code-language-trigger::after { content: ''; width: 5px; height: 5px; margin-block-start: -3px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); }
+.code-language-trigger:is(:hover, [aria-expanded=true]) { color: var(--ink); background: var(--hover); }
+.code-language-label { display: none; }
+.bn-editor[contenteditable=false] .code-language-trigger, .export-surface .code-language-trigger { display: none; }
+.bn-editor[contenteditable=false] .code-language-label, .export-surface .code-language-label { display: inline; }
+.popup.code-language-menu:popover-open { max-height: min(280px, calc(var(--popover-height, 100dvh) - 16px)); overflow: auto; border: 1px solid var(--border); border-radius: 9px; font-size: inherit; }
+.popup.code-language-menu button { font-size: inherit; }
+.code-language-menu button[aria-selected=true]::after { content: ''; width: 8px; height: 4px; border: solid currentColor; border-width: 0 0 1.5px 1.5px; transform: rotate(-45deg); }

@@ -5,6 +5,9 @@ import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.provider.Settings;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -51,6 +54,8 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -66,6 +71,8 @@ public final class MainActivity extends Activity {
     private static final long SITE_START_TIMEOUT = 5_000;
     private static final int PICK_FILE = 1;
     private static final int SAVE_FILE = 2;
+    private static final int ALLOW_UPDATE_INSTALL = 3;
+    private static final long MAX_UPDATE_BYTES = 64L * 1024 * 1024;
     private static final int MAX_EXPORT = 64 * 1024 * 1024;
     private static final int EXPORT_CHUNK = 48 * 1024;
     private FrameLayout root;
@@ -78,6 +85,9 @@ public final class MainActivity extends Activity {
     private File exportFile;
     private FileOutputStream exportOutput;
     private WebMessagePort exportPort;
+    private WebMessagePort updatePort;
+    private boolean updateInProgress;
+    private boolean awaitingInstallPermission;
     private int exportBytes;
     private final Handler tasks = new Handler(android.os.Looper.getMainLooper());
     private final Runnable exportTimeout = this::cancelExport;
@@ -310,7 +320,7 @@ public final class MainActivity extends Activity {
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
         settings.setUseWideViewPort(true);
-        settings.setUserAgentString(settings.getUserAgentString() + " InLifeAndroid/1");
+        settings.setUserAgentString(settings.getUserAgentString() + " InLifeAndroid/1 InLifeAndroidUpdate/" + BUNDLED_VERSION);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
 
         web.setWebViewClient(new WebViewClient() {
@@ -333,7 +343,10 @@ public final class MainActivity extends Activity {
             }
 
             @Override public void onPageFinished(WebView view, String url) {
-                if (view == web && !navigationFailed && isInLife(Uri.parse(url))) stopSiteTimer();
+                if (view == web && !navigationFailed && isInLife(Uri.parse(url))) {
+                    stopSiteTimer();
+                    if (Uri.parse(url).getQueryParameter("share") == null) connectUpdateChannel(view);
+                }
             }
 
             @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
@@ -534,6 +547,11 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == ALLOW_UPDATE_INSTALL && awaitingInstallPermission) {
+            awaitingInstallPermission = false;
+            if (getPackageManager().canRequestPackageInstalls()) openUpdateInstaller();
+            else updateStatus("permission-denied");
+        }
         if (requestCode == PICK_FILE && picker != null) {
             ValueCallback<Uri[]> result = picker;
             picker = null;
@@ -591,6 +609,111 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void connectUpdateChannel(WebView view) {
+        if (updatePort != null) updatePort.close();
+        WebMessagePort[] channel = view.createWebMessageChannel();
+        updatePort = channel[0];
+        updatePort.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
+            @Override public void onMessage(WebMessagePort port, WebMessage message) {
+                if (port != updatePort || view != web || view.getUrl() == null || !isInLife(Uri.parse(view.getUrl()))) return;
+                String value = message.getData();
+                if (value == null || value.length() > 110 || updateInProgress || awaitingInstallPermission) return;
+                String[] parts = value.split(" ", -1);
+                if (parts.length != 2 || !parts[0].matches("v[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}") || !parts[1].matches("[a-f0-9]{64}")) return;
+                if (isCurrentSiteVersion(parts[0].substring(1)) && !parts[0].substring(1).equals(BUNDLED_VERSION)) {
+                    downloadUpdate(parts[0], parts[1]);
+                } else updateStatus("failed");
+            }
+        });
+        view.postWebMessage(new WebMessage("inlife:android-update", new WebMessagePort[]{channel[1]}), Uri.parse(HOME));
+    }
+
+    private void updateStatus(String status) {
+        if (updatePort != null) updatePort.postMessage(new WebMessage(status));
+    }
+
+    private void downloadUpdate(String tag, String expectedDigest) {
+        updateInProgress = true;
+        new Thread(() -> {
+            File partial = new File(getCacheDir(), UpdateProvider.APK + ".part");
+            File apk = new File(getCacheDir(), UpdateProvider.APK);
+            HttpURLConnection connection = null;
+            try {
+                URL url = new URL("https://github.com/InfernalSpruce/InLife/releases/download/" + tag + "/InLife-Android.apk");
+                for (int hop = 0; hop < 4; hop++) {
+                    connection = (HttpURLConnection) url.openConnection();
+                    connection.setInstanceFollowRedirects(false);
+                    connection.setConnectTimeout(10_000);
+                    connection.setReadTimeout(15_000);
+                    int status = connection.getResponseCode();
+                    if (status == HttpURLConnection.HTTP_OK) break;
+                    String location = connection.getHeaderField("Location");
+                    connection.disconnect();
+                    connection = null;
+                    if (status < 300 || status >= 400 || location == null) throw new IOException("Download failed");
+                    url = new URL(url, location);
+                    String host = url.getHost();
+                    if (!"https".equals(url.getProtocol()) || url.getUserInfo() != null || url.getPort() != -1 ||
+                        !Arrays.asList("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com").contains(host)) {
+                        throw new IOException("Unexpected download host");
+                    }
+                }
+                if (connection == null || connection.getContentLengthLong() > MAX_UPDATE_BYTES) throw new IOException("Update unavailable");
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                try (InputStream input = connection.getInputStream(); FileOutputStream output = new FileOutputStream(partial)) {
+                    long size = 0;
+                    byte[] bytes = new byte[32 * 1024];
+                    for (int count; (count = input.read(bytes)) != -1;) {
+                        size += count;
+                        if (size > MAX_UPDATE_BYTES) throw new IOException("Update too large");
+                        digest.update(bytes, 0, count);
+                        output.write(bytes, 0, count);
+                    }
+                }
+                byte[] expected = new byte[32];
+                for (int i = 0; i < expected.length; i++) expected[i] = (byte) Integer.parseInt(expectedDigest.substring(i * 2, i * 2 + 2), 16);
+                if (!MessageDigest.isEqual(digest.digest(), expected) || !isValidUpgrade(partial) || !partial.renameTo(apk)) {
+                    throw new IOException("Invalid update package");
+                }
+                runOnUiThread(() -> {
+                    updateInProgress = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    if (!getPackageManager().canRequestPackageInstalls()) {
+                        try {
+                            startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:" + getPackageName())), ALLOW_UPDATE_INSTALL);
+                            awaitingInstallPermission = true;
+                            updateStatus("permission");
+                        } catch (ActivityNotFoundException error) { updateStatus("failed"); }
+                    } else openUpdateInstaller();
+                });
+            } catch (Exception error) {
+                Log.w("InLife", "APK update verification failed", error);
+                runOnUiThread(() -> { updateInProgress = false; updateStatus("failed"); });
+            } finally {
+                if (connection != null) connection.disconnect();
+                partial.delete();
+            }
+        }, "inlife-apk-update").start();
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean isValidUpgrade(File apk) throws PackageManager.NameNotFoundException {
+        PackageManager manager = getPackageManager();
+        PackageInfo old = manager.getPackageInfo(getPackageName(), PackageManager.GET_SIGNATURES);
+        PackageInfo next = manager.getPackageArchiveInfo(apk.getPath(), PackageManager.GET_SIGNATURES);
+        return next != null && getPackageName().equals(next.packageName) && next.versionCode > old.versionCode &&
+            old.signatures != null && Arrays.equals(old.signatures, next.signatures);
+    }
+
+    private void openUpdateInstaller() {
+        Uri uri = Uri.parse("content://" + getPackageName() + ".update/" + UpdateProvider.APK);
+        Intent installer = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, UpdateProvider.MIME)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try { startActivity(installer); updateStatus("installer"); }
+        catch (ActivityNotFoundException | SecurityException error) { updateStatus("failed"); }
+    }
+
     private void disposeWebView() {
         stopSiteTimer();
         WebView previous = web;
@@ -600,6 +723,7 @@ public final class MainActivity extends Activity {
             picker = null;
         }
         closeTransfer();
+        if (updatePort != null) { updatePort.close(); updatePort = null; }
         if (exportFile != null) { exportFile.delete(); exportFile = null; }
         if (previous != null) {
             if (previous.getParent() instanceof ViewGroup) ((ViewGroup) previous.getParent()).removeView(previous);

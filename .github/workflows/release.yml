@@ -65,3 +65,38 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" InLife-Windows-x64.zip --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "InLife ${GITHUB_REF_NAME}"
           fi
+  web:
+    needs: publish
+    if: github.repository == 'InfernalSpruce/InLife'
+    runs-on: ubuntu-latest
+    environment: production-web
+    concurrency:
+      group: inlife-production-web
+      cancel-in-progress: false
+    env:
+      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Deploy the published release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$VERCEL_TOKEN" || -z "$VERCEL_ORG_ID" || -z "$VERCEL_PROJECT_ID" ]]; then
+            echo '::warning::Configure VERCEL_TOKEN and the Vercel IDs in the production-web environment to enable deployment.'
+            exit 0
+          fi
+          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          if [[ "$latest" != "$GITHUB_REF_NAME" ]]; then
+            echo "Production already has a newer published release to deploy."
+            exit 0
+          fi
+          npx --yes vercel@68.6.0 pull --yes --environment=production --token "$VERCEL_TOKEN"
+          npx --yes vercel@68.6.0 build --prod --token "$VERCEL_TOKEN"
+          test "$(cat .vercel/output/static/inlife-version.txt)" = "${GITHUB_REF_NAME#v}"
+          npx --yes vercel@68.6.0 deploy --prebuilt --prod --token "$VERCEL_TOKEN"

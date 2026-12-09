@@ -16,7 +16,7 @@ $classes = Join-Path $stage 'classes'
 $dex = Join-Path $stage 'dex'
 New-Item -ItemType Directory -Force -Path $classes,$dex | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'res') -Destination $stage -Recurse
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'AndroidManifest.xml'),(Join-Path $PSScriptRoot 'MainActivity.java') -Destination $stage
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'AndroidManifest.xml'),(Join-Path $PSScriptRoot 'MainActivity.java'),(Join-Path $PSScriptRoot 'UpdateProvider.java') -Destination $stage
 $activityFile = Join-Path $stage 'MainActivity.java'
 $activity = [IO.File]::ReadAllText($activityFile)
 if ($PreferBundled) { $activity = $activity.Replace('PREFER_BUNDLED_SITE = false', 'PREFER_BUNDLED_SITE = true') }
@@ -40,7 +40,7 @@ $aapt2 = Join-Path $BuildTools 'aapt2.exe'
 
 & $aapt2 compile --dir (Join-Path $stage 'res') -o $resources
 & $aapt2 link -I $androidJar --manifest (Join-Path $stage 'AndroidManifest.xml') -o $unsigned $resources
-& javac -encoding UTF-8 --release 8 -classpath $androidJar -d $classes (Join-Path $stage 'MainActivity.java')
+& javac -encoding UTF-8 --release 8 -classpath $androidJar -d $classes (Join-Path $stage 'MainActivity.java') (Join-Path $stage 'UpdateProvider.java')
 $bytecode = @(Get-ChildItem -LiteralPath $classes -Recurse -Filter '*.class' | Select-Object -ExpandProperty FullName)
 & (Join-Path $BuildTools 'd8.bat') --min-api 26 --lib $androidJar --output $dex @bytecode
 Add-Type -AssemblyName System.IO.Compression.FileSystem
