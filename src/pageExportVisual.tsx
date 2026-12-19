@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom'
 import type { ReactNode } from 'react'
 import { MediaScope } from './PageMedia'
 import type { Page, Workspace } from './model'
-import { exportPages, fileName, packExportZip, type PageExportState } from './pageExport'
+import { exportPages, fileName, hiddenExportRecordFields, packExportZip, type PageExportState } from './pageExport'
 import { snapshotPage } from './pageExportSnapshot'
 import type { ExportProgress } from './pageExportTasks'
 
@@ -136,6 +136,10 @@ export async function exportVisual(format: 'png' | 'pdf', workspace: Workspace, 
   const pages = descendants ? exportPages(workspace, page, true, state) : [{ id: page.id, path: fileName(page.title) }]
   const byId = new Map(workspace.pages.map(item => [item.id, item]))
   byId.set(page.id, page)
+  const recordDatabases = new Map<string, Workspace['databases'][number]>()
+  if (current && state) for (const database of workspace.databases) for (const row of database.rows) {
+    if (!recordDatabases.has(row.pageId)) recordDatabases.set(row.pageId, database)
+  }
   const renderStage = stage(width)
   const measureStage = stage(width)
   const render = createRoot(renderStage)
@@ -146,8 +150,10 @@ export async function exportVisual(format: 'png' | 'pdf', workspace: Workspace, 
   try {
     for (const [index, item] of pages.entries()) {
       signal.throwIfAborted()
-      const host = byId.get(item.id)
-      if (!host) continue
+      const source = byId.get(item.id)
+      if (!source) continue
+      const database = recordDatabases.get(source.id)
+      const host = database ? { ...source, hiddenPropertyIds: [...hiddenExportRecordFields(source, database, state)] } : source
       report({ page: index + 1, total: pages.length })
       let wrapper = item.id === page.id ? snapshot : undefined
       if (!wrapper) {

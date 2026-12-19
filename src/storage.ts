@@ -2,6 +2,8 @@ import { createClient } from '@supabase/supabase-js'
 import type { CachedWorkspace, Workspace } from './model'
 import { cloudDeadline, cloudReadTimeout, cloudWriteTimeout, supabaseFetch } from './cloudConnection'
 import { isNativeAndroid, readCloudProject } from './cloudConfiguration'
+import { isSyncSpaceId } from './syncQueue'
+import { keepRecoveryCopy, rebaseLocalWorkspace, type LocalWriteBase, type RecoveryCopy } from './workspaceRecovery'
 
 const url = import.meta.env.VITE_SUPABASE_URL?.trim()
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim()
@@ -47,8 +49,77 @@ export async function writeLocal<T>(store: string, key: string, value: T): Promi
   })
 }
 
+const pendingSyncPrefix = (scope: string) => 'pending-sync:' + scope + ':'
+
+export async function readPendingSyncSpaces(scope: string): Promise<string[]> {
+  const db = await openLocal()
+  const prefix = pendingSyncPrefix(scope)
+  return new Promise((resolve, reject) => {
+    const keys = db.transaction('workspaces').objectStore('workspaces')
+      .getAllKeys(IDBKeyRange.bound(prefix, prefix + '\uffff'))
+    keys.onsuccess = () => resolve(keys.result.map(key => typeof key === 'string' ? key.slice(prefix.length) : '').filter(isSyncSpaceId))
+    keys.onerror = () => reject(keys.error)
+  })
+}
+
+export async function writeWorkspaceSnapshot(key: string, value: CachedWorkspace, pending?: { scope: string; spaceId: string }) {
+  if (!pending || !isSyncSpaceId(pending.spaceId)) return writeLocal('workspaces', key, value)
+  const db = await openLocal()
+  return new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction('workspaces', 'readwrite')
+    transaction.oncomplete = () => resolve()
+    transaction.onabort = () => reject(transaction.error ?? new Error('Локальное сохранение прервано.'))
+    try {
+      const store = transaction.objectStore('workspaces')
+      const marker = pendingSyncPrefix(pending.scope) + pending.spaceId
+      store.put(value, key)
+      if (value.dirty) store.put(true, marker)
+      else store.delete(marker)
+    } catch (error) {
+      reject(error)
+      transaction.abort()
+    }
+  })
+}
+
+export async function commitLocalWorkspace(key: string, proposed: CachedWorkspace, base: LocalWriteBase | undefined, recoveryKey: string) {
+  const db = await openLocal()
+  return new Promise<ReturnType<typeof rebaseLocalWorkspace> & { changed: boolean }>((resolve, reject) => {
+    const transaction = db.transaction('workspaces', 'readwrite')
+    const store = transaction.objectStore('workspaces')
+    let result = { snapshot: proposed, conflict: false, changed: false }
+    transaction.oncomplete = () => resolve(result)
+    transaction.onabort = () => reject(transaction.error ?? new Error('Не удалось сохранить пространство.'))
+    function write(action: () => void) {
+      try { action() } catch (error) { reject(error); transaction.abort() }
+    }
+    const latest = store.get(key)
+    latest.onsuccess = () => write(() => {
+      const current = latest.result as CachedWorkspace | undefined
+      result = { ...rebaseLocalWorkspace(base, proposed, current), changed: false }
+      if (current && result.snapshot.data === current.data) {
+        result = { ...result, snapshot: current }
+      } else {
+        result = { ...result, changed: true, snapshot: { ...result.snapshot, localWriteId: crypto.randomUUID() } }
+        store.put(result.snapshot, key)
+      }
+      if (!result.conflict) return
+      const history = store.get(recoveryKey)
+      history.onsuccess = () => write(() => {
+        const previous = history.result as RecoveryCopy[] | undefined
+        const next = keepRecoveryCopy(previous, { data: proposed.data, at: new Date().toISOString() })
+        if (next !== previous) store.put(next, recoveryKey)
+      })
+    })
+  })
+}
+
 export function updateWorkspaceCache(key: string, update: (current?: CachedWorkspace) => CachedWorkspace | undefined) {
-  return updateWorkspaceValue(key, update)
+  return updateWorkspaceValue<CachedWorkspace>(key, current => {
+    const next = update(current)
+    return next && next !== current && isLocalScope(key.split(':', 1)[0])
+      ? { ...next, localWriteId: crypto.randomUUID() } : next
+  })
 }
 
 export async function updateWorkspaceValue<T>(key: string, update: (current?: T) => T | undefined) {
@@ -71,14 +142,62 @@ export async function updateWorkspaceValue<T>(key: string, update: (current?: T)
   })
 }
 
-export type RestoredCopy = { id: string; createdAt: string; pages: number }
+export type RestoredCopy = { id: string; createdAt: string; pages: number; recoverySource?: string }
 
 const RESTORE_INDEX = 'listva:restored-copies'
 export const isCopyScope = (scope: string) => /^copy-[a-f0-9-]{36}$/.test(scope)
 export const isLocalScope = (scope: string) => scope === 'local' || isCopyScope(scope)
 
+export async function readBackupWorkspace(scope: string, key: string, fallback: Workspace, settle: () => Promise<boolean>, signal: AbortSignal) {
+  if (!await settle()) throw new Error('Сначала нужно сохранить текущие правки.')
+  signal.throwIfAborted()
+  if (!isLocalScope(scope)) return fallback
+  const saved = await readLocal<CachedWorkspace>('workspaces', key)
+  signal.throwIfAborted()
+  if (!saved) throw new Error('Не удалось прочитать сохранённое пространство для копии.')
+  return saved.data
+}
+
 export async function listRestoredCopies() {
   return await readLocal<RestoredCopy[]>('workspaces', RESTORE_INDEX) ?? []
+}
+
+export async function openLocalRecoveryCopy(sourceKey: string, draft: RecoveryCopy, signal: AbortSignal) {
+  const db = await openLocal()
+  signal.throwIfAborted()
+  return new Promise<RestoredCopy>((resolve, reject) => {
+    const transaction = db.transaction('workspaces', 'readwrite')
+    const store = transaction.objectStore('workspaces')
+    let copy: RestoredCopy
+    const cancel = () => {
+      try { transaction.abort() }
+      catch (error) {
+        if (!(error instanceof DOMException && error.name === 'InvalidStateError')) throw error
+      }
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    transaction.oncomplete = () => { signal.removeEventListener('abort', cancel); resolve(copy) }
+    transaction.onabort = () => {
+      signal.removeEventListener('abort', cancel)
+      reject(signal.aborted ? signal.reason : transaction.error ?? new Error('Не удалось создать копию правок.'))
+    }
+    const index = store.get(RESTORE_INDEX)
+    index.onsuccess = () => {
+      try {
+        const previous = (index.result ?? []) as RestoredCopy[]
+        const existing = previous.find(item => item.recoverySource === sourceKey)
+        if (existing) { copy = existing; return }
+        copy = { id: 'copy-' + crypto.randomUUID(), createdAt: new Date().toISOString(),
+          pages: draft.data.pages.length, recoverySource: sourceKey }
+        const snapshot: CachedWorkspace = { data: draft.data, revision: null, dirty: false }
+        store.put(snapshot, copy.id)
+        store.put([copy, ...previous], RESTORE_INDEX)
+      } catch (error) {
+        reject(error)
+        transaction.abort()
+      }
+    }
+  })
 }
 
 export async function saveRestoredCopy(copy: RestoredCopy, document: Workspace, files: Map<string, Blob>, signal: AbortSignal) {
@@ -86,36 +205,50 @@ export async function saveRestoredCopy(copy: RestoredCopy, document: Workspace, 
   signal.throwIfAborted()
   await new Promise<void>((resolve, reject) => {
     const transaction = db.transaction(['workspaces', 'attachments'], 'readwrite')
-    const abort = () => transaction.abort()
+    let writeError: unknown
+    const abort = () => {
+      try { transaction.abort() }
+      catch (error) {
+        if (!(error instanceof DOMException && error.name === 'InvalidStateError')) throw error
+      }
+    }
+    const write = (action: () => void) => {
+      try { action() }
+      catch (error) { writeError = error; abort() }
+    }
     signal.addEventListener('abort', abort, { once: true })
     transaction.oncomplete = () => { signal.removeEventListener('abort', abort); resolve() }
     transaction.onabort = () => {
       signal.removeEventListener('abort', abort)
-      reject(signal.aborted ? signal.reason : transaction.error ?? new Error('Не удалось сохранить копию.'))
+      reject(signal.aborted ? signal.reason : writeError ?? transaction.error ?? new Error('Не удалось сохранить копию.'))
     }
-    const workspaces = transaction.objectStore('workspaces')
-    const attachments = transaction.objectStore('attachments')
-    const snapshot: CachedWorkspace = { data: document, revision: null, dirty: false }
-    workspaces.put(snapshot, copy.id)
-    for (const [id, file] of files) attachments.put(file, id)
-    const index = workspaces.get(RESTORE_INDEX)
-    index.onsuccess = () => workspaces.put([copy, ...(index.result ?? [])], RESTORE_INDEX)
+    write(() => {
+      const workspaces = transaction.objectStore('workspaces')
+      const attachments = transaction.objectStore('attachments')
+      const snapshot: CachedWorkspace = { data: document, revision: null, dirty: false }
+      workspaces.put(snapshot, copy.id)
+      for (const [id, file] of files) attachments.put(file, id)
+      const index = workspaces.get(RESTORE_INDEX)
+      index.onsuccess = () => write(() => workspaces.put([copy, ...(index.result ?? [])], RESTORE_INDEX))
+    })
   })
 }
 
 export async function updateLocalSpaces<T extends { id: string }>(fallback: T, update: (items: T[]) => T[],
   created?: { id: string; document: Workspace }) {
   const db = await openLocal()
-  await new Promise<void>((resolve, reject) => {
+  return new Promise<boolean>((resolve, reject) => {
     const transaction = db.transaction('workspaces', 'readwrite')
     const store = transaction.objectStore('workspaces')
-    transaction.oncomplete = () => resolve()
+    let changed = false
+    transaction.oncomplete = () => resolve(changed)
     transaction.onabort = () => reject(transaction.error ?? new Error('Не удалось сохранить пространство.'))
     const catalog = store.get('local:spaces')
     catalog.onsuccess = () => {
       const current: T[] = catalog.result ?? [fallback]
       if (created && current.some(space => space.id === created.id)) return
       store.put(update(current), 'local:spaces')
+      changed = true
       if (created) {
         const snapshot: CachedWorkspace = { data: created.document, revision: null, dirty: false }
         store.put(snapshot, 'local:' + created.id)

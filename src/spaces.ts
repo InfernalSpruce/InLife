@@ -111,19 +111,28 @@ export async function saveCloudSpace(id: string, document: Workspace, expected: 
 export async function createSpace(local: boolean, name: string, copy?: { ownerId: string; workspace: Workspace }, importId?: string) {
   const space = { id: importId ?? 'space-' + crypto.randomUUID(), name }
   if (local) {
-    await updateLocalSpaces(defaultSpace, spaces => [...spaces, space], {
+    const created = await updateLocalSpaces(defaultSpace, spaces => [...spaces, space], {
       id: space.id, document: copy?.workspace ?? { schema: 1, pages: [], databases: [] },
     })
-  } else {
-    const { error } = importId && copy
-      ? await spaceTable().upsert({ ...space, owner_id: copy.ownerId, document: copy.workspace },
-        { onConflict: 'owner_id,id', ignoreDuplicates: true })
-      : copy
-      ? await spaceTable().insert({ ...space, owner_id: copy.ownerId, document: copy.workspace })
-      : await spaceTable().insert(space)
-    if (error) throw error
+    return { ...space, created }
   }
-  return space
+
+  const deadline = cloudDeadline(cloudWriteTimeout)
+  try {
+    if (importId && copy) {
+      const { data, error } = await spaceTable().upsert({ ...space, owner_id: copy.ownerId, document: copy.workspace },
+        { onConflict: 'owner_id,id', ignoreDuplicates: true }).select('id').abortSignal(deadline.signal).maybeSingle()
+      if (deadline.signal.aborted) throw deadline.signal.reason
+      if (error) throw error
+      return { ...space, created: data !== null }
+    }
+
+    const record = copy ? { ...space, owner_id: copy.ownerId, document: copy.workspace } : space
+    const { error } = await spaceTable().insert(record).abortSignal(deadline.signal)
+    if (deadline.signal.aborted) throw deadline.signal.reason
+    if (error) throw error
+    return { ...space, created: true }
+  } finally { deadline.dispose() }
 }
 
 export async function renameSpace(local: boolean, scope: string, id: string, name: string) {

@@ -1,6 +1,12 @@
 import { prepareWorkspaceBlocks } from './workspaceBlocks'
-import { strFromU8, Unzip, UnzipInflate } from 'fflate'
-import { dateInputValue, normalizeWorkspaceDates, type Database, type Page, type Workspace } from './model'
+import { hasPageParentCycle, hasRecordParentCycle } from './pageHierarchy'
+import { editorSchema } from './editorSchema'
+import { validStoredBlocks, validStoredRecordTemplates } from './storedBlocks'
+import { Unzip, UnzipInflate } from 'fflate'
+import { normalizeBuildinTitle } from './buildinTitles'
+import { buildinPropertyKey } from './buildinIds'
+import { sameJson } from './workspacePatch'
+import { dateInputValue, normalizeWorkspaceDates, partialBuildinRelationKey, type Cell, type Database, type Page, type Workspace } from './model'
 import { cloud, IMPORT_CHUNK_BYTES, isLocalScope, writeLocal } from './storage'
 
 type Attachment = { id: string; name: string; mime: string; size: number }
@@ -81,17 +87,46 @@ export async function readBuildinArchive(file: File) {
   let manifest: Uint8Array | undefined
   await readZip(file, name => name === 'manifest.json' ? 32 * 1024 * 1024 : undefined,
     (_name, bytes) => { manifest = bytes }, () => !!manifest)
-  if (!manifest) throw new Error('В архиве отсутствует manifest.json.')
-  const archive = JSON.parse(strFromU8(manifest)) as BuildinArchive
+  if (!manifest) throw new Error('В архиве нет manifest.json. Нужен ZIP, подготовленный для импорта в InLife, а не обычный экспорт Buildin.')
+  let archive: BuildinArchive
+  try { archive = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifest)) }
+  catch { throw new Error('В архиве повреждён manifest.json или неверна его кодировка. Подготовьте ZIP в UTF-8.') }
 
-  if (archive.format !== 'listva-buildin-1' || !Array.isArray(archive.pages)
+  if (!archive || archive.format !== 'listva-buildin-1' || !Array.isArray(archive.pages)
     || !Array.isArray(archive.databases) || !Array.isArray(archive.attachments)) {
     throw new Error('Этот ZIP не является архивом импорта Buildin.')
   }
-  const pages = new Set(archive.pages.map(page => page.id))
+  if ([...archive.pages, ...archive.databases, ...archive.attachments].some(item => !item || typeof item !== 'object')) {
+    throw new Error('В архиве повреждена запись страницы, базы или вложения.')
+  }
+  const uniquePages = new Map<string, Page>()
+  const warnings = Array.isArray(archive.warnings) ? archive.warnings.filter(item => typeof item === 'string') : []
+  for (const input of archive.pages) {
+    if (!validStoredBlocks(input.blocks, editorSchema.blockSchema)) {
+      throw new Error('В архиве повреждён блок страницы «' + (typeof input.title === 'string' ? input.title : 'Без названия') + '».')
+    }
+    const page = typeof input.title === 'string' ? { ...input, title: normalizeBuildinTitle(input.title) } : input
+    const previous = uniquePages.get(page.id)
+    if (previous && !sameJson(previous, page)) throw new Error('Архив содержит разные страницы с одним идентификатором.')
+    if (!previous) uniquePages.set(page.id, page)
+  }
+  if (uniquePages.size < archive.pages.length) warnings.push('Одинаковые записи одной страницы в архиве объединены.')
+  archive = { ...archive, pages: [...uniquePages.values()], warnings }
+  const pages = new Set(uniquePages.keys())
   const databases = new Set(archive.databases.map(database => database.id))
   if (archive.space && (typeof archive.space.id !== 'string' || typeof archive.space.name !== 'string')) {
     throw new Error('В архиве отсутствуют корректные данные пространства.')
+  }
+  for (const database of archive.databases) {
+    if (!Array.isArray(database.fields) || database.fields.some(field => !field || typeof field.id !== 'string' || !field.id ||
+      typeof field.name !== 'string' || typeof field.kind !== 'string') ||
+      !Array.isArray(database.rows) || database.rows.some(row => !row || typeof row.id !== 'string' || !row.id ||
+        typeof row.pageId !== 'string' || !row.cells || typeof row.cells !== 'object' || Array.isArray(row.cells))) {
+      throw new Error('В архиве повреждены поля или записи базы «' + (typeof database.name === 'string' ? database.name : 'Без названия') + '».')
+    }
+    if (database.templates !== undefined && !validStoredRecordTemplates(database.templates, editorSchema.blockSchema)) {
+      throw new Error('В архиве повреждён шаблон записи базы «' + database.name + '».')
+    }
   }
   if (pages.size !== archive.pages.length || databases.size !== archive.databases.length
     || archive.pages.some(page => !idPattern.test(page.id) || typeof page.title !== 'string'
@@ -99,12 +134,15 @@ export async function readBuildinArchive(file: File) {
       || (page.parentId !== null && !pages.has(page.parentId)) || page.parentId === page.id
       || page.databaseIds.some(id => !databases.has(id)))
     || archive.databases.some(database => !idPattern.test(database.id) || typeof database.name !== 'string'
-      || !Array.isArray(database.fields) || !Array.isArray(database.rows)
       || new Set(database.fields.map(field => field.id)).size !== database.fields.length
       || new Set(database.rows.map(row => row.id)).size !== database.rows.length
       || new Set(database.rows.map(row => row.pageId)).size !== database.rows.length
-      || database.rows.some(row => !pages.has(row.pageId) || !row.cells || typeof row.cells !== 'object' || Array.isArray(row.cells)))) {
+      || database.rows.some(row => !pages.has(row.pageId)))) {
     throw new Error('Архив содержит повреждённые ссылки или повторяющиеся идентификаторы.')
+  }
+  if (hasPageParentCycle(uniquePages.values())) throw new Error('В архиве циклическая вложенность страниц. Импорт остановлен.')
+  for (const database of archive.databases) if (hasRecordParentCycle(database.rows)) {
+    throw new Error('В базе «' + database.name + '» циклическая вложенность записей. Импорт остановлен.')
   }
   for (const attachment of archive.attachments) {
     if (!filePattern.test(attachment.id) || typeof attachment.name !== 'string' || typeof attachment.mime !== 'string'
@@ -112,7 +150,11 @@ export async function readBuildinArchive(file: File) {
       throw new Error('Архив содержит неполное вложение.')
     }
   }
-  return { archive: { ...archive, databases: archive.databases.map(normalizeBuildinDatabase) }, file }
+  if (new Set(archive.attachments.map(attachment => attachment.id)).size !== archive.attachments.length) {
+    throw new Error('В архиве есть повторяющиеся вложения.')
+  }
+  return { archive: { ...archive,
+    databases: archive.databases.map(database => ({ ...normalizeBuildinDatabase(database), name: normalizeBuildinTitle(database.name) })) }, file }
 }
 
 export async function uploadBuildinFiles(scope: string, imported: Awaited<ReturnType<typeof readBuildinArchive>>,
@@ -163,6 +205,9 @@ export async function uploadBuildinFiles(scope: string, imported: Awaited<Return
 }
 
 export async function buildinSpaceId(archive: BuildinArchive) {
+  if (archive.space?.id === 'buildin-selected-pages') {
+    throw new Error('Для выбранных страниц Buildin укажите конкретное пространство InLife: источник не сообщил идентификатор своего пространства.')
+  }
   const ids = [...archive.pages.map(page => page.id), ...archive.databases.map(database => database.id)].sort()
   const identity = archive.space?.id ? 'source:' + archive.space.id : 'legacy:' + ids.join('\n')
   const sum = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity))
@@ -170,15 +215,76 @@ export async function buildinSpaceId(archive: BuildinArchive) {
   return 'space-' + [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20, 32)].join('-')
 }
 
+function alignBuildinFieldKeys(source: Database, existing: Database) {
+  function uniqueFields(fields: Database['fields']) {
+    const byKey = new Map<string, Database['fields'][number] | null>()
+    for (const field of fields) {
+      const key = buildinPropertyKey(field.id)
+      byKey.set(key, byKey.has(key) ? null : field)
+    }
+    return byKey
+  }
+  const known = uniqueFields(existing.fields)
+  const aliases = new Map<string, string>()
+  for (const [key, incoming] of uniqueFields(source.fields)) {
+    const local = known.get(key)
+    if (incoming && local && incoming.id !== local.id && incoming.kind === local.kind) aliases.set(incoming.id, local.id)
+  }
+  if (!aliases.size) return source
+
+  const fieldKey = (id: string) => aliases.get(id) ?? id
+  const optional = (id?: string) => id ? fieldKey(id) : id
+  const cells = new Map(aliases)
+  for (const [id, target] of aliases) cells.set(partialBuildinRelationKey(id), partialBuildinRelationKey(target))
+  const rekey = <T>(record: Record<string, T>, key: (value: string) => string) =>
+    Object.fromEntries(Object.entries(record).map(([id, value]) => [key(id), value]))
+  const rule = <T extends { fieldId: string }>(item: T) => ({ ...item, fieldId: fieldKey(item.fieldId) })
+  return {
+    ...source,
+    fields: source.fields.map(field => ({ ...field, id: fieldKey(field.id), relationId: optional(field.relationId) })),
+    rows: source.rows.map(row => ({ ...row, cells: rekey(row.cells, id => cells.get(id) ?? id) })),
+    views: source.views?.map(view => ({
+      ...view, displayFieldId: optional(view.displayFieldId), endFieldId: optional(view.endFieldId),
+      metricFieldId: optional(view.metricFieldId), calendarColorFieldId: optional(view.calendarColorFieldId),
+      fieldOrder: view.fieldOrder?.map(fieldKey), hiddenFieldIds: view.hiddenFieldIds?.map(fieldKey), pinnedFieldIds: view.pinnedFieldIds?.map(fieldKey),
+      columnWidths: view.columnWidths && rekey(view.columnWidths, fieldKey),
+      columnCalculations: view.columnCalculations && rekey(view.columnCalculations, fieldKey),
+      filters: view.filters?.map(rule), filterGroups: view.filterGroups?.map(group => ({ ...group, rules: group.rules.map(rule) })),
+      sorts: view.sorts?.map(rule), filter: view.filter && rule(view.filter), sort: view.sort && rule(view.sort),
+      boardGroup: view.boardGroup && { ...view.boardGroup, fieldId: optional(view.boardGroup.fieldId) },
+      boardSubgroup: view.boardSubgroup && { ...view.boardSubgroup, fieldId: optional(view.boardSubgroup.fieldId) },
+    })),
+  }
+}
+
 export function mergeBuildinWorkspace(current: Workspace, archive: BuildinArchive, repairDates = false): Workspace {
   const pageIds = new Set(current.pages.map(page => page.id))
   const databaseIds = new Set(current.databases.map(database => database.id))
-  const pages = archive.pages.filter(page => !pageIds.has(page.id))
+  const pages = archive.pages.filter(page => !pageIds.has(page.id)).map(page => ({ ...page, title: normalizeBuildinTitle(page.title) }))
+  const incomingPages = new Map(archive.pages.map(page => [page.id, page]))
+  let pagesUpdated = false
+  const retained = current.pages.map(page => {
+    const source = incomingPages.get(page.id)
+    if (!source) return page
+    const cleaned = normalizeBuildinTitle(page.title)
+    let next = cleaned !== page.title && normalizeBuildinTitle(source.title) === cleaned ? { ...page, title: cleaned } : page
+    const prefix = page.buildinPartialPrefix
+    if (!page.trashed && prefix === page.blocks.length && source.blocks.length >= prefix &&
+        sameJson(page.blocks, source.blocks.slice(0, prefix))) {
+      const suffix = source.blocks.slice(prefix)
+      if (suffix.length || source.buildinPartialPrefix !== prefix) {
+        next = { ...next, blocks: [...page.blocks, ...suffix], buildinPartialPrefix: source.buildinPartialPrefix }
+      }
+    }
+    pagesUpdated ||= next !== page
+    return next
+  })
   const incoming = new Map(archive.databases.map(database => [database.id, database]))
   let updated = false
   const existing = current.databases.map(database => {
-    const source = incoming.get(database.id)
-    if (!source) return database
+    const archiveDatabase = incoming.get(database.id)
+    if (!archiveDatabase) return database
+    const source = alignBuildinFieldKeys(archiveDatabase, database)
     const fields = new Set(database.fields.map(field => field.id))
     const extraFields = source.fields.filter(field => !fields.has(field.id))
     const dates = [...database.fields, ...extraFields].filter(field => field.kind === 'date').map(field => field.id)
@@ -186,23 +292,48 @@ export function mergeBuildinWorkspace(current: Workspace, archive: BuildinArchiv
     const rowIds = new Set(database.rows.map(row => row.id))
     const rowPages = new Set(database.rows.map(row => row.pageId))
     const additions = source.rows.filter(row => !rowIds.has(row.id) && !rowPages.has(row.pageId))
-    let rows = database.rows
-    if (repairDates && dates.length) rows = database.rows.map(row => {
-      const candidate = rowsByPage.get(row.pageId)
-      const missing = dates.filter(id => (row.cells[id] === undefined || row.cells[id] === '') && typeof candidate?.cells[id] === 'string' && candidate.cells[id])
-      if (!candidate || !missing.length) return row
-      updated = true
-      return { ...row, cells: { ...row.cells, ...Object.fromEntries(missing.map(id => [id, candidate.cells[id]])) } }
+    const addedKeys = extraFields.flatMap(field => field.kind === 'relation'
+      ? [field.id, partialBuildinRelationKey(field.id)] : [field.id])
+    const sourceFields = new Map(source.fields.map(field => [field.id, field]))
+    const relations = database.fields.filter(field => {
+      const match = sourceFields.get(field.id)
+      return field.kind === 'relation' && match?.kind === 'relation' && match.targetDatabaseId === field.targetDatabaseId
     })
-    if (extraFields.length || additions.length || rows.some((row, i) => row !== database.rows[i])) {
+    const rows = addedKeys.length || relations.length || (repairDates && dates.length) ? database.rows.map(row => {
+      const candidate = rowsByPage.get(row.pageId)
+      if (!candidate) return row
+      const cells: Record<string, Cell> = {}
+      for (const id of addedKeys) {
+        if (!Object.hasOwn(row.cells, id) && Object.hasOwn(candidate.cells, id)) cells[id] = candidate.cells[id]
+      }
+      if (repairDates) for (const id of dates) {
+        const value = candidate.cells[id]
+        if ((row.cells[id] === undefined || row.cells[id] === '') && typeof value === 'string' && value) cells[id] = value
+      }
+      const cleared: string[] = []
+      for (const { id } of relations) {
+        const marker = partialBuildinRelationKey(id)
+        const previous = row.cells[id], next = candidate.cells[id]
+        if (!Array.isArray(previous) || !Array.isArray(next) || Object.hasOwn(candidate.cells, marker) ||
+          row.cells[marker] !== JSON.stringify(previous) || !previous.every(item => next.includes(item))) continue
+        cells[id] = [...new Set([...previous, ...next])]
+        cleared.push(marker)
+      }
+      if (!Object.keys(cells).length) return row
+      const updatedCells = { ...row.cells, ...cells }
+      for (const marker of cleared) delete updatedCells[marker]
+      return { ...row, cells: updatedCells }
+    }) : database.rows
+    const views = database.views?.length ? database.views : source.views?.length ? source.views : database.views
+    if (extraFields.length || additions.length || views !== database.views || rows.some((row, i) => row !== database.rows[i])) {
       updated = true
-      return { ...database, fields: [...database.fields, ...extraFields], rows: [...rows, ...additions] }
+      return { ...database, fields: [...database.fields, ...extraFields], rows: [...rows, ...additions], ...(views ? { views } : {}) }
     }
     return database
   })
   const databases = archive.databases.filter(database => !databaseIds.has(database.id))
-  if (!pages.length && !databases.length && !updated) return current
+  if (!pages.length && !databases.length && !updated && !pagesUpdated) return current
   return prepareWorkspaceBlocks(normalizeWorkspaceDates({
-    ...current, pages: [...current.pages, ...pages], databases: [...existing, ...databases],
+    ...current, pages: [...retained, ...pages], databases: [...existing, ...databases],
   }))
 }

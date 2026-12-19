@@ -1,5 +1,7 @@
 import { portableColumnProps } from './columnWidths'
 import { DEFAULT_TABLE_VIEW, titleOf, type Page, type Workspace } from './model'
+import { pruneDeletedRelations } from './relationCleanup'
+import { hasPageParentCycle } from './pageHierarchy'
 
 const visibleCache = new WeakMap<Page[], Page[]>()
 
@@ -31,16 +33,61 @@ export function restorePages(pages: Page[], ids: string[]) {
   const restored = pages.map(page => marked.has(page.id) ? { ...page, trashed: false } : page)
   const byId = new Map(restored.map(page => [page.id, page]))
   const visible = new Set(visibleWorkspacePages(restored).map(page => page.id))
+  let acyclic: boolean | undefined
   return restored.map(page => {
-    if (!marked.has(page.id) || !page.parentId || visible.has(page.id)) return page
+    if (!marked.has(page.id) || !page.parentId) return page
+    if (visible.has(page.id) && byId.has(page.parentId)) return page
     const visited = new Set([page.id])
+    let ancestorId: string | null = page.parentId
     let parentId: string | null = page.parentId
-    while (parentId && !visible.has(parentId) && !visited.has(parentId)) {
-      visited.add(parentId)
-      parentId = byId.get(parentId)?.parentId ?? null
+    while (ancestorId && !visited.has(ancestorId)) {
+      const ancestor = byId.get(ancestorId)
+      if (!ancestor) break
+      if (visible.has(ancestorId) || (marked.has(ancestorId) && (acyclic ??= !hasPageParentCycle(restored)))) {
+        return parentId === page.parentId ? page : { ...page, parentId }
+      }
+      visited.add(ancestorId)
+      if (ancestor.trashed) parentId = ancestor.parentId
+      ancestorId = ancestor.parentId
     }
-    return { ...page, parentId: parentId && visible.has(parentId) ? parentId : null }
+    return { ...page, parentId: null }
   })
+}
+
+export function emptyWorkspaceTrash(workspace: Workspace, confirmedIds: string[]) {
+  const confirmed = new Set(confirmedIds)
+  const removed = new Set(workspace.pages.filter(page => page.trashed && confirmed.has(page.id)).map(page => page.id))
+  if (!removed.size) return workspace
+
+  const children = new Map<string, string[]>()
+  for (const page of workspace.pages) if (page.parentId) {
+    const siblings = children.get(page.parentId) ?? []
+    siblings.push(page.id)
+    children.set(page.parentId, siblings)
+  }
+  for (const id of removed) for (const child of children.get(id) ?? []) removed.add(child)
+
+  return { ...workspace, pages: workspace.pages.filter(page => !removed.has(page.id)),
+    databases: workspace.databases.map(database => {
+      const kept = database.rows.filter(row => !removed.has(row.pageId))
+      if (kept.length === database.rows.length) return pruneDeletedRelations(database, removed)
+      const byId = new Map(database.rows.map(row => [row.id, row]))
+      const rows = kept.map(row => {
+        let parentRowId = row.parentRowId
+        if (parentRowId) {
+          const seen = new Set([row.id])
+          while (parentRowId && removed.has(byId.get(parentRowId)?.pageId ?? '')) {
+            if (seen.has(parentRowId)) { parentRowId = undefined; break }
+            seen.add(parentRowId)
+            parentRowId = byId.get(parentRowId)?.parentRowId
+          }
+          if (parentRowId && seen.has(parentRowId)) parentRowId = undefined
+        }
+        return parentRowId === row.parentRowId ? row : { ...row, parentRowId }
+      })
+      return pruneDeletedRelations({ ...database, rows }, removed)
+    }),
+  }
 }
 
 export function duplicatePageBranch(workspace: Workspace, pageId: string, copyId: string, author?: string) {

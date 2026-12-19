@@ -1,6 +1,7 @@
 import type { Cell, Database, Field, Workspace } from './model'
 import { computedKinds } from './fieldValues'
 import { visibleWorkspacePages } from './pageBranches'
+import { applyRecordCellEdits } from './relationCleanup'
 
 export type BatchMode = 'replace' | 'add' | 'remove' | 'clear'
 type FieldChange = { rowId: string; before?: Cell; after?: Cell }
@@ -51,9 +52,7 @@ export function changeRecordBatch(workspace: Workspace, databaseId: string, batc
     if (!difference || !visible.has(row.pageId)) return row
     if (!equal(row.cells[field.id], undo ? difference.after : difference.before)) return row
     const next = undo ? difference.before : difference.after
-    const cells = { ...row.cells }
-    if (next === undefined) delete cells[field.id]
-    else cells[field.id] = next
+    const cells = applyRecordCellEdits(database.fields, row.cells, { [field.id]: next })
     changedPages.add(row.pageId)
     applied.push(difference)
     return { ...row, cells }

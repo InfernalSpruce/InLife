@@ -8,6 +8,7 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -18,9 +19,10 @@ internal sealed class BuildinConnection
     private const string Origin = "https://api.buildin.ai";
     private static readonly HashSet<string> ReadTools = new HashSet<string> {
         "buildin_get_space", "buildin_list_workspace_directory", "buildin_list_pages",
-        "buildin_list_team_pages", "buildin_list_share_pages", "buildin_list_private_pages",
-        "buildin_get_page", "buildin_get_block_children", "buildin_get_database",
-        "buildin_query_database", "buildin_list_database_views", "buildin_get_download_url"
+        "buildin_list_team_pages", "buildin_list_share_pages", "buildin_list_private_pages", "buildin_search",
+        "buildin_get_page", "buildin_get_page_property", "buildin_get_block_children", "buildin_get_database",
+        "buildin_query_database", "buildin_list_database_views", "buildin_get_download_url",
+        "buildin_get_mind_map"
     };
     private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
     private readonly HttpClient http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
@@ -51,25 +53,55 @@ internal sealed class BuildinConnection
                 var initialized = AsObject(await Rpc("initialize", new { protocolVersion = protocol, capabilities = new {}, clientInfo = new { name = "InLife", version = "1" } }));
                 protocol = Text(initialized, "protocolVersion") ?? protocol;
                 await Rpc("notifications/initialized", new {}, true);
-                var tools = AsObject(await Rpc("tools/list", new {}));
-                available = new HashSet<string>();
-                foreach (var item in (object[])tools["tools"]) available.Add(Text(AsObject(item), "name"));
-                try { return await Tool("buildin_get_space", new Dictionary<string, object>()); }
-                catch (BuildinReadException error)
-                {
-                    if (error.Status != 401 && error.Status != 403) throw;
-                    return new { restricted = true };
-                }
+                return await DiscoverSource();
             }
             return await Tool(action, args ?? new Dictionary<string, object>());
         }
         finally { gate.Release(); }
     }
 
+    internal async Task<object> DiscoverSource()
+    {
+        var supported = new HashSet<string>(StringComparer.Ordinal);
+        var cursors = new HashSet<string>(StringComparer.Ordinal);
+        string cursor = null;
+        do
+        {
+            object parameters = cursor == null ? (object)new {} : new { cursor };
+            var batch = AsObject(await Rpc("tools/list", parameters));
+            object items;
+            if (!batch.TryGetValue("tools", out items) || !(items is object[]))
+                throw new InvalidDataException("Buildin вернул некорректный список инструментов.");
+            foreach (var item in (object[])items)
+            {
+                var name = Text(AsObject(item), "name");
+                if (name != null && ReadTools.Contains(name)) supported.Add(name);
+            }
+            cursor = Text(batch, "nextCursor");
+            if (!String.IsNullOrEmpty(cursor) && (!cursors.Add(cursor) || cursors.Count >= 100))
+                throw new InvalidDataException("Buildin не завершил выдачу списка инструментов.");
+        } while (!String.IsNullOrEmpty(cursor));
+
+        if (!supported.Contains("buildin_get_page") && !supported.Contains("buildin_get_database"))
+            throw new InvalidOperationException("Buildin не предоставил инструменты чтения страниц или баз.");
+
+        available = supported;
+        if (!available.Contains("buildin_get_space")) return new { restricted = true };
+        try { return await Tool("buildin_get_space", new Dictionary<string, object>()); }
+        catch (BuildinReadException error)
+        {
+            if (error.Status == 403 || error.Status == 404 || error.Status == 501) return new { restricted = true };
+            available = null;
+            throw;
+        }
+    }
+
     private async Task<object> Tool(string name, Dictionary<string, object> args)
     {
-        if (available == null || !ReadTools.Contains(name) || !available.Contains(name))
+        if (available == null || !ReadTools.Contains(name))
             throw new InvalidOperationException("Подключите Buildin или повторите авторизацию.");
+        if (!available.Contains(name))
+            throw new BuildinReadException(name, 501);
         for (int attempt = 0; ; attempt++)
         {
             var now = DateTimeOffset.UtcNow;
@@ -80,6 +112,8 @@ internal sealed class BuildinConnection
             RateLimitException transportLimit = null;
             try { result = AsObject(await Rpc("tools/call", new { name = name, arguments = args })); }
             catch (RateLimitException error) { transportLimit = error; }
+            catch (OperationCanceledException) { throw new BuildinReadException(name, 408); }
+            catch (HttpRequestException) { throw new BuildinReadException(name, 503); }
             if (transportLimit != null)
             {
                 await BackOff(name, attempt, transportLimit.Delay);
@@ -87,9 +121,12 @@ internal sealed class BuildinConnection
             }
             object value;
             bool failed = result.TryGetValue("isError", out value) && true.Equals(value);
-            if (!result.TryGetValue("structuredContent", out value) && result.TryGetValue("content", out value))
+            int textStatus = 0;
+            object structured, partsValue;
+            if (result.TryGetValue("structuredContent", out structured) && structured != null) value = structured;
+            else if (result.TryGetValue("content", out partsValue))
             {
-                var parts = value as object[] ?? new object[0];
+                var parts = partsValue as object[] ?? new object[0];
                 value = null;
                 foreach (var part in parts)
                 {
@@ -98,16 +135,18 @@ internal sealed class BuildinConnection
                     try { value = json.DeserializeObject(content); }
                     catch (ArgumentException) { if (!failed) throw; }
                     if (value is Dictionary<string, object>) break;
+                    if (failed && textStatus == 0) textStatus = HttpStatusInText(content);
                 }
             }
+            else value = null;
             var details = value as Dictionary<string, object>;
             if (!failed && (details == null || Text(details, "object") != "error"))
             {
                 if (value == null) throw new InvalidDataException("Buildin не вернул данные.");
                 return value;
             }
-            object rawStatus;
-            int status = details != null && details.TryGetValue("statusCode", out rawStatus) && rawStatus is int ? (int)rawStatus : 0;
+            int status = ReadStatus(details);
+            if (status == 0) status = textStatus != 0 ? textStatus : HttpStatusInText(value as string);
             var code = details == null ? null : Text(details, "code");
             if (status == 0 && code == "not_found") status = 404;
             if (status == 0 && (code == "unauthorized" || code == "unauthenticated")) status = 401;
@@ -141,6 +180,34 @@ internal sealed class BuildinConnection
         await Task.Delay(delay);
     }
 
+    private static int HttpStatusInText(string message)
+    {
+        if (String.IsNullOrEmpty(message)) return 0;
+        var match = Regex.Match(message, @"(?:\bHTTP(?:/\d(?:\.\d)?)?\s+|^\s*)(401|403|404|408|429|502|503|504)\b", RegexOptions.IgnoreCase);
+        if (match.Success) return Int32.Parse(match.Groups[1].Value);
+        switch (message.Trim().TrimEnd('.', ':').ToLowerInvariant())
+        {
+            case "unauthorized": return 401;
+            case "forbidden":
+            case "permission_denied": return 403;
+            case "not found": return 404;
+        }
+        return Regex.IsMatch(message, @"\btoo many requests\b|\brate[_ -]limit(?:ed| exceeded)\b", RegexOptions.IgnoreCase) ? 429 : 0;
+    }
+
+    private static int ReadStatus(Dictionary<string, object> error)
+    {
+        if (error == null) return 0;
+        foreach (var key in new[] { "statusCode", "status_code", "status", "code" })
+        {
+            object raw;
+            int status;
+            if (error.TryGetValue(key, out raw) && Int32.TryParse(Convert.ToString(raw), out status) && status >= 400 && status <= 599)
+                return status;
+        }
+        return HttpStatusInText(Text(error, "message"));
+    }
+
     private static TimeSpan? ToolRetryDelay(Dictionary<string, object> details)
     {
         if (details == null) return null;
@@ -168,7 +235,10 @@ internal sealed class BuildinConnection
     {
         internal readonly int Status;
         internal BuildinReadException(string tool, int status) : base(status == 429 ?
-            "Buildin всё ещё ограничивает частоту запросов. Подождите и повторите чтение пространства." :
+            "Buildin ограничил частоту запросов. Дождитесь окончания паузы и повторите чтение." :
+            status == 401 ? "Вход в Buildin истёк. Подключите Buildin заново." :
+            status == 408 ? "Buildin не ответил вовремя." :
+            (status == 502 || status == 503 || status == 504) ? "Соединение с Buildin временно недоступно (HTTP " + status + ")." :
             "Buildin отклонил операцию " + tool + (status > 0 ? " (HTTP " + status + ")" : "") + ".")
         { Status = status; }
     }
@@ -214,7 +284,7 @@ internal sealed class BuildinConnection
                 var valid = callback.Request.HttpMethod == "GET" && callback.Request.Url.AbsolutePath == "/" + path
                     && query["state"] == state;
                 var code = valid ? query["code"] : null;
-                var html = code == null ? "Buildin authorization was not completed." : "You can return to InLife.";
+                var html = code == null ? "Вход в Buildin не завершён." : "Разрешение получено. Вернитесь в InLife, чтобы завершить подключение.";
                 var bytes = Encoding.UTF8.GetBytes(html);
                 callback.Response.StatusCode = valid ? 200 : 400;
                 callback.Response.ContentType = "text/plain; charset=utf-8";
@@ -260,7 +330,8 @@ internal sealed class BuildinConnection
             request.Headers.Accept.ParseAdd("text/event-stream");
             request.Headers.Add("MCP-Protocol-Version", protocol);
             if (session != null) request.Headers.Add("Mcp-Session-Id", session);
-            using (var response = await http.SendAsync(request))
+            using (var deadline = new CancellationTokenSource(http.Timeout))
+            using (var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token))
             {
                 if ((int)response.StatusCode == 429)
                 {
@@ -280,33 +351,120 @@ internal sealed class BuildinConnection
                     finally { refreshGate.Release(); }
                     continue;
                 }
-                if (!response.IsSuccessStatusCode) throw new InvalidOperationException("Buildin вернул HTTP " + (int)response.StatusCode + ".");
+                if (!response.IsSuccessStatusCode) throw new BuildinReadException(method, (int)response.StatusCode);
                 IEnumerable<string> values;
                 if (response.Headers.TryGetValues("Mcp-Session-Id", out values)) session = values.FirstOrDefault();
                 if (notice) return null;
-                var raw = await response.Content.ReadAsStringAsync();
                 if (response.Content.Headers.ContentType != null && response.Content.Headers.ContentType.MediaType == "text/event-stream")
-                {
-                    foreach (var line in raw.Split('\n'))
-                    {
-                        if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
-                        var item = AsObject(json.DeserializeObject(line.Substring(5).Trim()));
-                        object found;
-                        if (item.TryGetValue("id", out found) && id.Equals(found)) return Result(item);
-                    }
-                    throw new InvalidDataException("Buildin завершил поток без ответа.");
-                }
-                return Result(AsObject(json.DeserializeObject(raw)));
+                    return await ReadEventResponse(response.Content, method, id, deadline.Token);
+                await WaitForTransport(response.Content.LoadIntoBufferAsync(http.MaxResponseContentBufferSize), deadline.Token);
+                return Result(AsObject(json.DeserializeObject(await response.Content.ReadAsStringAsync())));
             }
         }
         throw new InvalidOperationException("Не удалось обновить авторизацию Buildin.");
     }
 
+    private static async Task WaitForTransport(Task task, CancellationToken cancellation)
+    {
+        if (!task.IsCompleted)
+        {
+            var stopped = new TaskCompletionSource<bool>();
+            using (cancellation.Register(() => stopped.TrySetResult(true)))
+            {
+                if (await Task.WhenAny(task, stopped.Task) != task) throw new OperationCanceledException(cancellation);
+            }
+        }
+        await task;
+    }
+
+    private async Task<object> ReadEventResponse(HttpContent content, string method, int id, CancellationToken cancellation)
+    {
+        var incoming = content.ReadAsStreamAsync();
+        await WaitForTransport(incoming, cancellation);
+        using (var stream = await incoming)
+        {
+            var bytes = new byte[4096];
+            var utf8 = new UTF8Encoding(false, true);
+            var decoder = utf8.GetDecoder();
+            var characters = new char[utf8.GetMaxCharCount(bytes.Length)];
+            var line = new StringBuilder();
+            var payload = new StringBuilder();
+            long total = 0;
+            var first = true;
+            var previousCr = false;
+            while (true)
+            {
+                var chunk = stream.ReadAsync(bytes, 0, bytes.Length, cancellation);
+                await WaitForTransport(chunk, cancellation);
+                var count = await chunk;
+                if (count == 0) break;
+                total += count;
+                if (total > http.MaxResponseContentBufferSize) throw new InvalidDataException("Ответ Buildin слишком большой.");
+                int decoded;
+                try { decoded = decoder.GetChars(bytes, 0, count, characters, 0, false); }
+                catch (DecoderFallbackException) { throw new BuildinReadException(method, 502); }
+                for (int i = 0; i < decoded; i++)
+                {
+                    var c = characters[i];
+                    if (first) { first = false; if (c == '\uFEFF') continue; }
+                    if (c == '\n' && previousCr) { previousCr = false; continue; }
+                    previousCr = c == '\r';
+                    if (c != '\n' && c != '\r') { line.Append(c); continue; }
+                    if (line.Length == 0)
+                    {
+                        Dictionary<string, object> reply;
+                        if (TryReadEvent(payload, id, out reply)) return Result(reply);
+                        payload.Clear();
+                    }
+                    else
+                    {
+                        AppendEventData(line.ToString(), payload);
+                        line.Clear();
+                    }
+                }
+            }
+            if (line.Length > 0) AppendEventData(line.ToString(), payload);
+            Dictionary<string, object> finalReply;
+            if (TryReadEvent(payload, id, out finalReply)) return Result(finalReply);
+        }
+        throw new BuildinReadException(method, 502);
+    }
+
+    private static void AppendEventData(string line, StringBuilder payload)
+    {
+        if (line == "data") { payload.Append('\n'); return; }
+        if (!line.StartsWith("data:", StringComparison.Ordinal)) return;
+        var start = line.Length > 5 && line[5] == ' ' ? 6 : 5;
+        payload.Append(line, start, line.Length - start).Append('\n');
+    }
+
+    private bool TryReadEvent(StringBuilder payload, int id, out Dictionary<string, object> reply)
+    {
+        reply = null;
+        if (payload.Length == 0) return false;
+        try { reply = json.DeserializeObject(payload.ToString()) as Dictionary<string, object>; }
+        catch (ArgumentException) { return false; }
+        catch (InvalidOperationException) { return false; }
+        object found;
+        return reply != null && reply.TryGetValue("id", out found) && id.Equals(found);
+    }
+
     private static object Result(Dictionary<string, object> data)
     {
         object value;
-        if (!data.TryGetValue("result", out value)) throw new InvalidDataException("Buildin не подтвердил MCP-запрос.");
-        return value;
+        if (data.TryGetValue("result", out value)) return value;
+        if (data.TryGetValue("error", out value) && value is Dictionary<string, object>)
+        {
+            var error = AsObject(value);
+            object nested;
+            var details = error.TryGetValue("data", out nested) ? nested as Dictionary<string, object> : null;
+            int status = ReadStatus(details);
+            if (status == 0) status = ReadStatus(error);
+            if (status == 429 || (details != null && Text(details, "code") == "rate_limited"))
+                throw new RateLimitException(ToolRetryDelay(details) ?? ToolRetryDelay(error));
+            if (status > 0) throw new BuildinReadException("MCP", status);
+        }
+        throw new InvalidDataException("Buildin не подтвердил MCP-запрос.");
     }
 
     private StringContent Json(object data) { return new StringContent(json.Serialize(data), Encoding.UTF8, "application/json"); }

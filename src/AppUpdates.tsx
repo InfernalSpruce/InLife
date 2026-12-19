@@ -8,8 +8,8 @@ type UpdateBridge = EventTarget & { postMessage: (message: string) => void }
 const hiddenReleaseKey = 'inlife:hidden-update-banner'
 
 function getBridge() {
-  const host = window as Window & { inlifePortableUpdates?: boolean; chrome?: { webview?: UpdateBridge } }
-  return host.inlifePortableUpdates === true ? host.chrome?.webview : undefined
+  const host = window as Window & { inlifePortableUpdates?: boolean; inlifeLocalPreview?: boolean; chrome?: { webview?: UpdateBridge } }
+  return host.inlifePortableUpdates === true && !host.inlifeLocalPreview ? host.chrome?.webview : undefined
 }
 
 export function useAppUpdates(beforeRestart: () => Promise<boolean>) {
@@ -24,6 +24,7 @@ export function useAppUpdates(beforeRestart: () => Promise<boolean>) {
   const restart = useRef(beforeRestart)
   restart.current = beforeRestart
   const bridge = getBridge()
+  const localPreview = (window as Window & { inlifeLocalPreview?: boolean }).inlifeLocalPreview === true
   const [androidPort, setAndroidPort] = useState<MessagePort>()
   useEffect(() => {
     if (!androidVersion) return
@@ -50,6 +51,7 @@ export function useAppUpdates(beforeRestart: () => Promise<boolean>) {
   }, [])
 
   useEffect(() => {
+    if (localPreview) return
     const controller = new AbortController()
     const script = document.querySelector<HTMLScriptElement>('script[type="module"][src^="/assets/index-"]')
     const loaded = script?.getAttribute('src')
@@ -91,7 +93,7 @@ export function useAppUpdates(beforeRestart: () => Promise<boolean>) {
       window.removeEventListener('inlife-update', native)
       delete document.documentElement.dataset.inlifeUpdateUi
     }
-  }, [bridge])
+  }, [bridge, localPreview])
 
   useEffect(() => {
     const onMessage = async (event: Event) => {

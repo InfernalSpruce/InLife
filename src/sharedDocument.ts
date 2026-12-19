@@ -8,7 +8,7 @@ import { filterPlan, filterRules, matchesFilter, matchesFilterPlan } from './dat
 import { computedKinds, decodeFile, fieldDisplayValue, recordFieldValue } from './fieldValues'
 import { visibleWorkspacePages } from './pageBranches'
 
-export const SHARE_VISIBILITY_VERSION = 4
+export const SHARE_VISIBILITY_VERSION = 5
 
 export type Presentation = { outline: boolean; path: boolean; download: boolean }
 export const defaultPresentation: Presentation = { outline: false, path: true, download: false }
@@ -22,6 +22,7 @@ function privateExternalUrl(value: unknown) {
   try {
     const url = new URL(value)
     if (url.username || url.password || providerVideo(value)?.privateLink) return true
+    if ((url.hostname === 'buildin.ai' || url.hostname.endsWith('.buildin.ai')) && /^\/(?:docs|page|database)\//i.test(url.pathname)) return true
     const secrets = /^(?:access[_-]?token|refresh[_-]?token|token|password|api[_-]?key|client[_-]?secret|authkey|resourcekey|signature|sig|x-amz-.+|x-goog-.+|key-pair-id)$/i
     return Array.from(url.searchParams.keys()).some(key => secrets.test(key)) ||
       Array.from(new URLSearchParams(url.hash.slice(1)).keys()).some(key => secrets.test(key))
@@ -103,7 +104,7 @@ export function publishedDocument(workspace: Workspace, root: string, includeChi
     const rows = database.rows.flatMap(row => {
       const page = byId.get(row.pageId)
       if (!page) return []
-      const context = { row, page, fields: database.fields, databases, pages: byId, scope: 'local' }
+      const context = { row, page, fields: database.fields, databases, pages: byId, scope: 'local', allowImportedSnapshot: false }
       if (!plans.some(({ view, filters, visible }) => {
         if (visible && !visible.has(row.id)) return false
         return matchesFilterPlan(filters, view.filterMode, rule => {
@@ -123,8 +124,8 @@ export function publishedDocument(workspace: Workspace, root: string, includeChi
           return displayed == null ? [] : [[field.id, displayed]]
         }
         if (field.kind === 'files') return [[field.id, (Array.isArray(value) ? value : typeof value === 'string' ? [value] : []).flatMap(entry => {
-          const { name, source } = decodeFile(entry)
-          const url = publicMedia(source)
+          const { name, source, referenceOnly } = decodeFile(entry)
+          const url = referenceOnly ? undefined : publicMedia(source)
           return url ? [JSON.stringify({ name, source: url })] : []
         })]]
         if (typeof value === 'string' && privateExternalUrl(value)) return []
@@ -134,7 +135,8 @@ export function publishedDocument(workspace: Workspace, root: string, includeChi
     const rowIds = new Set(rows.map(row => row.id))
     return [{
       id: database.id, name: database.name, titleFieldName: database.titleFieldName, titleIcon: publicIcon(database.titleIcon),
-      fields: fields.map(({ targetDatabaseId: _target, rollupFieldId: _rollup, relationId: _relation, expression: _expression, ...field }) => ({
+      fields: fields.map(({ targetDatabaseId: _target, rollupFieldId: _rollup, relationId: _relation, expression: _expression,
+        importedRollup: _imported, rollupOperation: _operation, ...field }) => ({
         ...field, icon: publicIcon(field.icon), kind: field.kind === 'relation' || field.kind === 'id' ? 'text'
           : field.kind === 'formula' || field.kind === 'rollup' ? 'number' : field.kind,
       })),
@@ -145,6 +147,19 @@ export function publishedDocument(workspace: Workspace, root: string, includeChi
   const publicIds = new Set([...included, ...related.keys()])
   const databaseIds = new Set(publicDatabases.map(database => database.id))
 
+  type Inline = Extract<Page['blocks'][number]['content'], unknown[]>
+  function sanitizeInline(content: Inline) {
+    return content.flatMap<Inline[number]>(part => {
+      if (typeof part !== 'object' || part === null) return [part]
+      if (part.type === 'listvaPageLink' && (!part.props?.pageId || !publicIds.has(part.props.pageId))) return part.content ?? []
+      if (part.type === 'link') {
+        if (privateExternalUrl(part.href)) return [{ type: 'text', text: 'Внешняя ссылка с ограниченным доступом', styles: {} }]
+        const target = byId.get(part.href.slice(1))
+        if (!(part.href.startsWith('#') ? target && publicIds.has(target.id) : /^(https?:\/\/|mailto:|tel:)/i.test(part.href))) return part.content
+      }
+      return [part]
+    })
+  }
   function sanitize(blocks: Page['blocks'], allowDatabases: boolean): Page['blocks'] {
     return blocks.flatMap<Page['blocks'][number]>(block => {
       if (block.type === 'listvaCalendar') return [{ id: block.id, type: 'paragraph', content: 'Google Календарь доступен в личном пространстве.' }]
@@ -167,16 +182,16 @@ export function publishedDocument(workspace: Workspace, root: string, includeChi
       } else if ('url' in props) props.url = publicMedia(props.url) ?? ''
       if (block.type === 'listvaSynced') delete props.syncId
       if ('icon' in props) props.icon = publicIcon(typeof props.icon === 'string' ? props.icon : undefined) ?? 'file'
-      const content = Array.isArray(block.content) ? block.content.flatMap<unknown>(part => {
-        if (typeof part !== 'object' || part === null) return [part]
-        if (part.type === 'listvaPageLink' && (!part.props?.pageId || !publicIds.has(part.props.pageId))) return part.content ?? []
-        if (part.type === 'link') {
-          if (privateExternalUrl(part.href)) return [{ type: 'text', text: 'Внешняя ссылка с ограниченным доступом', styles: {} }]
-          const target = byId.get(part.href.slice(1))
-          if (!(part.href.startsWith('#') ? target && publicIds.has(target.id) : /^(https?:\/\/|mailto:|tel:)/i.test(part.href))) return part.content
-        }
-        return [part]
-      }) : block.content
+      const raw = block.content
+      const content = Array.isArray(raw) ? sanitizeInline(raw)
+        : raw && typeof raw === 'object' && raw.type === 'tableContent' ? {
+          ...raw, rows: raw.rows.map(row => ({ ...row, cells: row.cells.map(cell => {
+            if (typeof cell === 'object' && !Array.isArray(cell) && 'content' in cell) {
+              return { ...cell, content: Array.isArray(cell.content) ? sanitizeInline(cell.content) : cell.content }
+            }
+            return { type: 'tableCell' as const, content: Array.isArray(cell) ? sanitizeInline(cell) : [cell] }
+          }) })),
+        } : raw
       return [{ ...block, props, content, children: block.children && sanitize(block.children, allowDatabases) } as Page['blocks'][number]]
     })
   }

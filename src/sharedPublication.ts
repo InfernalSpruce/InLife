@@ -14,14 +14,16 @@ export async function refreshPublications(space: string, workspace: Workspace, r
   const shares = data
   const outdated = shares.filter(share => Number(share.revision ?? 0) <= revision &&
     (Number(share.revision ?? 0) !== revision || Number(share.visibility_version) !== SHARE_VISIBILITY_VERSION))
+  let firstFailure: PromiseRejectedResult | undefined
   for (let offset = 0; offset < outdated.length; offset += 2) {
     const deadline = cloudDeadline(cloudReadTimeout)
     try {
       const results = await Promise.allSettled(outdated.slice(offset, offset + 2).map(share => updateShare(share, deadline.signal)))
-      const failed = results.find(result => result.status === 'rejected')
-      if (failed) throw failed.reason
+      firstFailure ??= results.find(result => result.status === 'rejected')
     } finally { deadline.dispose() }
   }
+
+  if (firstFailure) throw firstFailure.reason
 
   async function updateShare(share: typeof shares[number], signal: AbortSignal) {
     let current = share

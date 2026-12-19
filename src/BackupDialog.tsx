@@ -4,7 +4,8 @@ import { Archive, FolderOpen, X } from 'lucide-react'
 import type { Workspace } from './model'
 import { exportBackup, inspectBackup, restoreBackup } from './workspaceBackup'
 
-import { listRestoredCopies, readLocal, writeLocal, type RestoredCopy } from './storage'
+import { isLocalScope, listRestoredCopies, openLocalRecoveryCopy, readBackupWorkspace, readLocal, writeLocal, type RestoredCopy } from './storage'
+import type { RecoveryCopy } from './workspaceRecovery'
 import { workspaceKey } from './spaces'
 
 type SavePicker = (options: { suggestedName: string }) => Promise<{
@@ -17,12 +18,16 @@ type BackupFolder = FileSystemDirectoryHandle & {
 type BackupSettings = { folder: BackupFolder; prefix: string; keep: number }
 const backupId = /^[a-f0-9-]{36}$/
 
-export function BackupDialog({ scope, spaceId, workspace, close }: { scope: string; spaceId: string; workspace: Workspace; close: () => void }) {
+export function BackupDialog({ scope, spaceId, workspace, close, readRecovery, settle }: {
+  scope: string; spaceId: string; workspace: Workspace; close: () => void
+  readRecovery: () => Promise<RecoveryCopy[]>; settle: () => Promise<boolean>
+}) {
   const directoryPicker = (window as Window & { showDirectoryPicker?: (options: { mode: 'readwrite' }) => Promise<BackupFolder> }).showDirectoryPicker
   const dialog = useRef<HTMLDialogElement>(null)
   const operation = useRef<AbortController | null>(null)
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof inspectBackup>>>()
   const [copies, setCopies] = useState<RestoredCopy[]>([])
+  const [recovery, setRecovery] = useState<RecoveryCopy[]>([])
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number }>()
   const [notice, setNotice] = useState('')
@@ -30,7 +35,8 @@ export function BackupDialog({ scope, spaceId, workspace, close }: { scope: stri
   const [settings, setSettings] = useState<BackupSettings>()
   const [keep, setKeep] = useState('5')
   const [loadedSettings, setLoadedSettings] = useState(false)
-  const settingsKey = 'inlife:backup-folder:' + workspaceKey(scope, spaceId)
+  const workspaceId = workspaceKey(scope, spaceId)
+  const settingsKey = 'inlife:backup-folder:' + workspaceId
 
   useEffect(() => {
     dialog.current?.showModal()
@@ -48,6 +54,15 @@ export function BackupDialog({ scope, spaceId, workspace, close }: { scope: stri
       .finally(() => { if (active) setLoadedSettings(true) })
     return () => { active = false }
   }, [settingsKey])
+
+  useEffect(() => {
+    if (!isLocalScope(scope)) return
+    let active = true
+    void readRecovery().then(items => { if (active) setRecovery(items) }, () => {
+      if (active) setError('Не удалось прочитать список сохранённых черновиков.')
+    })
+    return () => { active = false }
+  }, [readRecovery, scope])
 
   async function run(action: (signal: AbortSignal) => Promise<void>) {
     if (operation.current) return
@@ -76,13 +91,18 @@ export function BackupDialog({ scope, spaceId, workspace, close }: { scope: stri
     const picker = (window as Window & { showSaveFilePicker?: SavePicker }).showSaveFilePicker
     const chunks: Uint8Array<ArrayBuffer>[] = []
     let size = 0
-    let stream: WritableStream<Uint8Array<ArrayBuffer>> | undefined
+    let handle: Awaited<ReturnType<SavePicker>> | undefined
     if (picker) {
-      try {
-        const handle = await picker.call(window, { suggestedName: name })
-        signal.throwIfAborted()
-        stream = await handle.createWritable()
-      } catch (cause) {
+      try { handle = await picker.call(window, { suggestedName: name }) }
+      catch (cause) {
+        if (!(cause instanceof DOMException && cause.name === 'SecurityError')) throw cause
+      }
+    }
+    const source = await readBackupWorkspace(scope, workspaceId, workspace, settle, signal)
+    let stream: WritableStream<Uint8Array<ArrayBuffer>> | undefined
+    if (handle) {
+      try { stream = await handle.createWritable() }
+      catch (cause) {
         if (!(cause instanceof DOMException && cause.name === 'SecurityError')) throw cause
       }
     }
@@ -94,7 +114,7 @@ export function BackupDialog({ scope, spaceId, workspace, close }: { scope: stri
       },
       abort() { chunks.length = 0 },
     })).getWriter()
-    const archive = await exportBackup(workspace, scope, writer, (done, total) => setProgress({ done, total }), signal)
+    const archive = await exportBackup(source, scope, writer, (done, total) => setProgress({ done, total }), signal)
     if (!stream) {
       const url = URL.createObjectURL(new Blob(chunks, { type: 'application/zip' }))
       const link = document.createElement('a')
@@ -126,17 +146,19 @@ export function BackupDialog({ scope, spaceId, workspace, close }: { scope: stri
     setSettings(next)
     const stem = 'InLife-' + prefix + '-'
     const save = async () => {
+      const source = await readBackupWorkspace(scope, workspaceId, workspace, settle, signal)
       const name = stem + new Date().toISOString().replace(/[:.]/g, '-') + '-' + crypto.randomUUID() + '.zip'
       const handle = await folder.getFileHandle(name, { create: true })
       try {
         signal.throwIfAborted()
         const writer = (await handle.createWritable()).getWriter()
-        await exportBackup(workspace, scope, writer, (done, total) => setProgress({ done, total }), signal)
+        await exportBackup(source, scope, writer, (done, total) => setProgress({ done, total }), signal)
       } catch (error) {
         await folder.removeEntry(name).catch(() => undefined)
         throw error
       }
       setNotice('Копия сохранена в папке «' + folder.name + '».')
+      if (signal.aborted) return
       try {
         const previous: string[] = []
         const managed = /^\d{4}(?:-\d{2}){2}T\d{2}(?:-\d{2}){2}-\d{3}Z-[a-f0-9-]{36}\.zip$/
@@ -145,7 +167,10 @@ export function BackupDialog({ scope, spaceId, workspace, close }: { scope: stri
             managed.test(entry.name.slice(stem.length))) previous.push(entry.name)
         }
         previous.sort().reverse()
-        for (const file of previous.slice(next.keep - 1)) await folder.removeEntry(file)
+        for (const file of previous.slice(next.keep - 1)) {
+          if (signal.aborted) return
+          await folder.removeEntry(file)
+        }
       } catch {
         setNotice('Копия сохранена. Не удалось завершить очистку старых архивов.')
       }
@@ -208,6 +233,21 @@ export function BackupDialog({ scope, spaceId, workspace, close }: { scope: stri
         })}>Восстановить отдельную копию</button>
       </div>}
     </section>
+    {recovery.length > 0 && <section className="backup-inspection" aria-label="Конфликтующие локальные правки">
+      <strong>Конфликтующие локальные правки</strong>
+      <p>Оригинал не изменится. Черновик откроется как отдельная копия.</p>
+      <ul className="backup-copies">{recovery.map((draft, index) => ({ draft, index })).reverse().map(({ draft, index }) => {
+        const date = new Date(draft.at)
+        const label = Number.isFinite(date.getTime()) ? date.toLocaleString('ru', { dateStyle: 'short', timeStyle: 'short' }) : 'Без даты'
+        return <li key={index}><span>{label} · {draft.data.pages.length} стр.</span>{' '}
+          <button type="button" className="button secondary small" disabled={busy} onClick={() => void run(async signal => {
+            if (!await settle()) throw new Error('Сначала нужно сохранить текущие правки.')
+            const copy = await openLocalRecoveryCopy(JSON.stringify([workspaceId, draft.at, index]), draft, signal)
+            signal.throwIfAborted()
+            location.assign(location.pathname + '?copy=' + copy.id)
+          })}>Открыть черновик</button></li>
+      })}</ul>
+    </section>}
     {copies.length > 0 && <section className="backup-inspection" aria-label="Локальные копии">
       <strong>Локальные копии</strong>
       <ul className="backup-copies">{copies.map(copy => <li key={copy.id}>

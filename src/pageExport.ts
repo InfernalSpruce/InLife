@@ -5,19 +5,19 @@ import { driveLink } from './driveLink'
 import { decodeFile, fieldDisplayValue } from './fieldValues'
 import { dateInputValue, titleOf, type Page, type Workspace, type Cell, type Database, type Row } from './model'
 import { attachmentParts } from './storage'
+import { exportName } from './exportNames'
 
 export type ExportFormat = 'pdf' | 'docx' | 'png' | 'md'
 export type Run = { text: string; href?: string; target?: string; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; code?: boolean }
 export type Part = {
-  kind: string; runs?: Run[]; level?: number; sections?: Part[]; grid?: string[][];
+  kind: string; runs?: Run[]; level?: number; sections?: Part[]; grid?: string[][]; gridRuns?: Run[][][];
   file?: { name: string; source: string; image: boolean }; tone?: string; language?: string; icon?: string
 }
 export type PageExportState = { hidden: Set<string>; hiddenPaths: Set<string>; databases: Map<string, { fields: Set<string>; rows: Set<string> }> }
 export type ExportPage = { fragment?: boolean; id: string; parentId?: string; title: string; path: string; parts: Part[] }
 
 export function fileName(value: string) {
-  const name = value.replace(/[<>:"/\\|?*\p{Cc}]/gu, '-').replace(/[. ]+$/g, '').trim().slice(0, 100)
-  return name || 'Страница'
+  return exportName(value, 100, 'Страница')
 }
 
 export function linkAddress(value: string) {
@@ -46,7 +46,7 @@ export async function exportAttachment(scope: string, source: string, signal?: A
       ? new URL(source, location.origin).href : linkAddress(source))
     if (!url || !/^https?:\/\//i.test(url)) return
     const response = await fetch(url, { signal: wait, credentials: 'omit', referrerPolicy: 'no-referrer' })
-    return response.ok ? response.blob() : undefined
+    return response.ok ? await response.blob() : undefined
   } catch { return undefined }
 }
 
@@ -75,9 +75,24 @@ function cellText(value: Cell | undefined) {
   return Array.isArray(value) ? value.join(', ') : typeof value === 'boolean' ? value ? 'Да' : 'Нет' : String(value ?? '')
 }
 
+export function hiddenExportRecordFields(page: Page, database: Database, state?: PageExportState) {
+  if (!state) return new Set<string>()
+  const hidden = new Set(page.hiddenPropertyIds ?? [])
+  const shown = state.databases.get(database.id)?.fields
+  if (shown) for (const field of database.fields) if (!shown.has(field.id)) hidden.add(field.id)
+  return hidden
+}
+
 export function exportPages(workspace: Workspace, root: Page, descendants: boolean, state?: PageExportState, fragment = false): ExportPage[] {
   const pages = new Map(visibleWorkspacePages(workspace.pages).map(page => [page.id, page]))
   const dbs = new Map(workspace.databases.map(database => [database.id, database]))
+  const hiddenRows = new Set<string>()
+  const displayedRows = new Set<string>()
+  for (const [id, view] of state?.databases ?? []) for (const row of dbs.get(id)?.rows ?? []) {
+    const group = view.rows.has(row.pageId) ? displayedRows : hiddenRows
+    group.add(row.pageId)
+  }
+  for (const id of displayedRows) hiddenRows.delete(id)
   const children = new Map<string, Page[]>()
   for (const page of pages.values()) {
     if (!page.parentId) continue
@@ -102,18 +117,19 @@ export function exportPages(workspace: Workspace, root: Page, descendants: boole
       || ['listvaDatabase', 'listvaSubpage', 'listvaDrive', 'listvaCalendar', 'listvaBookmark', 'listvaLiveEmbed', 'listvaEmoji', 'image', 'file', 'video', 'audio', 'table', 'divider'].includes(block.type ?? '')
       || !!block.children && hasBody(block.children))
   }
-  const recordFiles = (database: Database, row: Row): Part[] => database.fields.filter(field => field.kind === 'files')
+  const recordFiles = (fields: Database['fields'], row: Row): Part[] => fields.filter(field => field.kind === 'files')
     .flatMap(field => {
       const stored = row.cells[field.id]
       return (Array.isArray(stored) ? stored : typeof stored === 'string' && stored ? [stored] : []).map(entry => {
-        const { name, source } = decodeFile(entry)
-        return { kind: 'file', file: { name, source, image: false } }
+        const { name, source, referenceOnly } = decodeFile(entry)
+        return referenceOnly ? { kind: 'paragraph', runs: [{ text: name, href: linkAddress(source) }] }
+          : { kind: 'file', file: { name, source, image: false } }
       })
     })
   const results: ExportPage[] = []
   const seen = new Set<string>()
   function visit(page: Page, parentId?: string) {
-    if (seen.has(page.id)) return
+    if (seen.has(page.id) || (page.id !== root.id && hiddenRows.has(page.id))) return
     seen.add(page.id)
     const view = page.id === root.id ? state : undefined
     const embedded = new Set<string>()
@@ -133,7 +149,7 @@ export function exportPages(workspace: Workspace, root: Page, descendants: boole
         [database.titleFieldName || 'Название', ...fields.map(field => field.name)],
         ...rows.map(row => [titleOf(pages.get(row.pageId)), ...fields.map(field => value(database, row, field))]),
       ] }, ...rows.flatMap(row => {
-        const files = recordFiles(database, row)
+        const files = recordFiles(fields, row)
         return files.length ? [{ kind: 'heading', level: 3, runs: [{ text: titleOf(pages.get(row.pageId)) }] }, ...files] : []
       })]
     }
@@ -182,23 +198,27 @@ export function exportPages(workspace: Workspace, root: Page, descendants: boole
         const runs = inlineRuns(block.content)
         for (const run of runs) if (run.target) linked.add(run.target)
         const content = block.content as { rows?: { cells: unknown[] }[] } | undefined
-        const grid = block.type === 'table' ? content?.rows?.map(row => row.cells.map(cell =>
-          inlineRuns(cell).map(run => run.text).join(''))) : undefined
+        const gridRuns = block.type === 'table' ? content?.rows?.map(row => row.cells.map(inlineRuns)) : undefined
+        const grid = gridRuns?.map(row => row.map(cell => cell.map(run => run.text).join('')))
         const kind = block.type === 'checkListItem' ? (props.checked ? 'checked' : 'unchecked') : block.type ?? 'paragraph'
         if (!runs.some(run => run.text) && !sections?.length && !file && !grid?.length && kind !== 'divider') return []
-        return [{ kind, runs, level: props.level, sections, file, grid, tone: props.backgroundColor, language: props.language, icon: props.icon }]
+        return [{ kind, runs, level: props.level, sections, file, grid, gridRuns, tone: props.backgroundColor, language: props.language, icon: props.icon }]
       })
     }
     const parts: Part[] = []
     if (page.cover && !page.cover.startsWith('preset:')) parts.push({ kind: 'image', file: { name: 'Обложка', source: page.cover, image: true } })
-    if (!fragment && record && row && record.fields.length) parts.push({
-      kind: 'table', grid: [['Свойство', 'Значение'], ...record.fields.map(field => [field.name, value(record, row, field)])],
-    }, ...recordFiles(record, row))
+    if (!fragment && record && row) {
+      const hidden = hiddenExportRecordFields(page, record, state)
+      const fields = record.fields.filter(field => !hidden.has(field.id))
+      if (fields.length) parts.push({
+        kind: 'table', grid: [['Свойство', 'Значение'], ...fields.map(field => [field.name, value(record, row, field)])],
+      }, ...recordFiles(fields, row))
+    }
     parts.push(...blocks(page.blocks), ...page.databaseIds.flatMap(databasePart))
-    const nested = new Map((children.get(page.id) ?? []).map(child => [child.id, child]))
+    const nested = new Map((children.get(page.id) ?? []).filter(child => !hiddenRows.has(child.id)).map(child => [child.id, child]))
     if (descendants) {
       for (const id of embedded) for (const entry of dbs.get(id)?.rows ?? []) {
-        if (view && !view.databases.get(id)?.rows.has(entry.pageId)) continue
+        if (hiddenRows.has(entry.pageId) || view && !view.databases.get(id)?.rows.has(entry.pageId)) continue
         const child = pages.get(entry.pageId)
         if (child && child.id !== page.id && (child.cover || child.databaseIds.length || children.has(child.id) || hasBody(child.blocks))) {
           nested.set(child.id, child)
@@ -316,7 +336,7 @@ export async function exportFile(format: ExportFormat, workspace: Workspace, roo
     if (run.italic) text = '*' + text + '*'
     if (run.strike) text = '~~' + text + '~~'
     const href = path ? mdLink(relativePath(file, path)) : run.href
-    return href ? '[' + text + '](<' + href.replace(/>/g, '%3E').replace(/\s/g, '%20') + '>)' : text
+    return href ? '[' + text + '](<' + href.replace(/[>|\s]/g, char => encodeURIComponent(char)) + '>)' : text
   }).join('')
   async function markdown(parts: Part[], file: string): Promise<string> {
     const lines: string[] = []
@@ -326,7 +346,9 @@ export async function exportFile(format: ExportFormat, workspace: Workspace, roo
       let line = inlines(file, part.runs)
       if (part.grid?.length) {
         const row = (cells: string[]) => '| ' + cells.map(cell => escape(cell).replace(/\r?\n/g, '<br>')).join(' | ') + ' |'
-        line = [row(part.grid[0]), row(part.grid[0].map(() => '---')), ...part.grid.slice(1).map(row)].join('\n')
+        const rendered = part.gridRuns?.map(cells => '| ' + cells
+          .map(cell => inlines(file, cell).replace(/\r?\n/g, '<br>')).join(' | ') + ' |') ?? part.grid.map(row)
+        line = [rendered[0], row(part.grid[0].map(() => '---')), ...rendered.slice(1)].join('\n')
       } else if (part.file) {
         const href = await asset(part.file)
         line = href ? (part.file.image ? '!' : '') + '[' + escape(part.file.name) + '](<' +

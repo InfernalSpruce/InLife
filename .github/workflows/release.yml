@@ -17,7 +17,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: node --experimental-strip-types --test tests/workspace-merge.test.mjs
+      - run: node --experimental-strip-types --test tests/*.test.mjs
       - name: Verify that the tag matches package.json
         run: node -e 'if ("v" + require("./package.json").version !== process.env.GITHUB_REF_NAME) process.exit(1)'
       - run: npm run build
@@ -33,6 +33,15 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Check Buildin desktop transport
+        shell: pwsh
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $test = Join-Path $env:RUNNER_TEMP 'inlife-buildin-bridge.exe'
+          & $csc /nologo /codepage:65001 /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll "/out:$test" (Resolve-Path desktop/BuildinConnection.cs).Path (Resolve-Path tests/buildin-bridge.cs).Path
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package offline InLife
         shell: pwsh
         run: |
@@ -67,7 +76,8 @@ jobs:
           fi
   web:
     needs: publish
-    if: github.repository == 'InfernalSpruce/InLife'
+    # v0.2.21 is a GitHub-only release; leave the live web app unchanged.
+    if: github.repository == 'InfernalSpruce/InLife' && github.ref_name != 'v0.2.21'
     runs-on: ubuntu-latest
     environment: production-web
     concurrency:

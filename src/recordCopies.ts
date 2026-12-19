@@ -1,4 +1,4 @@
-import { titleOf, type Workspace } from './model'
+import type { Workspace } from './model'
 import { copyPageContent, visibleWorkspacePages } from './pageBranches'
 
 export function duplicateRecords<T extends Pick<Workspace, 'pages' | 'databases'>>(
@@ -12,16 +12,11 @@ export function duplicateRecords<T extends Pick<Workspace, 'pages' | 'databases'
   if (!originals.length) return workspace
   const copies = new Map(originals.map(row => [row.id, { id: crypto.randomUUID(), pageId: crypto.randomUUID() }]))
   const pageCopies = new Map(originals.map(row => [row.pageId, copies.get(row.id)!.pageId]))
-  const names = new Set(database.rows.map(row => titleOf(pages.get(row.pageId))))
   const time = new Date().toISOString()
   const newPages = originals.map(row => {
     const source = pages.get(row.pageId)!
-    const base = titleOf(source) + ' — копия'
-    let title = base
-    for (let suffix = 2; names.has(title); suffix++) title = base + ' ' + suffix
-    names.add(title)
     return {
-      ...source, ...copyPageContent(source, pageCopies), id: copies.get(row.id)!.pageId, title,
+      ...source, ...copyPageContent(source, pageCopies), id: copies.get(row.id)!.pageId,
       parentId: source.parentId && (pageCopies.get(source.parentId) ?? source.parentId),
       favorite: false, createdAt: time, editedAt: time, createdBy: author, editedBy: author,
     }

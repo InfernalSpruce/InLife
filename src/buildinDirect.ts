@@ -1,17 +1,26 @@
 import type { BuildinArchive } from './buildinImport'
 import type { NoteBlock } from './editorSchema'
-import { dateInputValue, type Cell, type Database, type Field, type FieldKind, type Page, type TableView, type ViewLayout } from './model'
+import { buildinBlock, buildinTable, buildinUrl, isBuildinDiscarded } from './buildinBlocks'
+import { buildinId } from './buildinIds'
+import { buildinDatabaseFields, buildinRecordCells, checkBuildinDatabaseLinks } from './buildinDatabase'
+import { buildinDatabaseView } from './buildinDatabaseView'
+import type { Database, Page } from './model'
+import { normalizeBuildinTitle } from './buildinTitles'
 
 type Dict = Record<string, unknown>
 type Bridge = EventTarget & { postMessage: (value: string) => void }
 class BuildinReadError extends Error {
   constructor(message: string, readonly status: unknown) { super(message) }
 }
+export function isBuildinTemporaryFailure(error: unknown) {
+  return error instanceof BuildinReadError && [408, 429, 502, 503, 504].includes(Number(error.status))
+}
 const asObject = (value: unknown): Dict => value && typeof value === 'object' && !Array.isArray(value) ? value as Dict : {}
 const entries = (value: unknown): Dict[] => Array.isArray(value) ? value.map(asObject) : []
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
-const title = (value: unknown): string => text(value) || entries(value).map(part => text(part.plain_text) || text(asObject(part.text).content)).join('')
-const sourceId = (value: unknown) => text(value).toLowerCase()
+const title = (value: unknown): string => normalizeBuildinTitle(text(value) || entries(value).map(part =>
+  (part.type === 'text' ? text(asObject(part.text).content) : '') || text(part.plain_text) || text(asObject(part.text).content)).join(''))
+const sourceId = (value: unknown) => buildinId(value) ?? text(value).toLowerCase()
 const validId = (id: string) => /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id)
 
 function bridge() {
@@ -44,16 +53,16 @@ async function call(action: string, args: Dict = {}): Promise<Dict> {
       if (typeof result.error === 'string') reject(new BuildinReadError(result.error, result.status))
       else resolve(asObject(result.data))
     }
-    const timer = window.setTimeout(() => { done(); reject(new Error('Buildin не ответил вовремя.')) }, action === 'connect' ? 230_000 : 750_000)
+    const timer = window.setTimeout(() => { done(); reject(new BuildinReadError('Buildin не ответил вовремя.', 408)) }, action === 'connect' ? 230_000 : 750_000)
     connection.addEventListener('message', listen)
     try { connection.postMessage('inlife:buildin:' + JSON.stringify({ id, action, args })) }
     catch (error) { done(); reject(error) }
   })
 }
 
-async function remaining(action: string, args: Dict, initial?: Dict, received?: (count: number) => void, all: Dict[] = []): Promise<Dict[]> {
+async function remaining(action: string, args: Dict, initial?: Dict, received?: (count: number) => void, all: Dict[] = [], read = call): Promise<Dict[]> {
   const cursors = new Set<string>()
-  let current = initial ?? await call(action, { ...args, page_size: 100 })
+  let current = initial ?? await read(action, { ...args, page_size: 100 })
   while (true) {
     const batch = entries(current.results)
     all.push(...batch)
@@ -62,61 +71,129 @@ async function remaining(action: string, args: Dict, initial?: Dict, received?: 
     const cursor = text(current.next_cursor)
     if (!cursor || cursors.has(cursor)) throw new Error('Buildin вернул некорректный курсор. Импорт остановлен.')
     cursors.add(cursor)
-    current = await call(action, { ...args, page_size: 100, start_cursor: cursor })
+    current = await read(action, { ...args, page_size: 100, start_cursor: cursor })
   }
 }
 
-export type BuildinSource = { id: string; name: string; roots: { id: string; name: string; database: boolean }[] }
+type BuildinNode = { id: string; name: string; database: boolean; parentId?: string; folder?: boolean; hasChildren?: boolean }
+export type BuildinSource = { id: string; name: string; roots: BuildinNode[]; catalog?: BuildinNode[]; restricted?: boolean; catalogCycle?: boolean }
+
+function rawParentId(item: Dict, fallbackParent?: string) {
+  const parent = asObject(item.parent)
+  const id = sourceId(parent.page_id ?? parent.database_id ?? parent.folder_id ?? fallbackParent)
+  return validId(id) ? id : undefined
+}
+
+function nodeOf(item: Dict, fallbackParent?: string): BuildinNode | undefined {
+  const id = sourceId(item.id)
+  if (!validId(id) || isBuildinDiscarded(item)) return
+  const parentId = rawParentId(item, fallbackParent)
+  const name = title(item.title) || title(Object.values(asObject(item.properties)).map(asObject).find(field => field.type === 'title')?.title)
+  return { id, name: name || 'Без названия', database: item.object === 'database' || item.page_type === 'database',
+    parentId: parentId !== id ? parentId : undefined,
+    folder: item.page_type === 'folder', hasChildren: typeof item.has_children === 'boolean' ? item.has_children : undefined }
+}
+
+function mergeCatalogNode(node: BuildinNode, previous?: BuildinNode): BuildinNode {
+  if (!previous) return node
+  return { ...node, parentId: node.parentId ?? previous.parentId,
+    name: node.name === 'Без названия' ? previous.name : node.name,
+    database: node.database || previous.database,
+    folder: node.folder || previous.folder,
+    hasChildren: node.hasChildren === true || previous.hasChildren === true ? true : node.hasChildren ?? previous.hasChildren }
+}
+
+function unavailable(error: unknown) {
+  return error instanceof BuildinReadError && [403, 404, 501].includes(Number(error.status))
+}
 
 export async function connectBuildin(): Promise<BuildinSource> {
   const space = await call('connect')
-  const id = sourceId(space.id)
-  if (space.restricted === true) return { id: 'buildin-selected-pages', name: 'Выбранные страницы Buildin', roots: [] }
-  if (!validId(id)) throw new Error('Buildin не вернул идентификатор пространства.')
-  let directory: Dict
-  try { directory = await call('buildin_list_workspace_directory', { page_size: 100 }) }
-  catch (error) {
-    if (!(error instanceof BuildinReadError) || ![401, 403].includes(Number(error.status))) throw error
-    return { id, name: title(space.name) || 'Выбранные страницы Buildin', roots: [] }
-  }
-  const sections = [
-    ['team', 'buildin_list_team_pages'], ['shared', 'buildin_list_share_pages'], ['private', 'buildin_list_private_pages'],
-  ]
-  const roots = new Map<string, BuildinSource['roots'][number]>()
-  const readable = new Map<string, Dict>()
-  for (const [section, tool] of sections) {
-    for (const item of await remaining(tool, {}, asObject(directory[section]))) {
-      if (validId(sourceId(item.id))) readable.set(sourceId(item.id), item)
+  const spaceId = sourceId(space.id)
+  let restricted = space.restricted === true || asObject(space.credential).resource_scope === 'pages'
+  if (!restricted && !validId(spaceId)) throw new Error('Buildin не вернул идентификатор пространства.')
+  const readable = new Map<string, BuildinNode>()
+  const add = (items: Dict[]) => {
+    for (const item of items) {
+      const node = nodeOf(item)
+      if (!node) continue
+      readable.set(node.id, mergeCatalogNode(node, readable.get(node.id)))
     }
   }
-  for (const [key, item] of readable) {
-    const parent = asObject(item.parent)
-    if (parent.type !== 'workspace' && readable.has(sourceId(parent.page_id ?? parent.database_id))) continue
-    roots.set(key, { id: key, name: title(item.title) || 'Без названия', database: item.page_type === 'database' })
+  if (!restricted) {
+    try {
+      const directory = await call('buildin_list_workspace_directory', { page_size: 100 })
+      const sections = [
+        ['team', 'buildin_list_team_pages'], ['shared', 'buildin_list_share_pages'], ['private', 'buildin_list_private_pages'],
+      ]
+      for (const [section, tool] of sections) {
+        const first = asObject(directory[section])
+        const found: Dict[] = []
+        try { await remaining(tool, {}, first, undefined, found) }
+        catch (error) { if (!unavailable(error)) throw error }
+        add(found)
+      }
+    } catch (error) {
+      if (!unavailable(error)) throw error
+      restricted = true
+    }
   }
-  return { id, name: title(space.name) || 'Buildin', roots: [...roots.values()] }
+  if (restricted) {
+    const found: Dict[] = []
+    try { await remaining('buildin_search', { query: '' }, undefined, undefined, found) }
+    catch (error) { if (!unavailable(error)) throw error }
+    add(found)
+  }
+  const checked = new Set<string>()
+  let catalogCycle = false
+  for (const node of readable.values()) {
+    const path = new Set<string>()
+    let next: BuildinNode | undefined = node
+    while (next && !checked.has(next.id)) {
+      if (path.has(next.id)) {
+        readable.set(next.id, { ...next, parentId: undefined })
+        catalogCycle = true
+        break
+      }
+      path.add(next.id)
+      next = next.parentId ? readable.get(next.parentId) : undefined
+    }
+    for (const id of path) checked.add(id)
+  }
+  const catalog = [...readable.values()]
+  const roots = catalog.filter(node => !node.parentId || !readable.has(node.parentId))
+  return { id: validId(spaceId) ? spaceId : 'buildin-selected-pages',
+    name: title(space.name) || (restricted ? 'Выбранные страницы Buildin' : 'Buildin'),
+    roots, catalog, restricted, catalogCycle }
 }
 
 export async function buildinPageFromLink(raw: string): Promise<BuildinSource['roots'][number]> {
   const input = raw.trim()
-  let path = input
-  if (/^https:\/\//i.test(input)) {
-    const link = new URL(input)
-    if (link.hostname !== 'buildin.ai' && !link.hostname.endsWith('.buildin.ai')) throw new Error('Вставьте ссылку на страницу Buildin.')
-    path = link.pathname
+  let id = buildinId(input)
+  if (!id) {
+    let link: URL
+    try { link = new URL(input) }
+    catch { throw new Error('Вставьте HTTPS-ссылку на страницу Buildin или её идентификатор.') }
+    if (link.protocol !== 'https:' || link.username || link.password || link.port ||
+        (link.hostname !== 'buildin.ai' && !link.hostname.endsWith('.buildin.ai'))) {
+      throw new Error('Вставьте HTTPS-ссылку на страницу Buildin.')
+    }
+    const matches = link.pathname.toLowerCase().match(/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}|[\da-f]{32}/g)
+    id = buildinId(matches?.at(-1))
   }
-  const matches = path.toLowerCase().match(/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}|[\da-f]{32}/g)
-  const value = matches?.at(-1)
-  const id = value?.length === 32 ? value.replace(/^(........)(....)(....)(....)(............)$/, '$1-$2-$3-$4-$5') : value
-  if (!id || !validId(id)) throw new Error('В ссылке не найден ID страницы Buildin.')
+  if (!id) throw new Error('В ссылке не найден ID страницы Buildin.')
   try {
     const page = await call('buildin_get_page', { page_id: id })
-    const columns = Object.values(asObject(page.properties)).map(asObject)
-    return { id, name: title(page.title) || title(columns.find(column => column.type === 'title')?.title) || 'Страница Buildin', database: page.page_type === 'database' }
+    return nodeOf({ ...page, id }) ?? { id, name: 'Страница Buildin', database: false }
   } catch (error) {
-    if (!(error instanceof BuildinReadError) || ![403, 404].includes(Number(error.status))) throw error
-    const database = await call('buildin_get_database', { database_id: id })
-    return { id, name: title(database.title) || 'База Buildin', database: true }
+    if (!unavailable(error)) throw error
+    try {
+      const database = await call('buildin_get_database', { database_id: id })
+      return nodeOf({ ...database, id, object: 'database' }) ?? { id, name: 'База Buildin', database: true }
+    } catch (reason) {
+      if (!unavailable(reason)) throw reason
+      throw new Error('В Buildin нет доступа к этой странице или базе. Проверьте, что при подключении вы выбрали именно её.')
+    }
   }
 }
 
@@ -125,49 +202,75 @@ async function stableId(id: string) {
   return 'buildin-' + Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
-const fieldKinds: Record<string, FieldKind> = {
-  rich_text: 'text', number: 'number', select: 'select', status: 'multi-select', multi_select: 'multi-select',
-  date: 'date', people: 'person', checkbox: 'checkbox', url: 'url', email: 'email', phone_number: 'phone',
-  relation: 'relation', created_time: 'date', last_edited_time: 'date', files: 'text', formula: 'text', rollup: 'text',
-}
-const layouts = new Set<ViewLayout>(['table', 'list', 'board', 'calendar', 'timeline', 'gallery', 'feed', 'chart', 'map', 'dashboard', 'form'])
-const standardBlocks: Record<string, NoteBlock['type']> = {
-  paragraph: 'paragraph', bulleted_list_item: 'bulletListItem', numbered_list_item: 'numberedListItem',
-  to_do: 'checkListItem', toggle: 'toggleListItem', quote: 'quote', code: 'codeBlock', divider: 'divider',
-  column_list: 'listvaColumns', column: 'listvaColumn',
-}
-const safeUrl = (value: unknown) => /^https:\/\//i.test(text(value)) ? text(value) : undefined
-
-function viewOf(raw: Dict, index: number, dates: Field[]): TableView {
-  const kind = text(raw.type) as ViewLayout
-  const config = asObject(raw.config)
-  const group = asObject(raw.group_by)
-  const properties = entries(raw.property_layout)
-  const sorts: TableView['sorts'] = entries(raw.sorts).flatMap((rule, i) => {
-    const fieldId = text(rule.property) || text(asObject(rule.property).id)
-    return fieldId && rule.disable !== true ? [{ id: 'buildin-sort-' + i, fieldId,
-      direction: rule.direction === 'descending' ? 'desc' : 'asc' }] : []
-  })
-  return { id: text(raw.id) || 'view-' + index, name: title(raw.title) || kind || 'Таблица',
-    layout: layouts.has(kind) ? kind : 'table',
-    displayFieldId: text(config.date_property_id) || ((kind === 'calendar' || kind === 'timeline') ? dates[0]?.id : undefined),
-    endFieldId: text(config.end_date_property_id) || undefined,
-    calendarSpan: config.mode === 'week' ? 'week' : undefined,
-    fieldOrder: properties.map(item => text(item.property_id)).filter(Boolean),
-    hiddenFieldIds: properties.filter(item => item.visible === false).map(item => text(item.property_id)).filter(Boolean),
-    columnWidths: Object.fromEntries(properties.flatMap(item => typeof item.width === 'number' && item.property_id ? [[text(item.property_id), item.width]] : [])),
-    boardGroup: group.property_id ? { fieldId: text(group.property_id), hideEmpty: group.hide_empty_groups === true, order: group.sort === 'descending' ? 'desc' : 'asc' } : undefined,
-    sorts,
-  }
-}
+const safeUrl = (value: unknown) => buildinUrl(value)
 
 export type BuildinProgress = { label: string; done?: number; total?: number; discovering?: boolean }
 
-export async function readBuildinSelection(source: BuildinSource, ids: Set<string>, progress: (status: BuildinProgress) => void): Promise<BuildinArchive> {
+const interruptedReadTtlMs = 15 * 60_000
+const interruptedReads = new WeakMap<BuildinSource, { selection: string; results: Map<string, Dict>; at: number }>()
+
+export async function readBuildinSelection(source: BuildinSource, ids: Set<string>, progress: (status: BuildinProgress) => void, signal?: AbortSignal): Promise<BuildinArchive> {
+  signal?.throwIfAborted()
+  const selection = [...ids].sort().join(',')
+  const previous = interruptedReads.get(source)
+  const elapsed = previous ? Date.now() - previous.at : Infinity
+  const results = previous?.selection === selection && elapsed >= 0 && elapsed < interruptedReadTtlMs
+    ? previous.results : new Map<string, Dict>()
+  const pending = new Map<string, Promise<Dict>>()
+  const read = async (action: string, args: Dict = {}) => {
+    signal?.throwIfAborted()
+    const key = JSON.stringify([action, args])
+    const cached = results.get(key)
+    if (cached) return Promise.resolve(cached)
+    const active = pending.get(key)
+    if (active) return active
+    const request = call(action, args).then(response => {
+      results.set(key, response)
+      return response
+    }).finally(() => pending.delete(key))
+    pending.set(key, request)
+    return request
+  }
+  interruptedReads.delete(source)
+  try {
+    const archive = await collectBuildinSelection(source, ids, progress, read)
+    signal?.throwIfAborted()
+    return archive
+  } catch (error) {
+    if (signal?.aborted) await Promise.allSettled(pending.values())
+    if (signal?.aborted || isBuildinTemporaryFailure(error)) {
+      interruptedReads.set(source, { selection, results, at: Date.now() })
+    }
+    throw error
+  }
+}
+
+async function collectBuildinSelection(source: BuildinSource, ids: Set<string>, progress: (status: BuildinProgress) => void, read: typeof call): Promise<BuildinArchive> {
   const pages = new Map<string, Page>()
   const databases = new Map<string, Database>()
   const rawIds = new Map<string, Promise<string>>()
+  const inlineOwners = new Map<string, string>()
+  const standaloneDatabases = new Set<string>()
+  const databaseHosts = new Map<string, string>()
+  const databaseSourceParents = new Map<string, string>()
+  const confirmedParents = new Map<string, string>()
+  const metadataParents = new Map<string, string>()
+  const catalog = new Map<string, BuildinNode>()
+  const sidebar = new Map<string, Map<string, BuildinNode>>()
+  function remember(node: BuildinNode) {
+    const previous = catalog.get(node.id)
+    const known = mergeCatalogNode(node, previous)
+    if (previous?.parentId && previous.parentId !== known.parentId) sidebar.get(previous.parentId)?.delete(node.id)
+    catalog.set(node.id, known)
+    if (known.parentId) {
+      if (!sidebar.has(known.parentId)) sidebar.set(known.parentId, new Map())
+      sidebar.get(known.parentId)!.set(known.id, known)
+    }
+    return known
+  }
+  for (const node of [...(source.catalog ?? []), ...source.roots]) remember(node)
   const warnings = new Set<string>()
+  if (source.catalogCycle) warnings.add('В каталоге Buildin найдена циклическая вложенность. Начало такой ветки перенесено на верхний уровень.')
   const roots = source.roots.filter(item => ids.has(item.id))
   let total = roots.length
   let done = 0
@@ -182,7 +285,7 @@ export async function readBuildinSelection(source: BuildinSource, ids: Set<strin
     catch (error) {
       if (!(error instanceof BuildinReadError) || ![403, 404].includes(Number(error.status))) throw error
       omitted++
-      if (omitted <= 8) warnings.add(context + ' · ' + (error.status === 403 ? 'нет доступа.' : 'объект не найден.'))
+      if (omitted <= 8) warnings.add(context + ' · ' + (Number(error.status) === 403 ? 'нет доступа.' : 'объект не найден.'))
       return undefined
     }
   }
@@ -192,162 +295,266 @@ export async function readBuildinSelection(source: BuildinSource, ids: Set<strin
     return rawIds.get(id)!
   }
   const cover = (raw: Dict) => safeUrl(asObject(asObject(raw.cover).external).url)
-  const icon = (raw: Dict) => text(asObject(raw.icon).emoji) || 'file'
+  const icon = (raw: Dict) => {
+    const value = asObject(raw.icon)
+    const address = safeUrl(asObject(value.external).url)
+    return text(value.emoji) || (address ? 'image:' + address : undefined)
+  }
+  const timestamp = (value: unknown) => {
+    const input = text(value)
+    return /^\d{4}-\d{2}-\d{2}T/.test(input) && Number.isFinite(Date.parse(input)) ? input : undefined
+  }
 
-  async function blocks(parent: string, pageId: string): Promise<NoteBlock[]> {
+  function isPageFolder(raw: Dict, id: string) {
+    if (raw.type !== 'folder') return false
+    const value = asObject(raw.folder)
+    return catalog.get(sourceId(value.folder_id ?? value.page_id ?? id))?.folder === true
+  }
+
+  async function blocks(parent: string, pageId: string, ratios?: number[], ancestors = new Set<string>(), embedded?: Dict[]): Promise<NoteBlock[]> {
+    if (ancestors.has(parent) || ancestors.size >= 100) {
+      warnings.add('Не удалось перенести слишком глубокое или циклическое дерево блоков.')
+      return []
+    }
+    const visited = new Set([...ancestors, parent])
     const result: NoteBlock[] = []
-    const all = await readAvailable(() => remaining('buildin_get_block_children', { block_id: parent }),
+    const all: Dict[] = embedded ?? []
+    const bodyRead = embedded ?? await readAvailable(() => remaining('buildin_get_block_children', { block_id: parent }, undefined, undefined, all, read),
       'Содержимое «' + (pageByInternalId.get(pageId)?.title || 'Без названия') + '»')
-    if (!all) return result
-    found(all.filter(raw => raw.in_trash !== true && validId(sourceId(raw.id)) &&
-      (raw.type === 'child_database' || raw.type === 'child_page')).length)
+    found(new Set(all.filter(raw => !isBuildinDiscarded(raw) && validId(sourceId(raw.id)) &&
+      (raw.type === 'child_database' || raw.type === 'child_page' || raw.type === 'child_mind_map' ||
+        isPageFolder(raw, sourceId(raw.id)))).map(raw => sourceId(raw.id))).size)
+    const seenBlocks = new Set<string>()
     for (const raw of all) {
       const id = sourceId(raw.id)
-      if (raw.in_trash === true || !validId(id)) continue
+      if (isBuildinDiscarded(raw) || !validId(id) || seenBlocks.has(id)) continue
+      seenBlocks.add(id)
       const type = text(raw.type)
       const value = asObject(raw[type])
+      if (type === 'column') {
+        const weight = Number(value.width_ratio)
+        ratios?.push(Number.isFinite(weight) && weight > 0 ? weight : 1)
+      }
       if (type === 'child_database') {
-        const databaseId = await database(id, pageId, title(value.title))
-        if (databaseId) result.push({ type: 'listvaDatabase', props: { databaseId } })
+        const target = sourceId(value.database_id)
+        const databaseSource = validId(target) ? target : id
+        const name = title(value.title)
+        const databaseId = await database(databaseSource, pageId, name, typeof value.is_inline === 'boolean' ? value.is_inline : undefined)
+        if (databaseId && standaloneDatabases.has(databaseSource)) {
+          await databasePage({ id: databaseSource, name, database: true }, pageId)
+          const hostId = databaseHosts.get(databaseSource)
+          if (hostId && hostId !== pageId && !result.some(block => block.type === 'listvaSubpage' && block.props?.pageId === hostId)) {
+            if (!confirmedParents.has(hostId)) confirmedParents.set(hostId, pageId)
+            result.push({ type: 'listvaSubpage', props: { pageId: hostId, appearance: 'row' } })
+          }
+        } else if (databaseId) {
+          if (!inlineOwners.has(databaseSource)) inlineOwners.set(databaseSource, pageId)
+          if (!result.some(block => block.type === 'listvaDatabase' && block.props?.databaseId === databaseId)) {
+            result.push({ type: 'listvaDatabase', props: { databaseId } })
+          }
+        }
         finished()
         continue
       }
-      if (type === 'child_page') {
-        await page(id, pageId, title(value.title))
-        if (pages.has(id)) result.push({ type: 'listvaSubpage', props: { pageId: await mapId(id), appearance: 'row' } })
+      if (type === 'child_page' || isPageFolder(raw, id)) {
+        const reference = sourceId(value.page_id ?? value.folder_id)
+        const target = validId(reference) ? reference : id
+        await page(target, pageId, title(value.title))
+        const child = pages.get(target)
+        if (child && child.id !== pageId && !result.some(block => block.type === 'listvaSubpage' && block.props?.pageId === child.id)) {
+          if (!confirmedParents.has(child.id)) confirmedParents.set(child.id, pageId)
+          result.push({ type: 'listvaSubpage', props: { pageId: child.id, appearance: 'row' } })
+        }
         finished()
+        continue
+      }
+      if (type === 'table_row') {
+        const table = buildinTable({}, [raw])
+        if (table) result.push(table)
         continue
       }
       if (type === 'table') {
-        const rows = await readAvailable(() => remaining('buildin_get_block_children', { block_id: id }), 'Строки обычной таблицы')
-        const cells = (rows ?? []).filter(row => row.type === 'table_row' && row.in_trash !== true)
-          .map(row => {
-            const value = asObject(row.table_row).cells
-            return Array.isArray(value) ? value.map(cell => title(cell)) : []
-          }).filter(row => row.length)
-        const width = Math.max(Number(value.table_width) || 0, ...cells.map(row => row.length))
-        if (cells.length && width > 0) result.push({ type: 'table', content: {
-          type: 'tableContent', headerRows: value.has_column_header === true ? 1 : undefined,
-          headerCols: value.has_row_header === true ? 1 : undefined,
-          rows: cells.map(row => ({ cells: Array.from({ length: width }, (_, index) => row[index] ?? '') })),
-        } })
+        const rows = entries(value.children)
+        if (!rows.length) await readAvailable(() => remaining('buildin_get_block_children', { block_id: id }, undefined, undefined, rows, read), 'Строки обычной таблицы')
+        const table = buildinTable(value, rows)
+        if (table) result.push(table)
         continue
       }
-      const children = raw.has_children === true ? await blocks(id, pageId) : undefined
-      const parts = entries(value.rich_text)
-      const inline: NonNullable<NoteBlock['content']> = parts.flatMap<{
-        type: 'text'; text: string; styles: Record<string, boolean>
-      } | { type: 'link'; href: string; content: { type: 'text'; text: string; styles: Record<string, boolean> }[] }>(part => {
-        const label = text(part.plain_text) || text(asObject(part.text).content)
-        if (!label) return []
-        const style = asObject(part.annotations)
-        const styles = { bold: style.bold === true, italic: style.italic === true, underline: style.underline === true,
-          strike: style.strikethrough === true, code: style.code === true }
-        const item = { type: 'text' as const, text: label, styles }
-        const url = safeUrl(part.href ?? asObject(asObject(part.text).link).url)
-        return url ? [{ type: 'link' as const, href: url, content: [item] }] : [item]
-      })
-      const heading = /^heading_(\d)$/.exec(type)
-      if (heading) {
-        const level = Math.min(4, Math.max(1, Number(heading[1]))) as 1 | 2 | 3 | 4
-        result.push({ type: 'heading', props: { level, isToggleable: value.is_toggleable === true }, content: inline, children })
-      } else if (type === 'callout') {
-        result.push({ type: 'listvaCallout', props: { icon: icon(value) }, children: [{ type: 'paragraph', content: inline }, ...(children ?? [])] })
-      } else if (['image', 'file', 'video', 'audio', 'pdf'].includes(type)) {
-        const url = safeUrl(asObject(value.external).url)
-        const name = title(value.caption) || text(value.name) || 'Вложение Buildin'
-        if (url) result.push({ type: type === 'pdf' ? 'file' : type as 'image' | 'file' | 'video' | 'audio', props: { url, name } })
-        else {
-          warnings.add('Встроенные файлы Buildin оставлены как ссылки на исходную страницу.')
-          result.push({ type: 'paragraph', content: [{ type: 'link', href: 'https://buildin.ai/' + parent, content: [{ type: 'text', text: name, styles: {} }] }] })
+      const widths: number[] = []
+      const syncSource = type === 'synced_block' ? sourceId(asObject(value.synced_from).block_id) : ''
+      const inlineChildren = Array.isArray(value.children) ? entries(value.children) : undefined
+      let children = inlineChildren?.length || raw.has_children === true
+        ? await blocks(id, pageId, type === 'column_list' ? widths : undefined, visited, inlineChildren?.length ? inlineChildren : undefined)
+        : undefined
+      if (!children?.length && validId(syncSource) && syncSource !== id) children = await blocks(syncSource, pageId, undefined, visited)
+      const owner = pageByInternalId.get(pageId)
+      const sourcePage = owner && sourcePageIds.get(owner.id)
+      const mindId = sourceId(value.mind_map_id ?? value.page_id ?? id)
+      const rootNode = asObject(value.root)
+      const hasMindTree = Array.isArray(value.nodes) || Array.isArray(rootNode.children) || Array.isArray(rootNode.rich_text)
+      const mind = (type === 'mind_map' || type === 'child_mind_map') && validId(mindId) && !hasMindTree && !children?.length
+        ? await readMindMap(mindId) : undefined
+      const converted = buildinBlock(type, { ...value, ...mind, id: mindId }, children, warning => warnings.add(warning),
+        'https://buildin.ai/docs/' + (sourcePage ?? parent), widths, type === 'synced_block' ? (validId(syncSource) ? syncSource : id) : undefined)
+      if (type === 'child_mind_map') {
+        finished()
+        if (mind && isBuildinDiscarded(mind)) continue
+        if (validId(mindId) && !pages.has(mindId) && converted.type === 'listvaMindMap') {
+          const internal = await mapId(mindId)
+          if (!pages.has(mindId)) registerPage(mindId, { id: internal, parentId: pageId,
+            title: title(mind?.title) || title(value.title) || 'Интеллект-карта', icon: 'file',
+            blocks: [converted], databaseIds: [], createdAt: timestamp(mind?.created_time), editedAt: timestamp(mind?.last_edited_time) })
         }
-      } else if (standardBlocks[type]) {
-        result.push({ type: standardBlocks[type], props: type === 'to_do' ? { checked: value.checked === true } : undefined,
-          content: ['column_list', 'column', 'divider'].includes(type) ? undefined : inline, children } as NoteBlock)
-      } else {
-        warnings.add('Часть блоков перенесена в текстовом виде: ' + type + '.')
-        result.push({ type: 'paragraph', content: inline.length ? inline : 'Блок Buildin: ' + type, children })
+        const target = pages.get(mindId)
+        if (target && target.id !== pageId) {
+          if (!confirmedParents.has(target.id)) confirmedParents.set(target.id, pageId)
+          if (!result.some(block => block.type === 'listvaSubpage' && block.props?.pageId === target.id)) {
+            result.push({ type: 'listvaSubpage', props: { pageId: target.id, appearance: 'row' } })
+          }
+          continue
+        }
       }
+      result.push(converted)
+    }
+    if (!bodyRead && !ancestors.size && sourcePageIds.get(pageId) === parent) {
+      const owner = pageByInternalId.get(pageId)
+      if (owner) owner.buildinPartialPrefix = result.length
     }
     return result
   }
 
-  const pageByInternalId = new Map<string, Page>()
-  async function page(id: string, parentId: string | null, fallback = '', record?: Dict) {
-    if (pages.has(id)) return
-    const raw = record ?? await readAvailable(() => call('buildin_get_page', { page_id: id }), 'Страница «' + fallback + '»')
-    if (!raw || raw.in_trash === true) return
-    const props = Object.values(asObject(raw.properties)).map(asObject)
-    const name = title(raw.title) || title(props.find(item => item.type === 'title')?.title) || fallback || 'Без названия'
-    const entry: Page = { id: await mapId(id), parentId, title: name, icon: icon(raw), cover: cover(raw), blocks: [], databaseIds: [] }
-    pages.set(id, entry)
-    pageByInternalId.set(entry.id, entry)
-    if (!record || record.has_children !== false) entry.blocks = await blocks(id, entry.id)
+
+  async function readMindMap(id: string) {
+    try {
+      return await readAvailable(() => read('buildin_get_mind_map', { mind_map_id: id }), 'Интеллект-карта Buildin')
+    } catch (error) {
+      if (!(error instanceof BuildinReadError) || Number(error.status) !== 501) throw error
+      return undefined
+    }
   }
 
-  async function database(id: string, parentId: string, fallback: string): Promise<string | undefined> {
-    const internal = await mapId(id)
-    if (databases.has(id)) return internal
-    const raw = await readAvailable(() => call('buildin_get_database', { database_id: id }), 'База «' + fallback + '»')
-    if (!raw) return
-    const schema = Object.entries(asObject(raw.properties)).map(([name, value]) => ({ name, value: asObject(value) }))
-    const fields: Field[] = []
-    for (const { name, value } of schema) {
-      const kind = text(value.type)
-      if (kind === 'title') continue
-      const config = asObject(value[kind])
-      const options = entries(config.options).map(option => text(option.name)).filter(Boolean)
-      fields.push({ id: text(value.id) || name, name, kind: fieldKinds[kind] ?? 'text', options: options.length ? options : undefined,
-        targetDatabaseId: kind === 'relation' && validId(sourceId(config.database_id)) ? await mapId(sourceId(config.database_id)) : undefined })
-      if (kind === 'formula' || kind === 'rollup' || kind === 'files') warnings.add('Формулы, сводки и файловые поля импортируются как доступные текстовые значения.')
+  const pageByInternalId = new Map<string, Page>()
+  const sourcePageIds = new Map<string, string>()
+  function registerPage(id: string, entry: Page) {
+    pages.set(id, entry)
+    pageByInternalId.set(entry.id, entry)
+    sourcePageIds.set(entry.id, id)
+  }
+
+  async function page(id: string, parentId: string | null, fallback = '', record?: Dict) {
+    if (pages.has(id)) return
+    const raw = record ?? await readAvailable(() => read('buildin_get_page', { page_id: id }), 'Страница «' + fallback + '»')
+    if (!raw || isBuildinDiscarded(raw)) return
+    const props = Object.values(asObject(raw.properties)).map(asObject)
+    const recordTitle = title(props.find(item => item.type === 'title')?.title)
+    const name = (record ? recordTitle || title(raw.title) : title(raw.title) || recordTitle) || normalizeBuildinTitle(fallback) || 'Без названия'
+    const isFolder = raw.page_type === 'folder' || catalog.get(id)?.folder
+    const entry: Page = { id: await mapId(id), parentId, title: name, icon: icon(raw) ?? (isFolder ? 'folder' : 'file'),
+      cover: cover(raw), createdAt: timestamp(raw.created_time), editedAt: timestamp(raw.last_edited_time),
+      createdBy: text(asObject(raw.created_by).name) || undefined, editedBy: text(asObject(raw.last_edited_by).name) || undefined,
+      blocks: [], databaseIds: [] }
+    registerPage(id, entry)
+    const sourceParent = !record && (rawParentId(raw) ?? catalog.get(id)?.parentId)
+    if (sourceParent && sourceParent !== id) metadataParents.set(entry.id, sourceParent)
+    const hasChildren = catalog.get(id)?.hasChildren
+    if (!record && (isFolder || hasChildren === true || source.restricted && ids.has(id) && hasChildren === undefined)) await readSidebarChildren(id)
+    if (raw.page_type === 'mind_map') {
+      const mind = await readMindMap(id)
+      entry.blocks = [buildinBlock('mind_map', { id, title: name, ...mind }, undefined,
+        warning => warnings.add(warning), 'https://buildin.ai/docs/' + id)]
+    } else if (!record || record.has_children !== false) entry.blocks = await blocks(id, entry.id)
+    if (!record) await importSidebarChildren(id, entry.id)
+  }
+
+  async function readSidebarChildren(id: string) {
+    const found: Dict[] = []
+    try { await remaining('buildin_list_pages', { parent_id: id }, undefined, undefined, found, read) }
+    catch (error) {
+      if (!unavailable(error)) throw error
+      warnings.add('Buildin не открыл список вложенных страниц для части веток. Переносится доступное содержимое.')
     }
+    for (const item of found) {
+      const node = nodeOf(item, id)
+      if (node) remember(node)
+    }
+  }
+
+  async function importSidebarChildren(id: string, parentId: string) {
+    for (const child of sidebar.get(id)?.values() ?? []) {
+      if (child.database) await databasePage(child, parentId)
+      else await page(child.id, parentId, child.name)
+      const imported = pages.get(child.id) ?? pages.get('host:' + child.id)
+      if (imported && parentId !== imported.id && !confirmedParents.has(imported.id)) confirmedParents.set(imported.id, parentId)
+    }
+  }
+
+  const inlineDatabases = new Set<string>()
+  async function database(id: string, parentId: string, fallback: string, childInline?: boolean): Promise<string | undefined> {
+    const internal = await mapId(id)
+    if (databases.has(id)) {
+      if (!inlineDatabases.has(id) && !standaloneDatabases.has(id)) {
+        if (childInline === true) inlineDatabases.add(id)
+        if (childInline === false) standaloneDatabases.add(id)
+      }
+      return internal
+    }
+    const raw = await readAvailable(() => read('buildin_get_database', { database_id: id }), 'База «' + fallback + '»')
+    if (!raw || isBuildinDiscarded(raw)) return
+    const sourceParent = rawParentId(raw) ?? catalog.get(id)?.parentId
+    if (sourceParent && sourceParent !== id) databaseSourceParents.set(id, sourceParent)
+    const isInline = typeof raw.is_inline === 'boolean' ? raw.is_inline : childInline
+    if (isInline === true) inlineDatabases.add(id)
+    if (isInline === false) standaloneDatabases.add(id)
+    const recordParent = isInline === false ? await stableId('database-host:' + id) : parentId
+    const { fields, titleFieldName, titleFieldId } = await buildinDatabaseFields(raw.properties, mapId, warning => warnings.add(warning))
     const entry: Database = { id: internal, name: title(raw.title) || fallback || 'Таблица', fields, rows: [],
-      titleFieldName: schema.find(item => item.value.type === 'title')?.name }
+      titleFieldName, sourceTitleFieldId: titleFieldId }
     databases.set(id, entry)
     let recordsFound = 0
-    const [views = [], records] = await Promise.all([
-      readAvailable(() => remaining('buildin_list_database_views', { database_id: id }), 'Виды базы «' + entry.name + '»'),
-      (async () => {
-        const collected: Dict[] = []
-        await readAvailable(() => remaining('buildin_query_database', { database_id: id }, undefined, count => {
-          found(count - recordsFound)
-          recordsFound = count
-        }, collected), 'Записи базы «' + entry.name + '»')
-        return collected
-      })(),
-    ])
-    entry.views = views.map((view, i) => viewOf(view, i, fields.filter(field => field.kind === 'date')))
-    if (views.some(view => view.filter)) warnings.add('Условия фильтров Buildin в этом выпуске требуют ручной настройки.')
-    for (let offset = 0; offset < records.length; offset += 4) {
-      const batch = await Promise.allSettled(records.slice(offset, offset + 4).map(async record => {
+    const views: Dict[] = []
+    try { await remaining('buildin_list_database_views', { database_id: id }, undefined, undefined, views, read) }
+    catch (error) {
+      if (!unavailable(error)) throw error
+      warnings.add('Buildin не предоставил все виды базы «' + entry.name + '». Записи можно перенести без этих настроек.')
+    }
+    const records: Dict[] = []
+    await readAvailable(() => remaining('buildin_query_database', { database_id: id }, undefined, count => {
+      found(count - recordsFound)
+      recordsFound = count
+    }, records, read), 'Записи базы «' + entry.name + '»')
+    const viewIds = new Set<string>()
+    entry.views = views.flatMap((view, i) => {
+      const converted = buildinDatabaseView(view, i, fields, raw.properties, titleFieldId, warning => warnings.add(warning))
+      if (viewIds.has(converted.id)) return []
+      viewIds.add(converted.id)
+      return [converted]
+    })
+    const seenRows = new Set<string>()
+    const uniqueRecords = records.filter(record => {
       const recordId = sourceId(record.id)
-      if (!validId(recordId) || record.in_trash === true) return
-      await page(recordId, parentId, '', record)
+      if (!validId(recordId) || isBuildinDiscarded(record) || seenRows.has(recordId)) return false
+      seenRows.add(recordId)
+      return true
+    })
+    total -= records.length - uniqueRecords.length
+    for (let offset = 0; offset < uniqueRecords.length; offset += 4) {
+      const batch = await Promise.allSettled(uniqueRecords.slice(offset, offset + 4).map(async record => {
+      const recordId = sourceId(record.id)
+      if (!validId(recordId) || isBuildinDiscarded(record)) return
+      await page(recordId, recordParent, '', record)
       if (!pages.has(recordId)) return
-      const cells: Record<string, Cell> = {}
-      for (const field of fields) {
-        const value = asObject(asObject(record.properties)[field.name])
-        const type = text(value.type)
-        const cell = value[type]
-        if (field.kind === 'relation') {
-          cells[field.id] = await Promise.all(entries(cell).map(v => sourceId(v.id)).filter(validId).map(mapId))
-        } else if (field.kind === 'date') {
-          const start = text(asObject(cell).start) || text(cell)
-          const end = text(asObject(cell).end)
-          if (dateInputValue(start)) cells[field.id] = dateInputValue(end) ? start + '|' + end : start
-        } else if (field.kind === 'multi-select') {
-          cells[field.id] = Array.isArray(cell) ? entries(cell).map(item => text(item.name)).filter(Boolean)
-            : asObject(cell).name ? [text(asObject(cell).name)] : []
-        } else if (field.kind === 'select') {
-          cells[field.id] = text(asObject(cell).name)
-        } else if (type === 'formula' || type === 'rollup') {
-          const result = asObject(cell)
-          cells[field.id] = title(result[text(result.type)]) || String(result[text(result.type)] ?? '')
-        } else if (type === 'files' || type === 'people') {
-          cells[field.id] = entries(cell).map(item => text(item.name)).filter(Boolean).join(', ')
-        } else if (typeof cell === 'boolean' || typeof cell === 'number') cells[field.id] = cell
-        else if (cell != null) cells[field.id] = title(cell)
-      }
+      const cells = await buildinRecordCells(fields, record.properties, mapId, warning => warnings.add(warning), async propertyId => {
+        const args = { page_id: recordId, property_id: propertyId }
+        const refs: Dict[] = []
+        try {
+          const first = await read('buildin_get_page_property', { ...args, page_size: 100 })
+          if (Array.isArray(first.results)) return await remaining('buildin_get_page_property', args, first, undefined, refs, read)
+          return Array.isArray(first.relation) ? (first.has_more === true ? { partial: first.relation } : first.relation) : undefined
+        } catch (error) {
+          if (unavailable(error)) return refs.length ? { partial: refs } : undefined
+          throw error
+        }
+      }, 'https://buildin.ai/docs/' + recordId)
       return { id: recordId, pageId: await mapId(recordId), cells }
       }))
       for (const item of batch) {
@@ -359,29 +566,80 @@ export async function readBuildinSelection(source: BuildinSource, ids: Set<strin
     return internal
   }
 
+  async function databasePage(node: BuildinNode, parentId: string | null) {
+    if (databaseHosts.has(node.id) || inlineDatabases.has(node.id) && inlineOwners.has(node.id)) return
+    const hostId = await stableId('database-host:' + node.id)
+    const databaseId = await database(node.id, hostId, node.name)
+    if (!databaseId || inlineDatabases.has(node.id) && inlineOwners.has(node.id)) return
+    databaseHosts.set(node.id, hostId)
+    const sourceParent = databaseSourceParents.get(node.id)
+    if (sourceParent) metadataParents.set(hostId, sourceParent)
+    const entry: Page = { id: hostId, title: databases.get(node.id)?.name ?? normalizeBuildinTitle(node.name),
+      parentId, icon: 'table', databaseIds: [databaseId], blocks: [] }
+    pages.set('host:' + node.id, entry)
+    pageByInternalId.set(hostId, entry)
+  }
+
   for (const root of roots) {
-    if (root.database) {
-      const hostId = await stableId('database-host:' + root.id)
-      const databaseId = await database(root.id, hostId, root.name)
-      if (databaseId) pages.set('host:' + root.id, { id: hostId, title: root.name, parentId: null, icon: 'table', databaseIds: [databaseId], blocks: [] })
-    } else await page(root.id, null, root.name)
+    if (root.database) await databasePage(root, null)
+    else await page(root.id, null, root.name)
     finished()
+  }
+  const replacedHosts = new Map<string, string>()
+  for (const id of inlineDatabases) {
+    const owner = inlineOwners.get(id)
+    const host = databaseHosts.get(id)
+    if (!owner || !host || owner === host) continue
+    // A selected inline database is already visible in its imported parent.
+    pages.delete('host:' + id)
+    replacedHosts.set(host, owner)
+  }
+  for (const value of pages.values()) {
+    const owner = value.parentId && replacedHosts.get(value.parentId)
+    if (owner && owner !== value.id) value.parentId = owner
+    if (value.parentId !== null) continue
+    const sourceParent = metadataParents.get(value.id)
+    const host = sourceParent && databaseHosts.get(sourceParent)
+    const parent = confirmedParents.get(value.id) ?? (sourceParent
+      ? pages.get(sourceParent)?.id ?? (host ? replacedHosts.get(host) ?? host : undefined)
+      : undefined)
+    if (!parent) continue
+    const lineage = new Set([value.id])
+    let cursor: string | null | undefined = parent
+    while (cursor && !lineage.has(cursor)) {
+      lineage.add(cursor)
+      cursor = pageByInternalId.get(cursor)?.parentId
+    }
+    if (!cursor) value.parentId = parent
+    else warnings.add('В Buildin найдена циклическая вложенность. Начало такой ветки оставлено на верхнем уровне.')
   }
   if (!pages.size) throw new Error('В выбранном пространстве Buildin нет доступных страниц или баз. ' + [...warnings].slice(0, 2).join(' '))
   if (omitted) warnings.add('Пропущено недоступных частей: ' + omitted + '.')
 
-  function linkPages(items: NoteBlock[]) {
-    for (const block of items) {
-      if (Array.isArray(block.content)) block.content = block.content.map(part => {
+  function linkInline(content: Extract<NoteBlock['content'], unknown[]>, ownerId: string) {
+    return content.map(part => {
         if (typeof part !== 'object' || part.type !== 'link') return part
-        const match = /^https:\/\/(?:[a-z0-9-]+\.)?buildin\.ai\/([a-f0-9-]{36})(?:[?#/]|$)/i.exec(part.href)
-        const page = match && pages.get(sourceId(match[1]))
-        return page ? { type: 'listvaPageLink', props: { pageId: page.id }, content: part.content } : part
-      })
-      if (block.children) linkPages(block.children)
+        const match = /^https:\/\/(?:[a-z0-9-]+\.)?buildin\.ai\/(?:(?:docs|page|database)\/)?([a-f0-9-]{36}|[a-f0-9]{32})(?:[?#/]|$)/i.exec(part.href)
+        const id = match && buildinId(match[1])
+        const databaseParent = id && inlineOwners.get(id)
+        const page = id && (pages.get(id) ?? pages.get('host:' + id) ?? (databaseParent ? pageByInternalId.get(databaseParent) : undefined))
+        return page && page.id !== ownerId ? { type: 'listvaPageLink' as const, props: { pageId: page.id }, content: part.content } : part
+    })
+  }
+  function linkPages(items: NoteBlock[], ownerId: string) {
+    for (const block of items) {
+      if (Array.isArray(block.content)) block.content = linkInline(block.content, ownerId)
+      else if (block.content && typeof block.content === 'object' && block.content.type === 'tableContent') {
+        for (const row of block.content.rows) for (const cell of row.cells) {
+          if (typeof cell === 'object' && !Array.isArray(cell) && 'content' in cell && Array.isArray(cell.content))
+            cell.content = linkInline(cell.content, ownerId)
+        }
+      }
+      if (block.children) linkPages(block.children, ownerId)
     }
   }
-  for (const value of pages.values()) linkPages(value.blocks)
+  for (const value of pages.values()) linkPages(value.blocks, value.id)
+  checkBuildinDatabaseLinks([...databases.values()], warning => warnings.add(warning))
   return { format: 'listva-buildin-1', space: { id: source.id, name: source.name },
     pages: [...pages.values()], databases: [...databases.values()], attachments: [], warnings: [...warnings] }
 }

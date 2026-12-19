@@ -5,7 +5,7 @@ import { useId, useRef, useState, type ReactNode } from 'react'
 import type { OptionActions } from './CellPickers'
 import { useAnchoredPopover } from './useAnchoredPopover'
 import { IconPicker, itemIcon } from './IconPicker'
-import { FIELD_LABELS, fieldFallback, isChoice, OPTION_COLORS, optionColor, statusOptions, type Database, type Field, type FieldKind, type OptionColor, type TableView } from './model'
+import { FIELD_LABELS, fieldFallback, isChoice, OPTION_COLORS, optionColor, statusOptions, type Database, type Field, type FieldKind, type OptionColor, type RollupOperation, type TableView } from './model'
 
 type Props = {
   fields: Field[]
@@ -243,16 +243,38 @@ function FieldConfiguration({ field, fields, databases, edit, choices }: {
 function RollupSettings({ field, fields, databases, edit }: { field: Field; fields: Field[]; databases: Database[]; edit: (changes: Partial<Field>) => void }) {
   const relations = fields.filter(item => item.kind === 'relation')
   const targetId = relations.find(item => item.id === field.relationId)?.targetDatabaseId
-  const numbers = databases.find(item => item.id === targetId)?.fields.filter(item => item.kind === 'number') ?? []
+  const target = databases.find(item => item.id === targetId)
+  const operation = field.rollupOperation ?? (field.rollupFieldId ? 'sum' : 'count')
+  const choices: [RollupOperation, string][] = [
+    ['count', 'Количество записей'], ['filled', 'Количество заполненных'], ['sum', 'Сумма'], ['average', 'Среднее'],
+    ['min', 'Минимум'], ['max', 'Максимум'], ['earliest', 'Самая ранняя дата'], ['latest', 'Самая поздняя дата'],
+    ['values', 'Список значений'], ['unique', 'Уникальные значения'],
+  ]
+  const numeric = ['sum', 'average', 'min', 'max'].includes(operation)
+  const date = ['earliest', 'latest'].includes(operation)
+  const candidates = target?.fields.filter(item => numeric ? ['number', 'formula', 'rollup'].includes(item.kind)
+    : date ? ['date', 'created-at', 'edited-at', 'rollup'].includes(item.kind) : item.kind !== 'button') ?? []
+  const selected = field.rollupFieldId === target?.sourceTitleFieldId && field.rollupFieldId ? 'title' : field.rollupFieldId
   return <>
     <Setting label="Поле связи"><SettingsSelect label="Поле связи" value={field.relationId ?? ''} onChange={event => {
       const relationId = event.target.value || undefined
-      edit({ relationId, rollupFieldId: undefined })
+      edit({ relationId, rollupFieldId: undefined, rollupOperation: 'count', importedRollup: undefined })
     }}><option value="">Выберите поле</option>{relations.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</SettingsSelect></Setting>
-    {!!targetId && <Setting label="Расчёт"><SettingsSelect label="Расчёт" value={field.rollupFieldId ?? ''} onChange={event => {
-      const rollupFieldId = event.target.value || undefined
-      edit({ rollupFieldId })
-    }}><option value="">Количество записей</option>{numbers.map(item => <option value={item.id} key={item.id}>Сумма · {item.name}</option>)}</SettingsSelect></Setting>}
+    <Setting label="Расчёт"><SettingsSelect label="Расчёт" value={operation} onChange={event => {
+      const rollupOperation = event.target.value as RollupOperation
+      edit({ rollupOperation, rollupFieldId: undefined, importedRollup: undefined })
+    }}>
+      {operation === 'snapshot' && <option value="snapshot">Сохранённое значение Buildin</option>}
+      {choices.map(([value, name]) => <option value={value} key={value}>{name}</option>)}
+    </SettingsSelect></Setting>
+    {target && operation !== 'count' && operation !== 'snapshot' &&
+      <Setting label="Поле для расчёта"><SettingsSelect label="Поле для расчёта" value={selected ?? ''} onChange={event => {
+        edit({ rollupFieldId: event.target.value || undefined, importedRollup: undefined })
+      }}>
+        <option value="">Выберите поле</option>
+        {!numeric && !date && <option value="title">{target.titleFieldName || 'Название'}</option>}
+        {candidates.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
+      </SettingsSelect></Setting>}
   </>
 }
 

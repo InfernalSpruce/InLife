@@ -2,25 +2,21 @@ import { DismissibleDialog } from './DismissibleDialog'
 import { useContext, createContext, useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { ImagePlus, Move, X } from 'lucide-react'
 import { coverPresets } from './coverPresets'
-import { resolveFile, uploadFile } from './storage'
+import { uploadFile } from './storage'
+import { useAttachmentPreview } from './useAttachmentPreview'
 import type { CoverPosition } from './model'
 
 export const MediaScope = createContext('local')
 
-export function ImageAsset({ source, className }: { source: string; className?: string }) {
-  const scope = useContext(MediaScope)
-  const [resolved, setResolved] = useState<{ source: string; url: string }>()
-  const [failed, setFailed] = useState('')
-  useEffect(() => {
-    let current = true
-    void resolveFile(scope, source).then(url => {
-      if (current) setResolved({ source, url })
-    }).catch(() => { if (current) setFailed(source) })
-    return () => { current = false }
-  }, [scope, source])
-  const url = resolved?.source === source ? resolved.url : ''
-  if (!url || failed === source) return <ImagePlus size={17} aria-hidden="true" data-export-pending={failed !== source || undefined} />
-  return <img className={className} src={url} alt="" draggable={false} referrerPolicy="no-referrer" onError={() => setFailed(source)} />
+export function ImageAsset({ source, className, scope, alt = '', width, lazy, placeholder = true }: {
+  source: string; className?: string; scope?: string; alt?: string; width?: number; lazy?: boolean; placeholder?: boolean
+}) {
+  const mediaScope = useContext(MediaScope)
+  const { preview, onError } = useAttachmentPreview(scope ?? mediaScope, source)
+  if (preview.status !== 'ready') return placeholder
+    ? <ImagePlus size={17} aria-hidden="true" data-export-pending={preview.status === 'loading' || undefined} /> : null
+  return <img className={className} src={preview.url} alt={alt} width={width} loading={lazy ? 'lazy' : undefined}
+    contentEditable={false} draggable={false} referrerPolicy="no-referrer" onError={() => onError(preview.url)} />
 }
 
 export function ImageSourceForm({ choose, mode = 'both' }: { choose: (value: string) => void; mode?: 'both' | 'upload' | 'link' }) {

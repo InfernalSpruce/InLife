@@ -1,13 +1,13 @@
 import { bindAnchoredPopover } from './useAnchoredPopover'
 import { bookmarkUrl, previewImage, WebBookmark } from './WebBookmark'
-import { LiveEmbed, LinkedVideo } from './EmbeddedMedia'
+import { AttachmentPlayback, LiveEmbed, LinkedVideo } from './EmbeddedMedia'
 import { portableColumnProps } from './columnWidths'
 import { ColumnBoundaries } from './ColumnBoundaries'
 import { EmojiArtwork } from './EmojiCatalog'
 import { standaloneEmoji } from './emoji'
 import { isLiveService, liveServices, liveServiceLink, providerVideo } from './embeddedSources'
 import { codeBlockOptions } from '@blocknote/code-block'
-import { createCodeBlock, createCodeBlockSpec, createHeadingBlockSpec, createImageBlockConfig, createVideoBlockConfig, defaultProps, imageParse, videoParse } from '@blocknote/core'
+import { createCodeBlock, createCodeBlockSpec, createHeadingBlockSpec, createImageBlockConfig, createVideoBlockConfig, createAudioBlockConfig, defaultProps, imageParse, videoParse, audioParse } from '@blocknote/core'
 import { DriveDocument } from './DriveDocument'
 import { calendarLink, GoogleCalendar } from './GoogleCalendar'
 import { driveLink } from './driveLink'
@@ -16,9 +16,10 @@ import { MindMap } from './MindMap'
 import type { NoteEditor } from './useBlockRange'
 import { titleOf, type Page } from './model'
 import { BlockNoteSchema, type PartialBlock } from '@blocknote/core'
-import { createReactBlockSpec, createReactInlineContentSpec, useEditorState, ImageBlock, ImageToExternalHTML, VideoBlock, VideoToExternalHTML } from '@blocknote/react'
-import { FileText, Table2 } from 'lucide-react'
-import { createContext, lazy, Suspense, useContext, useEffect, useRef, type ReactNode } from 'react'
+import { createReactBlockSpec, createReactInlineContentSpec, useEditorState, FileBlockWrapper, ResizableFileBlockWrapper, ImageToExternalHTML, VideoBlock, VideoToExternalHTML, AudioBlock, AudioToExternalHTML } from '@blocknote/react'
+import { FileText, Image, Table2, Video, Volume2 } from 'lucide-react'
+import { ImageAsset } from './PageMedia'
+import { createContext, lazy, Suspense, useContext, useEffect, useRef, type ComponentProps, type ReactNode } from 'react'
 
 export type PageLinkStyle = { appearance: string; showIcon: boolean; showCover: boolean; label?: string; description?: string; cardColor?: string; coverLayout?: string; dimCover?: boolean }
 
@@ -85,8 +86,34 @@ const imageBlock = createReactBlockSpec(createImageBlockConfig, config => ({
   meta: { fileBlockAccept: ['image/*'] },
   runsBefore: ['file'],
   parse: imageParse(config),
-  render: props => <ImageBlock {...props}/>,
+  render: props => {
+    const { scope } = useContext(PageBlocks)
+    // BlockNote also uses this file wrapper for image props at runtime.
+    const wrapper = props as unknown as Omit<ComponentProps<typeof ResizableFileBlockWrapper>, 'buttonIcon' | 'children'>
+    return <ResizableFileBlockWrapper {...wrapper} buttonIcon={<Image size={24} aria-hidden="true" />}>
+      {props.block.props.url && <ImageAsset source={props.block.props.url} scope={scope}
+        className="bn-visual-media" alt={props.block.props.name} width={props.block.props.previewWidth || undefined} />}
+    </ResizableFileBlockWrapper>
+  },
   toExternalHTML: ImageToExternalHTML,
+}))
+
+const managedAttachment = (url: string) => /^listva-(file|chunks):/.test(url)
+
+const audioBlock = createReactBlockSpec(createAudioBlockConfig, config => ({
+  meta: { fileBlockAccept: ['audio/*'] },
+  runsBefore: ['file'],
+  parse: audioParse(config),
+  render: props => {
+    const { scope } = useContext(PageBlocks)
+    const { url, name } = props.block.props
+    if (!scope || !managedAttachment(url)) return <AudioBlock {...props}/>
+    const wrapper = props as unknown as Omit<ComponentProps<typeof FileBlockWrapper>, 'buttonIcon' | 'children'>
+    return <FileBlockWrapper {...wrapper} buttonIcon={<Volume2 size={24} aria-hidden="true"/>}>
+      <AttachmentPlayback scope={scope} source={url} kind="audio" name={name}/>
+    </FileBlockWrapper>
+  },
+  toExternalHTML: AudioToExternalHTML,
 }))
 
 const videoBlock = createReactBlockSpec(createVideoBlockConfig, config => ({
@@ -98,8 +125,15 @@ const videoBlock = createReactBlockSpec(createVideoBlockConfig, config => ({
       previewWidth: Number(element.dataset.width) || undefined, showPreview: element.dataset.preview !== 'false' } : videoParse(config)(element)
   },
   render: props => {
-    const { readOnly, publicView } = useContext(PageBlocks)
-    const source = providerVideo(props.block.props.url)
+    const { readOnly, publicView, scope } = useContext(PageBlocks)
+    const { url, name, previewWidth } = props.block.props
+    if (scope && managedAttachment(url)) {
+      const wrapper = props as unknown as Omit<ComponentProps<typeof ResizableFileBlockWrapper>, 'buttonIcon' | 'children'>
+      return <ResizableFileBlockWrapper {...wrapper} buttonIcon={<Video size={24} aria-hidden="true"/>}>
+        <AttachmentPlayback scope={scope} source={url} kind="video" width={previewWidth} name={name}/>
+      </ResizableFileBlockWrapper>
+    }
+    const source = providerVideo(url)
     return source ? <LinkedVideo source={source} original={props.block.props.url} caption={props.block.props.caption}
       name={props.block.props.name} width={props.block.props.previewWidth ?? 0} showPreview={props.block.props.showPreview}
       readOnly={!!readOnly && (!publicView || source.privateLink)}
@@ -472,6 +506,7 @@ export const editorSchema = BlockNoteSchema.create().extend({ blockSpecs: {
   listvaDrive: driveBlock(),
   listvaCalendar: calendarBlock(),
   listvaLiveEmbed: liveEmbedBlock(),
+  audio: audioBlock(),
   video: videoBlock(),
   image: imageBlock(),
   listvaCallout: calloutBlock(),

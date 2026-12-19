@@ -13,6 +13,9 @@ import { PageQuickDialog, PageRowActions, type PageAction } from './PageRowActio
 import { SidePage } from './SidePage'
 import { MediaScope, PageCover, PageCoverPreview } from './PageMedia'
 import { PageOutline, PageSettings } from './PageSettings'
+import { PageHistoryDialog } from './PageHistoryDialog'
+import { restorePageHistory, type PageHistoryEntry } from './pageHistory'
+import { readSyncQueue, syncQueueEvent, syncQueueKey } from './syncQueue'
 import { ResizeGrip } from './ResizeGrip'
 import { backlinksByPage } from './backlinks'
 import { FeedbackButton } from './FeedbackDialog'
@@ -34,7 +37,7 @@ import { Editor } from './Editor'
 import { IconPicker, itemIcon } from './IconPicker'
 import { RecordPreview } from './RecordPreview'
 import { ancestry, createPage, DEFAULT_TABLE_VIEW, HOME_ID, newRecordCells, titleOf, changeOption, removeFieldOption, statusOptions, type Cell, type Database, type Field, type Page, type RecordTemplate, type ViewLayout, type Workspace } from './model'
-import { cloud, isCopyScope } from './storage'
+import { cloud, isCopyScope, isLocalScope, readPendingSyncSpaces } from './storage'
 import { useWorkspace } from './useWorkspace'
 import { searchBreadcrumb, searchWorkspace, type SearchHit, type SearchMode } from './workspaceSearch'
 import { BuildinImport } from './BuildinImportPanel'
@@ -46,9 +49,10 @@ import { canNestPage, movePageInTree, pageDragType, type DropPosition } from './
 import { NotesImportDialog } from './NotesImportDialog'
 import { BackupDialog } from './BackupDialog'
 import { clearViewLink, linkedViewId } from './viewLinks'
-import { duplicatePageBranch, restorePages, visibleWorkspacePages } from './pageBranches'
+import { duplicatePageBranch, emptyWorkspaceTrash, restorePages, visibleWorkspacePages } from './pageBranches'
 import { WorkspaceTrash } from './WorkspaceTrash'
 import { mergeBuildinWorkspace } from './buildinImport'
+import { applyRecordCellEdits } from './relationCleanup'
 import { clearDriveAccess } from './googleDrive'
 
 const searchPageSize = 40
@@ -292,11 +296,11 @@ function CloudDialog({ session, close, status, sync, readRecovery, syncError, se
   </dialog>
 }
 
-function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPendingSpace, session, restoringSession, theme, toggleTheme }: {
-  restoringSession: boolean; scope: string; spaceId: string; switchSpace: (id: string, pending?: string) => void; pendingSpace?: string; clearPendingSpace: () => void; session: Session | null; theme: 'light' | 'dark'; toggleTheme: () => void
+function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, restoringSession, theme, toggleTheme }: {
+  restoringSession: boolean; scope: string; spaceId: string; switchSpace: (id: string) => void; pendingCount: number; session: Session | null; theme: 'light' | 'dark'; toggleTheme: () => void
 }) {
   const copy = isCopyScope(scope)
-  const { data, change, status, error, recovered, dismissRecovery, readRecovery, retry, settle } = useWorkspace(scope, spaceId)
+  const { data, change, status, error, recovered, dismissRecovery, readRecovery, retry, settle, getPageHistory, applyPageHistory } = useWorkspace(scope, spaceId)
   const [importBusy, setImportBusy] = useState(false)
   const updates = useAppUpdates(async () => !importBusy && (await settle()) !== 'failed')
   const lastPageKey = 'listva:last-page:' + workspaceKey(scope, spaceId)
@@ -330,21 +334,18 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
   const [switching, setSwitching] = useState(false)
   const [spacesOpen, setSpacesOpen] = useState(false)
   const [switchError, setSwitchError] = useState('')
-  useEffect(() => {
-    if (pendingSpace === spaceId && status === 'saved') clearPendingSpace()
-  }, [pendingSpace, spaceId, status, clearPendingSpace])
   async function goToSpace(id: string) {
     if (id === spaceId || switching) return
     if (importBusy) { setSwitchError('Дождись завершения импорта, чтобы переключить пространство.'); return }
     setSwitchError('')
     setSwitching(true)
     try {
-      const result = await settle()
+      const result = await settle(true)
       if (result === 'failed') {
         setSwitchError('Правки ещё не удалось сохранить. Повторите попытку перед переключением.')
         return
       }
-      switchSpace(id, result === 'device' ? spaceId : undefined)
+      switchSpace(id)
     } finally { setSwitching(false) }
   }
   function pageUrl(id: string) {
@@ -369,8 +370,12 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
   const [reveal, setReveal] = useState<{ pageId: string; path: number[] } | null>(null)
   const [sidebarHidden, setSidebarHidden] = useState(() => localStorage.getItem('listva-sidebar-hidden') === 'true')
   const [sidebarWidth, setSidebarWidth] = useState(() => Math.max(200, Math.min(520, Number(localStorage.getItem('listva-sidebar-width')) || 262)))
-  const [pageNotice, setPageNotice] = useState('')
   const [recentTrash, setRecentTrash] = useState<string[]>([])
+  useEffect(() => {
+    if (!recentTrash.length) return
+    const timeout = window.setTimeout(() => setRecentTrash([]), 7000)
+    return () => window.clearTimeout(timeout)
+  }, [recentTrash])
   const [quickDialog, setQuickDialog] = useState<{ id: string; mode: 'rename' | 'move' } | null>(null)
   const [sidePageId, setSidePageId] = useState('')
   const [sideWidth, setSideWidth] = useState(() => Math.max(300, Math.min(780, Number(localStorage.getItem('listva-side-width')) || 420)))
@@ -419,6 +424,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
   const [importOpen, setImportOpen] = useState(false)
   const [notesImportOpen, setNotesImportOpen] = useState(false)
   const [backupOpen, setBackupOpen] = useState(false)
+  const [pageHistory, setPageHistory] = useState<{ pageId: string; versions: PageHistoryEntry[] }>()
   const [exportOpen, setExportOpen] = useState(false)
   const [exportSelection, setExportSelection] = useState<{ page: Page; blocks: Page['blocks'] }>()
   const exports = usePageExports()
@@ -467,6 +473,11 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
   const pageTree = useMemo(() => pages.filter(item => !rowIds.has(item.id)), [pages, rowIds])
   const firstPage = pageTree.find(item => !item.parentId) ?? pageTree[0]
   const page = activeTab ? pageMap.get(selected) ?? firstPage : undefined
+  useEffect(() => {
+    if (!data || page || location.hash || tabs.length !== 1 || tabs[0].id !== 'first' || tabs[0].pageId !== HOME_ID) return
+    setTabs([])
+    setActiveTab('')
+  }, [data, page, tabs])
   const path = page ? ancestry(pages, page.id) : []
   const placed = useMemo(() => blockPlacements(page?.blocks ?? []), [page?.blocks])
   const children = pageTree.filter(item => item.parentId === page?.id && !placed.pages.has(item.id))
@@ -523,7 +534,6 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
     } else addTab(id)
     sessionStorage.setItem(lastPageKey, id)
     setFileError('')
-    setPageNotice('')
     setLinkDatabase(null)
     setMobileMenu(false)
   }
@@ -631,7 +641,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
 
   function copyPageLink(id: string) {
     void navigator.clipboard.writeText(pageUrl(id))
-      .then(() => setPageNotice('Ссылка скопирована.')).catch(() => setFileError('Не удалось скопировать ссылку.'))
+      .catch(() => setFileError('Не удалось скопировать ссылку.'))
   }
 
   function sendToTrash(ids: string[]) {
@@ -697,7 +707,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
       if (!source || !row) return workspace
       const editedAt = new Date().toISOString()
       return { ...workspace, databases: workspace.databases.map(database => database.id === databaseId ? {
-        ...database, rows: database.rows.map(entry => entry.id === rowId ? { ...entry, cells: { ...entry.cells, ...values } } : entry),
+        ...database, rows: database.rows.map(entry => entry.id === rowId ? { ...entry, cells: applyRecordCellEdits(database.fields, entry.cells, values) } : entry),
       } : database), pages: workspace.pages.map(page => page.id === row.pageId
         ? { ...page, editedAt, editedBy: session?.user.email } : page) }
     })
@@ -762,7 +772,6 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
       }}
       duplicateRecords={pageIds => {
         change(workspace => duplicateRecords(workspace, id, pageIds, session?.user.email))
-        setPageNotice(pageIds.length === 1 ? 'Копия записи создана.' : 'Копии записей созданы.')
       }} trashRecords={sendToTrash}
       updateTitleIcon={icon => updateDatabase(id, item => ({ ...item, titleIcon: icon }))}
       updateTitleName={titleFieldName => updateDatabase(id, item => ({ ...item, titleFieldName }))}
@@ -781,7 +790,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
         const url = new URL(pageUrl(host.id))
         url.hash = host.id
         url.searchParams.set('view', placement + '/' + viewId)
-        void navigator.clipboard.writeText(url.href).then(() => setPageNotice('Ссылка на вид скопирована.'))
+        void navigator.clipboard.writeText(url.href)
           .catch(() => setFileError('Не удалось скопировать ссылку на вид.'))
       }} selectView={viewId => {
         clearViewLink(placement)
@@ -1130,6 +1139,10 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
         {updates.message && <p role="status">{updates.message}</p>}
       </section>
       <WorkspaceTrash pages={allPages} scope={scope} theme={theme} restore={id => restoreFromTrash([id])}
+        empty={ids => {
+          change(workspace => emptyWorkspaceTrash(workspace, ids))
+          setRecentTrash([])
+        }}
         renderDatabase={(id, host, records) => renderDatabase(id, host, 'current', records)}
         renderProperties={(host, records) => {
           const database = data?.databases.find(item => item.rows.some(row => row.pageId === host.id))
@@ -1194,7 +1207,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
             <ExportIndicator />
             {page && !mobile && <SharePageButton key={page.id} page={page} space={spaceId} scope={scope} enabled={!!session && !copy} settle={settle} />}
             {copy ? <a className="button ghost small" href={location.pathname}>Основное пространство</a>
-              : <button className="button ghost small sync-button" onClick={() => setCloudDialog(true)}>{!session ? <CloudOff size={17} /> : status === 'saving' || status === 'loading' ? <RotateCcw className="sync-progress-icon" size={17} /> : status === 'error' || status === 'offline' ? <CloudAlert size={17} /> : <CloudCheck size={17} />}<span>{session ? syncLabels[status] : 'Войти'}</span></button>}
+              : <button className="button ghost small sync-button" onClick={() => setCloudDialog(true)}>{!session ? <CloudOff size={17} /> : status === 'saving' || status === 'loading' ? <RotateCcw className="sync-progress-icon" size={17} /> : status === 'error' || status === 'offline' ? <CloudAlert size={17} /> : <CloudCheck size={17} />}<span>{session ? status === 'saved' && pendingCount ? 'Другие пространства синхронизируются' : syncLabels[status] : 'Войти'}</span></button>}
             {page && data && <>
               {!mobile && <button className="icon-button favorite-button" aria-label={page.favorite ? 'Убрать из избранного' : 'Добавить в избранное'}
                 aria-pressed={!!page.favorite} title={page.favorite ? 'Убрать из избранного' : 'Добавить в избранное'}
@@ -1213,7 +1226,12 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
                   update={settings => updatePage(page.id, item => ({ ...item, ...settings }))}
                   move={parentId => updatePage(page.id, item => ({ ...item, parentId }))}
                   copy={() => { void navigator.clipboard.writeText(pageUrl(page.id))
-                    .then(() => setPageNotice('Ссылка скопирована.')).catch(() => setFileError('Не удалось скопировать ссылку.')) }}
+                    .catch(() => setFileError('Не удалось скопировать ссылку.')) }}
+                  openHistory={() => {
+                    document.querySelector('.page-options[open]')?.removeAttribute('open')
+                    void getPageHistory(page.id).then(versions => setPageHistory({ pageId: page.id, versions }),
+                      () => setFileError('Не удалось открыть историю этой страницы.'))
+                  }}
                   exportPage={() => {
                     document.querySelector('.page-options[open]')?.removeAttribute('open')
                     setExportOpen(true)
@@ -1230,24 +1248,19 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
       <main className={'content' + (page?.fullWidth ? ' content-wide' : '') + (page?.smallText ? ' content-small' : '') + (page?.cover ? ' has-page-cover' : '')} data-page-font={page?.font}>
         {restoringSession && <p className="restore-banner" role="status">Облако долго отвечает. Пока открыты заметки с этого устройства.</p>}
         {switching && <p className="restore-banner" role="status">Переключаем пространство…</p>}
-        {pendingSpace && pendingSpace !== spaceId && <div className="notice" role="status">
-          <span>Правки в предыдущем пространстве сохранены только в этом браузере.</span>
-          <button type="button" className="button secondary small" disabled={switching} onClick={() => void goToSpace(pendingSpace)}>Вернуться и синхронизировать</button>
-          <button type="button" className="button ghost small" aria-label="Скрыть сообщение" onClick={clearPendingSpace}><X size={15}/></button>
-        </div>}
         {copy && <p className="restore-banner">Локальная копия · изменения сохраняются в этом браузере</p>}
-        {!!recentTrash.length && <div className="notice trash-notice" role="status">
+        {!!recentTrash.length && <div className="trash-toast" role="status">
           <span>{recentTrash.length === 1 ? 'Перемещено в корзину' : 'Перемещено в корзину · ' + recentTrash.length}</span>
           <button type="button" className="button secondary small" onClick={() => restoreFromTrash(recentTrash)}>Отменить</button>
           <button type="button" className="icon-button" aria-label="Скрыть уведомление о корзине" onClick={() => setRecentTrash([])}><X size={15}/></button>
         </div>}
-        {pageNotice && <div className="notice" role="status"><span>{pageNotice}</span>
-          <button className="button secondary small" onClick={() => setPageNotice('')}>Закрыть</button></div>}
         {(error || fileError) && <div className="notice" role="alert"><span>{fileError || error}</span>
           <button className="button secondary small" onClick={() => fileError ? setFileError('') : retry()}>{fileError ? 'Закрыть' : 'Повторить'}</button></div>}
         {recovered && <div className="notice" role="status">
           <span>Заметки объединены. Исходная версия с этого устройства сохранена в резервной копии.</span>
-          <button className="button secondary small" onClick={() => exportWorkspace(recovered)}>Скачать копию</button>
+          {isLocalScope(scope)
+            ? <button className="button secondary small" onClick={() => setBackupOpen(true)}>Открыть черновики</button>
+            : <button className="button secondary small" onClick={() => exportWorkspace(recovered)}>Скачать копию</button>}
           <button className="icon-button" aria-label="Скрыть сообщение" onClick={dismissRecovery}><X size={15}/></button>
         </div>}
         {!page && status === 'loading' && <Startup compact />}
@@ -1332,16 +1345,28 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingSpace, clearPending
         setLinkDatabase(null)
         linkDatabase.insert(database.id)
       }} />}
-    {backupOpen && data && <BackupDialog scope={scope} spaceId={spaceId} workspace={data} close={() => setBackupOpen(false)} />}
+    {pageHistory && page?.id === pageHistory.pageId && <PageHistoryDialog key={page.id} page={page}
+      versions={pageHistory.versions} close={() => setPageHistory(undefined)}
+      restore={(expected, entry, blockIds, properties) => applyPageHistory(expected, workspace => editWorkspacePage(workspace, expected.id, current => {
+        const { page: restored, skipped } = restorePageHistory(current, entry, blockIds, properties)
+        return skipped.length ? current : restored
+      }))} />}
+    {backupOpen && data && <BackupDialog scope={scope} spaceId={spaceId} workspace={data} close={() => setBackupOpen(false)}
+      readRecovery={readRecovery} settle={async () => (await settle(true)) !== 'failed'} />}
     {notesImportOpen && <NotesImportDialog scope={scope} close={() => setNotesImportOpen(false)}
       merge={(archive, first, missing) => {
         change(current => ({ ...current, pages: [...current.pages, ...archive.pages], databases: [...current.databases, ...archive.databases] }))
         openPage(first)
-        setPageNotice(missing ? 'Импорт завершён. Не найдено вложений: ' + missing + '.' : 'Импорт завершён.')
+        if (missing) setFileError('Импорт завершён. Не найдено вложений: ' + missing + '.')
       }}/> }
     {cloudDialog && <CloudDialog session={session} status={status} sync={retry} syncError={error} readRecovery={readRecovery} settle={async () => (await settle()) !== 'failed'} close={() => setCloudDialog(false)} />}
     {updates.notes && <UpdateNotes release={updates.notes} close={() => updates.setNotes(null)} />}
   </div>
+}
+
+function BackgroundSpaceSync({ scope, id }: { scope: string; id: string }) {
+  useWorkspace(scope, id, true)
+  return null
 }
 
 export function App() {
@@ -1355,16 +1380,43 @@ export function App() {
   const [ready, setReady] = useState(!cloud)
   const [localWhileRestoring, setLocalWhileRestoring] = useState(false)
   const [spaceId, setSpaceId] = useState(spaceFromUrl)
-  const [pendingSpace, setPendingSpace] = useState<string>()
-  const clearPendingSpace = useCallback(() => setPendingSpace(undefined), [])
-  useEffect(() => { clearPendingSpace(); clearDriveAccess() }, [session?.user.id, clearPendingSpace])
+  const cloudScope = session?.user.id
+  const [syncQueue, setSyncQueue] = useState<{ scope: string; ids: string[] }>()
+  useEffect(() => { clearDriveAccess() }, [cloudScope])
+  useEffect(() => {
+    if (!cloudScope) return
+    let generation = 0
+    const refresh = () => {
+      const reading = ++generation
+      void readPendingSyncSpaces(cloudScope).catch(() => []).then(persisted => {
+        if (reading !== generation) return
+        let legacy: string[] = []
+        try { legacy = readSyncQueue(localStorage, cloudScope) } catch { /* Browser storage can be restricted. */ }
+        const ids = [...new Set([...persisted, ...legacy])].sort()
+        setSyncQueue(previous => previous?.scope === cloudScope && previous.ids.length === ids.length &&
+          previous.ids.every((id, index) => id === ids[index]) ? previous : { scope: cloudScope, ids })
+      })
+    }
+    const changed = (event: StorageEvent) => { if (!event.key || event.key === syncQueueKey(cloudScope)) refresh() }
+    refresh()
+    window.addEventListener(syncQueueEvent, refresh)
+    window.addEventListener('storage', changed)
+    window.addEventListener('focus', refresh)
+    window.addEventListener('online', refresh)
+    return () => {
+      generation++
+      window.removeEventListener(syncQueueEvent, refresh)
+      window.removeEventListener('storage', changed)
+      window.removeEventListener('focus', refresh)
+      window.removeEventListener('online', refresh)
+    }
+  }, [cloudScope])
   useEffect(() => {
     const followSpace = () => setSpaceId(spaceFromUrl())
     window.addEventListener('popstate', followSpace)
     return () => window.removeEventListener('popstate', followSpace)
   }, [])
-  function switchSpace(id: string, pending?: string) {
-    if (pending) setPendingSpace(pending)
+  function switchSpace(id: string) {
     history.pushState(null, '', spaceUrl(id))
     setSpaceId(id)
   }
@@ -1389,7 +1441,11 @@ export function App() {
   if (!ready && !copy && !localWhileRestoring) return <Startup />
   const scope = copy ?? session?.user.id ?? 'local'
   const activeSpace = copy || !ready ? MAIN_SPACE : spaceId
-  return <PageExports key={scope}><MediaScope.Provider value={scope}><WorkspaceView key={workspaceKey(scope, activeSpace)} scope={scope} spaceId={activeSpace} switchSpace={switchSpace} pendingSpace={pendingSpace} clearPendingSpace={clearPendingSpace} session={isCopyScope(scope) ? null : session} restoringSession={!ready && !copy} theme={theme} toggleTheme={() => {
+  const pending = ready && !copy && cloudScope && syncQueue?.scope === cloudScope ? syncQueue.ids.filter(id => id !== activeSpace) : []
+  return <PageExports key={scope}><MediaScope.Provider value={scope}>
+    {pending.map(id => <BackgroundSpaceSync key={workspaceKey(scope, id)} scope={scope} id={id} />)}
+    <WorkspaceView key={workspaceKey(scope, activeSpace)} scope={scope} spaceId={activeSpace} switchSpace={switchSpace}
+      pendingCount={pending.length} session={isCopyScope(scope) ? null : session} restoringSession={!ready && !copy} theme={theme} toggleTheme={() => {
     const next = theme === 'dark' ? 'light' : 'dark'
     setTheme(next)
     localStorage.setItem('listva-theme', next)

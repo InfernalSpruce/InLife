@@ -10,10 +10,18 @@ const images: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
   gif: 'image/gif', avif: 'image/avif', svg: 'image/svg+xml', bmp: 'image/bmp',
 }
+const mediaTypes: Record<string, string> = {
+  ...images, pdf: 'application/pdf', txt: 'text/plain', zip: 'application/zip',
+  mp3: 'audio/mpeg', wav: 'audio/wav', mp4: 'video/mp4', webm: 'video/webm',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+}
 const extension = (path: string) => path.split('.').at(-1)?.toLowerCase() ?? ''
 const leaf = (path: string) => path.split('/').at(-1) ?? path
 const parent = (path: string) => path.slice(0, path.lastIndexOf('/') + 1)
 const stem = (path: string) => leaf(path).replace(/\.[^.]+$/, '')
+const packedPath = (path: string) => /(?:^|\/)Вложения\//i.test(path)
+const attachmentName = (path: string) => packedPath(path) ? leaf(path).replace(/^\d+\s+—\s+/, '') : leaf(path)
 function safePath(value: string) {
   const clean = value.replaceAll('\\', '/')
   const parts: string[] = []
@@ -46,18 +54,36 @@ function csvDelimiter(text: string) {
   return delimiters[frequencies.indexOf(Math.max(...frequencies))]
 }
 
+function csvText(bytes: Uint8Array) {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le', { fatal: true }).decode(bytes)
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be', { fatal: true }).decode(bytes)
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+  catch { return new TextDecoder('windows-1251').decode(bytes) }
+}
+
+function csvNumberCanRoundTrip(value: string) {
+  if (!/^-?(?:0|[1-9]\d*)(?:[.,]\d+)?$/.test(value)) return false
+  const plain = value.replace(',', '.').replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')
+  const numeric = Number(plain)
+  return String(numeric) === plain && (!Number.isInteger(numeric) || Number.isSafeInteger(numeric))
+}
+
 export function parseCsv(contents: string) {
-  const input = contents.replace(/^\uFEFF/, '')
-  const separator = csvDelimiter(input)
+  const clean = contents.replace(/^\uFEFF/, '').replace(/^(?: *(?:\r\n|\r|\n))+/, '')
+  const excelSeparator = /^sep=([,;\t])(?:\r\n|\r|\n)/i.exec(clean)
+  const input = excelSeparator ? clean.slice(excelSeparator[0].length) : clean
+  const separator = excelSeparator?.[1] ?? csvDelimiter(input)
   const rows: string[][] = []
   let row: string[] = []
   let value = ''
   let quoted = false
+  let explicitCell = false
   function endRow() {
     row.push(value)
-    if (row.some(Boolean)) rows.push(row)
+    if (explicitCell || row.some(Boolean)) rows.push(row)
     row = []
     value = ''
+    explicitCell = false
   }
   for (let index = 0; index < input.length; index++) {
     const char = input[index]
@@ -65,20 +91,30 @@ export function parseCsv(contents: string) {
       if (char !== '"') value += char
       else if (input[index + 1] === '"') { value += '"'; index++ }
       else quoted = false
-    } else if (char === '"' && !value) quoted = true
-    else if (char === separator) { row.push(value); value = '' }
+    } else if (char === '"' && !value) { quoted = true; explicitCell = true }
+    else if (char === separator) { row.push(value); value = ''; explicitCell = true }
     else if (char === '\n' || char === '\r') {
       endRow()
       if (char === '\r' && input[index + 1] === '\n') index++
     } else value += char
   }
   if (quoted) throw new Error('В CSV есть незакрытая кавычка.')
-  if (value || row.length) endRow()
+  if (explicitCell || value || row.length) endRow()
   return rows
 }
 
 async function unpack(input: File[]) {
   const entries = new Map<string, Uint8Array>()
+  function add(path: string, bytes: Uint8Array) {
+    const existing = entries.get(path)
+    if (existing) {
+      if (existing.length !== bytes.length || !existing.every((byte, index) => byte === bytes[index])) {
+        throw new Error('В импорте есть разные файлы с одним путём: ' + path + '. Переименуйте один из них или разместите файлы в разных папках.')
+      }
+      return
+    }
+    entries.set(path, bytes)
+  }
   let limit = 0
   let count = 0
   for (const file of input) {
@@ -86,9 +122,14 @@ async function unpack(input: File[]) {
     const bytes = new Uint8Array(await file.arrayBuffer())
     if (file.name.toLowerCase().endsWith('.zip')) {
       let oversized = false
+      let duplicate: string | undefined
+      const paths = new Set<string>()
       const result = await new Promise<Record<string, Uint8Array>>((resolve, reject) => {
         unzip(bytes, { filter: item => {
-          if (item.name.endsWith('/') || !safePath(item.name)) return false
+          const path = safePath(item.name)
+          if (item.name.endsWith('/') || !path) return false
+          if (paths.has(path)) { duplicate ??= path; return false }
+          paths.add(path)
           limit += item.originalSize
           count++
           if (item.originalSize > 20 * MiB) oversized = true
@@ -96,11 +137,12 @@ async function unpack(input: File[]) {
         } }, (error, files) => error ? reject(error) : resolve(files))
       })
       if (oversized) throw new Error('В архиве есть файл больше 20 МБ.')
-      for (const [path, data] of Object.entries(result)) entries.set(safePath(path)!, data)
+      if (duplicate) throw new Error('В архиве есть дубликат пути: ' + duplicate + '.')
+      for (const [path, data] of Object.entries(result)) add(safePath(path)!, data)
     } else {
       limit += file.size
       count++
-      if (file.size <= 20 * MiB) entries.set(safePath(file.name) ?? file.name, bytes)
+      if (file.size <= 20 * MiB) add(safePath(file.name) ?? file.name, bytes)
       else throw new Error('Отдельный файл не может быть больше 20 МБ.')
     }
     if (count > 4000 || limit > 200 * MiB) throw new Error('Слишком много файлов или слишком большой архив после распаковки.')
@@ -115,9 +157,15 @@ export async function importNotes(input: File[], scope: string) {
   if (source.length > 200) throw new Error('За один импорт поддерживается до 200 документов.')
   const model: Workspace = { schema: 1, pages: [], databases: [] }
   const pages = new Map(source.map(([path]) => [path, createPage(null, stem(path).replace(/^\d+\s+—\s+/, ''))]))
+  const markdownParents = new Map<string, string>()
+  for (const [path, page] of pages) if (/\.(md|markdown)$/i.test(path)) {
+    const key = path.replace(/\.(md|markdown)$/i, '')
+    if (!markdownParents.has(key) || path.endsWith('.md')) markdownParents.set(key, page.id)
+  }
   const uploads = new Map<string, Promise<string>>()
   const missing = new Set<string>()
-  const editor = BlockNoteEditor.create({ schema: editorSchema })
+  const createMarkdownEditor = () => BlockNoteEditor.create({ schema: editorSchema })
+  let editor: ReturnType<typeof createMarkdownEditor> | undefined
   function relative(from: string, value: string) {
     try { return safePath(parent(from) + decodeURIComponent(value.trim())) } catch { return undefined }
   }
@@ -125,10 +173,23 @@ export async function importNotes(input: File[], scope: string) {
     if (/^https?:\/\//i.test(value)) return externalUrl(value)
     const path = relative(from, value)
     const bytes = path && entries.get(path)
-    const mime = path && images[extension(path)]
-    if (!path || !bytes || (imageOnly && !mime)) { missing.add(value); return undefined }
-    if (!uploads.has(path)) uploads.set(path, uploadFile(scope, new File([new Uint8Array(bytes)], leaf(path), { type: mime || 'application/octet-stream' })))
+    const ext = path ? extension(path) : ''
+    if (!path || !bytes || (imageOnly && !Object.hasOwn(images, ext))) { missing.add(value); return undefined }
+    const mime = Object.hasOwn(mediaTypes, ext) ? mediaTypes[ext] : 'application/octet-stream'
+    if (!uploads.has(path)) uploads.set(path, uploadFile(scope, new File([new Uint8Array(bytes)], attachmentName(path), { type: mime })))
     return uploads.get(path)
+  }
+  type Inline = Extract<NoteBlock['content'], unknown[]>
+  function markdownInline(parts: Inline, path: string) {
+    return parts.flatMap<Inline[number]>(part => {
+      if (typeof part !== 'object' || part === null || part.type !== 'link') return [part]
+      const href = externalUrl(part.href)
+      if (href) return [{ ...part, href }]
+      const source = part.href.split(/[?#]/, 1)[0]
+      const local = source && relative(path, source)
+      const page = local ? pages.get(local) : undefined
+      return page ? [{ type: 'listvaPageLink', props: { pageId: page.id }, content: part.content }] : part.content
+    })
   }
   async function markdownBlocks(blocks: NoteBlock[], path: string): Promise<NoteBlock[]> {
     const result: NoteBlock[] = []
@@ -143,32 +204,52 @@ export async function importNotes(input: File[], scope: string) {
         }
         block.props = { ...block.props, url }
       }
-      if (Array.isArray(block.content)) {
-        const clean = block.content.flatMap<unknown>(part => {
-          if (typeof part !== 'object' || part.type !== 'link') return [part]
-          const internal = relative(path, part.href)
-          const page = internal ? pages.get(internal) : undefined
-          if (page) return [{ type: 'listvaPageLink', props: { pageId: page.id }, content: part.content }]
-          const href = externalUrl(part.href)
-          return href ? [{ ...part, href }] : part.content
-        })
-        result.push({ ...block, content: clean } as NoteBlock)
-      } else result.push(block)
+      const raw = block.content
+      const only = block.type === 'paragraph' && Array.isArray(raw) && raw.length === 1 ? raw[0] : undefined
+      if (only && typeof only === 'object' && only.type === 'link') {
+        const source = only.href.split(/[?#]/, 1)[0]
+        const local = source && relative(path, source)
+        if (local && entries.has(local) && !pages.has(local) && (packedPath(local) || Object.hasOwn(mediaTypes, extension(local)))) {
+          const url = await attachment(path, source)
+          if (url) {
+            const { content: _content, props: _props, ...rest } = block
+            const label = (typeof only.content === 'string' ? only.content : only.content.map(part => part.text).join('')).trim()
+            result.push({ ...rest, type: 'file', props: { url, name: label || attachmentName(local) } })
+            continue
+          }
+        }
+      }
+      if (Array.isArray(raw)) block.content = markdownInline(raw, path)
+      else if (raw && typeof raw === 'object' && raw.type === 'tableContent') {
+        block.content = { ...raw, rows: raw.rows.map(row => ({ ...row, cells: row.cells.map(cell => {
+          if (typeof cell === 'object' && !Array.isArray(cell)) {
+            return { ...cell, content: markdownInline(Array.isArray(cell.content) ? cell.content : cell.content ? [cell.content] : [], path) }
+          }
+          return { type: 'tableCell', content: markdownInline(Array.isArray(cell) ? cell : [cell], path) }
+        }) })) }
+      }
+      result.push(block)
     }
     return result
   }
   for (const [path, bytes] of source) {
     const page = pages.get(path)!
     const directory = parent(path).slice(0, -1)
-    page.parentId = pages.get(directory + '.md')?.id ?? null
-    if (bytes.length > (/\.csv$/i.test(path) ? 10 : 2) * MiB) throw new Error('Слишком большой текстовый документ: ' + leaf(path))
-    const text = strFromU8(bytes).replace(/^\uFEFF/, '')
-    if (!/\.csv$/i.test(path)) {
-      const blocks = await markdownBlocks(editor.tryParseMarkdownToBlocks(text), path)
+    page.parentId = markdownParents.get(directory) ?? null
+    const isCsv = /\.csv$/i.test(path)
+    if (bytes.length > (isCsv ? 10 : 2) * MiB) throw new Error('Слишком большой текстовый документ: ' + leaf(path))
+    const text = isCsv ? csvText(bytes) : strFromU8(bytes).replace(/^\uFEFF/, '')
+    if (!isCsv) {
+      const blocks = await markdownBlocks((editor ??= createMarkdownEditor()).tryParseMarkdownToBlocks(text), path)
       const first = blocks[0]
       if (first?.type === 'heading' && first.props?.level === 1 && Array.isArray(first.content)) {
-        const title = first.content.map(part => typeof part === 'string' ? part : 'text' in part ? part.text : '').join('').trim()
-        if (title) { page.title = title; blocks.shift() }
+        const title = first.content.map(part => typeof part === 'string' ? part : 'text' in part ? part.text
+          : 'content' in part && Array.isArray(part.content) ? part.content.map(item => item.text).join('') : '').join('').trim()
+        if (title) {
+          page.title = title
+          const plain = first.content.every(part => typeof part === 'string' || part.type === 'text' && !Object.keys(part.styles).length)
+          if (plain && !first.children?.length) blocks.shift()
+        }
       }
       page.blocks = blocks.length ? blocks : [{ type: 'paragraph' }]
     } else {
@@ -179,20 +260,21 @@ export async function importNotes(input: File[], scope: string) {
       const fields: Field[] = []
       const numbered = /^(?:число|сумма|цена|стоимость|количество|number|amount|price|quantity|total)$/i
       const refs = (value: string) => value.split(/\r?\n/).map(x => x.trim()).filter(Boolean)
-      function imageCell(path: string, value: string) {
+      function fileCell(path: string, value: string) {
         const values = refs(value)
         return values.length > 0 && values.every(value => {
           const key = relative(path, value)
           const url = externalUrl(value)
           const urlPath = url && /^https?:/.test(url) ? new URL(url).pathname : undefined
-          return !!(key && entries.has(key) && images[extension(key)] || urlPath && images[extension(urlPath)])
+          return !!(key && entries.has(key) && (packedPath(key) || Object.hasOwn(mediaTypes, extension(key))) ||
+            urlPath && Object.hasOwn(images, extension(urlPath)))
         })
       }
       for (let column = 1; column < width; column++) {
         const name = headers[column]?.trim() || 'Столбец ' + (column + 1)
         const values = records.map(row => row[column]?.trim()).filter(Boolean)
-        const kind = values.length && values.every(value => imageCell(path, value)) ? 'files'
-          : values.length && numbered.test(name) && values.every(value => /^-?\d+(?:[.,]\d+)?$/.test(value)) ? 'number' : 'text'
+        const kind = values.length && values.every(value => fileCell(path, value)) ? 'files'
+          : values.length && numbered.test(name) && values.every(csvNumberCanRoundTrip) ? 'number' : 'text'
         fields.push({ id: crypto.randomUUID(), name, kind })
       }
       const database: Database = { id: crypto.randomUUID(), name: page.title, titleFieldName: headers[0].trim() || 'Название',
@@ -206,8 +288,8 @@ export async function importNotes(input: File[], scope: string) {
           if (field.kind === 'files') {
             const files: string[] = []
             for (const ref of refs(value)) {
-              const address = await attachment(path, ref, true)
-              if (address) files.push(JSON.stringify({ source: address, name: leaf(ref) }))
+              const address = await attachment(path, ref)
+              if (address) files.push(JSON.stringify({ source: address, name: attachmentName(relative(path, ref) ?? ref) }))
             }
             cells[field.id] = files
           } else cells[field.id] = field.kind === 'number' ? Number(value.replace(',', '.')) : value

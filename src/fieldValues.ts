@@ -1,6 +1,8 @@
-import { titleOf, type Cell, type Database, type Field, type Page, type Row } from './model'
+import { partialBuildinRelationKey, titleOf, type Cell, type Database, type Field, type Page, type Row } from './model'
 
-export type FieldContext = { row: Row; page?: Page; fields: Field[]; databases: Database[]; pages: Map<string, Page>; scope: string; open?: () => void }
+import { sameBuildinProperty } from './buildinIds'
+
+export type FieldContext = { row: Row; page?: Page; fields: Field[]; databases: Database[]; pages: Map<string, Page>; scope: string; open?: () => void; allowImportedSnapshot?: boolean }
 
 const rowIndexes = new WeakMap<Row[], Map<string, Row[]>>()
 const recordDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
@@ -80,32 +82,83 @@ function arithmetic(expression: string, context: FieldContext) {
   return index === tokens.length && Number.isFinite(result) ? Number(result.toPrecision(12)) : undefined
 }
 
-export function recordFieldValue(field: Field, context: FieldContext): Cell | undefined {
+export function recordFieldValue(field: Field, context: FieldContext, stack = new Map<Row, Set<Field>>()): Cell | undefined {
   const { row, page, fields, databases } = context
   switch (field.kind) {
     case 'id': return row.id
     case 'created-at': return page?.createdAt ?? row.cells[field.id]
-    case 'created-by': return page?.createdBy
+    case 'created-by': return page?.createdBy ?? row.cells[field.id]
     case 'edited-at': return page?.editedAt ?? row.cells[field.id]
-    case 'edited-by': return page?.editedBy
+    case 'edited-by': return page?.editedBy ?? row.cells[field.id]
     case 'formula': return arithmetic(field.expression ?? '', context)
     case 'rollup': {
-      const relation = fields.find(item => item.id === field.relationId && item.kind === 'relation')
+      const operation = field.rollupOperation ?? (field.rollupFieldId ? 'sum' : 'count')
+      const snapshot = field.importedRollup && context.allowImportedSnapshot !== false ? row.cells[field.id] : undefined
+      if (operation === 'snapshot' || stack.get(row)?.has(field) || stack.size >= 32) return snapshot
+      const propertyMatches = (id: string, expected?: string) =>
+        id === expected || field.importedRollup && sameBuildinProperty(id, expected)
+      const relation = fields.find(item => item.kind === 'relation' && propertyMatches(item.id, field.relationId))
       const target = databases.find(item => item.id === relation?.targetDatabaseId)
-      if (!relation || !target) return
-      const value = row.cells[relation.id]
-      const ids = new Set(Array.isArray(value) ? value : [])
-      if (!ids.size) return 0
+      if (!relation || !target) return snapshot
+      const relationValue = row.cells[relation.id]
+      const partial = row.cells[partialBuildinRelationKey(relation.id)]
+      if (typeof partial === 'string' && partial === JSON.stringify(relationValue)) return snapshot
+      const targetField = target.fields.find(item => propertyMatches(item.id, field.rollupFieldId))
+      const titleField = field.rollupFieldId === 'title' || (!!target.sourceTitleFieldId && propertyMatches(target.sourceTitleFieldId, field.rollupFieldId))
+      if (operation !== 'count' && !targetField && !titleField) return snapshot
+      const ids = new Set(Array.isArray(relationValue) ? relationValue : [])
       const index = rowsByPage(target.rows)
-      let total = 0
-      for (const id of ids) {
-        if (!context.pages.has(id)) continue
-        for (const row of index.get(id) ?? []) {
-          const value = field.rollupFieldId ? row.cells[field.rollupFieldId] : 1
-          if (typeof value === 'number') total += value
+      const values: Cell[] = []
+      let count = 0
+      const active = stack.get(row) ?? new Set<Field>()
+      active.add(field)
+      stack.set(row, active)
+      try {
+        for (const id of ids) {
+          const linked = context.pages.get(id)
+          const targetRows = index.get(id)
+          if (!linked || linked.trashed || !targetRows?.length) {
+            if (field.importedRollup) return snapshot
+            continue
+          }
+          count += targetRows.length
+          if (operation === 'count') continue
+          for (const targetRow of targetRows) {
+            const value = targetField ? recordFieldValue(targetField, { ...context, row: targetRow, page: linked, fields: target.fields }, stack) : linked.title
+            if (value !== undefined && value !== '' && (!Array.isArray(value) || value.length)) values.push(value)
+            else if (targetField?.kind === 'rollup') return snapshot
+          }
         }
+      } finally {
+        active.delete(field)
+        if (!active.size) stack.delete(row)
       }
-      return total
+      if (operation === 'count') return count
+      if (operation === 'filled') return values.length
+      if (operation === 'values' || operation === 'unique') {
+        const raw = values.flatMap(value => Array.isArray(value) ? value : [String(value)])
+        const labels = operation === 'unique' ? [...new Set(raw)] : raw
+        if (targetField?.kind === 'files') return labels.map(value => decodeFile(value).name)
+        if (targetField?.kind === 'relation') return labels.flatMap(id => {
+          const linked = context.pages.get(id)
+          return linked && !linked.trashed ? [titleOf(linked)] : []
+        })
+        return labels
+      }
+      if (operation === 'earliest' || operation === 'latest') {
+        if (!values.length) return undefined
+        const dates = values.flatMap(value => typeof value === 'string' && Number.isFinite(Date.parse(value.split('|')[0]))
+          ? [{ value, time: Date.parse(value.split('|')[0]) }] : [])
+        return dates.reduce<typeof dates[number] | undefined>((best, date) =>
+          !best || (operation === 'earliest' ? date.time < best.time : date.time > best.time) ? date : best, undefined)?.value ?? snapshot
+      }
+      let total = 0, numberCount = 0, min = Infinity, max = -Infinity
+      for (const value of values) if (typeof value === 'number' && Number.isFinite(value)) {
+        total += value; numberCount++; min = Math.min(min, value); max = Math.max(max, value)
+      }
+      if (operation === 'sum') return numberCount || !values.length ? total : snapshot
+      if (!numberCount) return values.length ? snapshot : undefined
+      return operation === 'average' ? total / numberCount : operation === 'min' ? min : max
     }
     default: return row.cells[field.id]
   }
@@ -130,7 +183,9 @@ export function fieldDisplayValue(field: Field, context: FieldContext) {
 export function decodeFile(value: string) {
   try {
     const file = JSON.parse(value)
-    if (typeof file.name === 'string' && typeof file.source === 'string') return { name: file.name, source: file.source } as { name: string; source: string }
+    if (typeof file.name === 'string' && typeof file.source === 'string') {
+      return { name: file.name, source: file.source, referenceOnly: file.referenceOnly === true } as { name: string; source: string; referenceOnly?: boolean }
+    }
   } catch { /* Older imports store a URL without metadata. */ }
   return { name: value, source: value }
 }

@@ -1,5 +1,5 @@
 import { titleOf, type Database, type Page } from './model'
-import { fieldDisplayValue } from './fieldValues'
+import { computedKinds, fieldDisplayValue } from './fieldValues'
 
 type BlockPath = number[]
 type Passage = { text: string; normalized: string; block?: BlockPath }
@@ -12,10 +12,30 @@ export type SearchHit = {
   rank: number
 }
 
-export const normalizeSearch = (text: string) => text.toLocaleLowerCase('ru').replaceAll('ё', 'е')
+export const normalizeSearch = (text: string) => text.normalize('NFC').toLocaleLowerCase('ru').replaceAll('ё', 'е')
+const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('ru', { granularity: 'grapheme' }) : undefined
 const passage = (text: string, block?: BlockPath): Passage => {
   const clean = text.replace(/\s+/gu, ' ').trim()
   return { text: clean, normalized: normalizeSearch(clean), block }
+}
+function originalSpan(part: Passage, start: number, length: number) {
+  if (part.text.length === part.normalized.length && part.text.normalize('NFC') === part.text) return [start, start + length] as const
+  const segments = segmenter ? Array.from(segmenter.segment(part.text), item => item.segment)
+    : part.text.match(/\P{Mark}\p{Mark}*|\p{Mark}+/gu) ?? []
+  let original = 0, normalized = 0
+  let first = 0
+  for (const char of segments) {
+    const next = normalized + normalizeSearch(char).length
+    if (normalized <= start && start < next) first = original
+    original += char.length
+    if (next >= start + length) return [first, original] as const
+    normalized = next
+  }
+  return [first, original] as const
+}
+function splitsSurrogate(text: string, index: number) {
+  const high = text.charCodeAt(index - 1), low = text.charCodeAt(index)
+  return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff
 }
 const blockCache = new WeakMap<Page['blocks'], Passage[]>()
 
@@ -59,10 +79,12 @@ function passagesFor(blocks: Page['blocks']): Passage[] {
 
 type RecordIndex = Map<string, { databases: Set<string>; passages: Passage[] }>
 const indexes = new WeakMap<Database[], WeakMap<Page[], RecordIndex>>()
+const titleIndexes = new WeakMap<Database[], WeakMap<Page[], RecordIndex>>()
 
-function recordsFor(pages: Page[], databases: Database[]) {
-  let byPages = indexes.get(databases)
-  if (!byPages) indexes.set(databases, byPages = new WeakMap())
+function recordsFor(pages: Page[], databases: Database[], includeProperties: boolean) {
+  const index = includeProperties ? indexes : titleIndexes
+  let byPages = index.get(databases)
+  if (!byPages) index.set(databases, byPages = new WeakMap())
   const cached = byPages.get(pages)
   if (cached) return cached
   const byPage = new Map(pages.map(page => [page.id, page]))
@@ -74,9 +96,10 @@ function recordsFor(pages: Page[], databases: Database[]) {
       let record = records.get(row.pageId)
       if (!record) records.set(row.pageId, record = { databases: new Set(), passages: [] })
       record.databases.add(database.name)
+      if (!includeProperties) continue
       const context = { row, page, fields: database.fields, databases, pages: byPage, scope: '' }
       for (const field of database.fields) {
-        const cell = field.kind === 'relation' || field.kind === 'files'
+        const cell = field.kind === 'relation' || field.kind === 'files' || computedKinds.has(field.kind)
           ? fieldDisplayValue(field, context) : row.cells[field.id]
         if (typeof cell === 'boolean' || cell == null || cell === '' || Array.isArray(cell) && !cell.length) continue
         record.passages.push(passage(field.name + ' · ' + (Array.isArray(cell) ? cell.join(', ') : cell)))
@@ -91,7 +114,7 @@ export function searchWorkspace(pages: Page[], databases: Database[], query: str
   const phrase = normalizeSearch(query.trim().replace(/\s+/gu, ' '))
   if (!phrase) return []
   const terms = [...new Set(phrase.split(' '))]
-  const records = recordsFor(pages, databases)
+  const records = recordsFor(pages, databases, mode !== 'titles')
   const results: SearchHit[] = []
   for (const page of pages) {
     const title = normalizeSearch(titleOf(page))
@@ -114,14 +137,16 @@ export function searchWorkspace(pages: Page[], databases: Database[], query: str
     const hit: SearchHit = { page, rank, databases: record && [...record.databases].filter(Boolean) }
     if (best) {
       const match = best.normalized.includes(phrase) ? phrase : terms.find(term => best?.normalized.includes(term))!
-      const index = best.normalized.indexOf(match)
-      const start = Math.max(0, index - 30)
-      const end = Math.min(best.text.length, index + match.length + 55)
+      const [index, stop] = originalSpan(best, best.normalized.indexOf(match), match.length)
+      let start = Math.max(0, index - 30)
+      let end = Math.min(best.text.length, stop + 55)
+      if (splitsSurrogate(best.text, start)) start--
+      if (splitsSurrogate(best.text, end)) end++
       hit.block = rank < 4 ? undefined : best.block
       hit.snippet = {
         before: (start ? '…' : '') + best.text.slice(start, index),
-        match: best.text.slice(index, index + match.length),
-        after: best.text.slice(index + match.length, end) + (end < best.text.length ? '…' : ''),
+        match: best.text.slice(index, stop),
+        after: best.text.slice(stop, end) + (end < best.text.length ? '…' : ''),
       }
     }
     results.push(hit)

@@ -18,6 +18,11 @@ internal sealed class InLifeWindow : Form
     private static readonly string Bundle = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "site");
     private static readonly bool Offline = File.Exists(Path.Combine(Bundle, "index.html"));
     private static readonly Uri Home = Offline ? new Uri("https://inlife.example/") : RemoteHome;
+#if INLIFE_LOCAL_PREVIEW
+    private static readonly bool Preview = true;
+#else
+    private static readonly bool Preview = false;
+#endif
     private static readonly HttpClient updates = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
     private static readonly Regex EntryAsset = new Regex("/assets/index-[A-Za-z0-9_-]+[.]js");
     private readonly Timer timer = new Timer { Interval = 120000 };
@@ -52,10 +57,11 @@ internal sealed class InLifeWindow : Form
             catch { return 2; }
         }
 
+        if (args.Length == 1 && args[0] == "--check-preview") return Preview && Offline ? 0 : 2;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         var smoke = args.Length == 1 && args[0] == "--smoke";
-        if (!smoke && Offline && PortableUpdate.LaunchCurrent()) return 0;
+        if (!smoke && Offline && !Preview && PortableUpdate.LaunchCurrent()) return 0;
         using (var app = new InLifeWindow(smoke))
             Application.Run(app);
         return smoke ? Environment.ExitCode : 0;
@@ -77,7 +83,7 @@ internal sealed class InLifeWindow : Form
             ShowInTaskbar = false;
             Environment.ExitCode = 3;
         }
-        Text = "InLife";
+        Text = Preview ? "InLife (Local Preview)" : "InLife";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleDimensions = new SizeF(96, 96);
@@ -105,7 +111,7 @@ internal sealed class InLifeWindow : Form
         {
             try
             {
-                var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InLife", smoke ? "SmokeWebView2" : "WebView2");
+                var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InLife", smoke ? "SmokeWebView2" : Preview ? "AuditPreviewWebView2" : "WebView2");
                 var environment = await CoreWebView2Environment.CreateAsync(null, profile);
                 if (IsDisposed) return;
                 await web.EnsureCoreWebView2Async(environment);
@@ -119,7 +125,8 @@ internal sealed class InLifeWindow : Form
                     {
                         await web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
                             "window.inlifePortableUpdates = location.origin === 'https://inlife.example';" +
-                            "window.inlifeSupabaseUsage = window.inlifePortableUpdates;");
+                            "window.inlifeLocalPreview = " + (Preview ? "true" : "false") + ";" +
+                            "window.inlifeSupabaseUsage = window.inlifePortableUpdates && !window.inlifeLocalPreview;");
                         web.CoreWebView2.WebMessageReceived += ReceiveUpdate;
                     }
                     if (smoke)
@@ -207,6 +214,7 @@ internal sealed class InLifeWindow : Form
         var usage = Regex.Match(value, @"\Ainlife:supabase-usage:(connect|refresh):([a-z0-9]{20}):([a-f0-9-]{36}):([a-f0-9-]{36})\z");
         if (usage.Success)
         {
+            if (Preview) return;
             ShowSupabaseUsage(usage.Groups[2].Value, usage.Groups[3].Value, usage.Groups[4].Value, usage.Groups[1].Value == "connect");
             return;
         }
@@ -215,6 +223,7 @@ internal sealed class InLifeWindow : Form
             await ReceiveBuildin(value.Substring("inlife:buildin:".Length));
             return;
         }
+        if (Preview) return;
         if (value == "inlife:apply-update" && stagedUpdate != null)
         {
             try { PortableUpdate.Restart(stagedUpdate); Close(); }

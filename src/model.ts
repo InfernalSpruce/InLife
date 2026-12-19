@@ -11,6 +11,7 @@ export type Page = {
   coverPosition?: CoverPosition
   trashed?: boolean
   blocks: NoteBlock[]
+  buildinPartialPrefix?: number
   databaseIds: string[]
   favorite?: boolean
   fullWidth?: boolean
@@ -28,6 +29,7 @@ export type Page = {
 }
 export type FieldKind = 'text' | 'multi-select' | 'date' | 'number' | 'checkbox' | 'place' | 'select' | 'person' | 'files' | 'url' | 'email' | 'phone'
   | 'relation' | 'rollup' | 'formula' | 'button' | 'id' | 'created-at' | 'created-by' | 'edited-at' | 'edited-by'
+export type RollupOperation = 'count' | 'filled' | 'sum' | 'average' | 'min' | 'max' | 'earliest' | 'latest' | 'values' | 'unique' | 'snapshot'
 export type Field = {
   id: string; name: string; kind: FieldKind; icon?: string
   description?: string; placeholder?: string; wrapText?: boolean; defaultChecked?: boolean
@@ -35,9 +37,11 @@ export type Field = {
   buttonLabel?: string; fileType?: 'image' | 'audio' | 'video' | 'pdf'
   options?: string[]; optionColors?: Record<string, OptionColor>
   targetDatabaseId?: string; relationId?: string; rollupFieldId?: string; expression?: string
+  rollupOperation?: RollupOperation; importedRollup?: boolean
 }
 export type Cell = string | number | boolean | string[]
 export type Row = { id: string; pageId: string; parentRowId?: string; cells: Record<string, Cell> }
+export const partialBuildinRelationKey = (fieldId: string) => '!buildin-partial:' + fieldId
 export type ViewLayout = 'table' | 'board' | 'calendar' | 'list' | 'gallery' | 'chart' | 'dashboard' | 'timeline' | 'feed' | 'map' | 'form'
 export type FilterMode = 'all' | 'any'
 export type FilterOperator = 'contains' | 'not-contains' | 'starts' | 'ends' | 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'relative-date' | 'empty' | 'not-empty'
@@ -91,11 +95,11 @@ export type TableView = {
   sort?: { fieldId: string; direction: 'asc' | 'desc' }
 }
 export type RecordTemplate = { id: string; name: string; title: string; icon: string; cover?: string; coverPosition?: CoverPosition; blocks: Page['blocks']; cells: Record<string, Cell> }
-export type Database = { id: string; name: string; fields: Field[]; rows: Row[]; views?: TableView[]; titleIcon?: string; titleFieldName?: string; templates?: RecordTemplate[]; defaultTemplateId?: string }
+export type Database = { id: string; name: string; fields: Field[]; rows: Row[]; views?: TableView[]; titleIcon?: string; titleFieldName?: string; sourceTitleFieldId?: string; templates?: RecordTemplate[]; defaultTemplateId?: string }
 
 export const DEFAULT_TABLE_VIEW: TableView = { id: 'default', name: 'Таблица' }
 export type Workspace = { schema: 1; pages: Page[]; databases: Database[] }
-export type CachedWorkspace = { data: Workspace; revision: number | null; storageRevision?: number; dirty: boolean; cloudBase?: Workspace; cloudAttempt?: { id: string; snapshot: Omit<CachedWorkspace, 'cloudAttempt'> } }
+export type CachedWorkspace = { data: Workspace; revision: number | null; storageRevision?: number; dirty: boolean; localWriteId?: string; cloudBase?: Workspace; cloudAttempt?: { id: string; snapshot: Omit<CachedWorkspace, 'cloudAttempt'> } }
 
 export const HOME_ID = 'home'
 export const STATUS_OPTIONS = ['В процессе', 'Запланировано', 'Готово']

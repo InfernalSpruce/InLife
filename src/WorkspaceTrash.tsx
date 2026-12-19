@@ -1,18 +1,24 @@
 import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { RotateCcw, Search, X } from 'lucide-react'
+import { RotateCcw, Search, Trash2, X } from 'lucide-react'
 import { titleOf, type Page } from './model'
 import { Editor } from './Editor'
 import { itemIcon } from './IconPicker'
 import { PageCoverPreview } from './PageMedia'
 import { WorkspaceBoundary } from './Startup'
 
-export function WorkspaceTrash({ pages, restore, scope, theme, renderDatabase, renderProperties }: {
-  pages: Page[]; restore: (id: string) => void; scope: string; theme: 'light' | 'dark'
+export function WorkspaceTrash({ pages, restore, empty, scope, theme, renderDatabase, renderProperties }: {
+  pages: Page[]; restore: (id: string) => void; empty: (ids: string[]) => void; scope: string; theme: 'light' | 'dark'
   renderDatabase: (id: string, page: Page, index: Map<string, Page>) => ReactNode
   renderProperties: (page: Page, index: Map<string, Page>) => ReactNode
 }) {
   const [query, setQuery] = useState('')
+  const [confirmIds, setConfirmIds] = useState<string[]>([])
+  const emptyButton = useRef<HTMLButtonElement>(null)
+  const cancelEmptyButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (confirmIds.length) cancelEmptyButton.current?.focus()
+  }, [confirmIds])
   const [previewId, setPreviewId] = useState('')
   const [error, setError] = useState('')
   const modal = useRef<HTMLDialogElement>(null)
@@ -41,8 +47,26 @@ export function WorkspaceTrash({ pages, restore, scope, theme, renderDatabase, r
   const needle = query.trim().toLocaleLowerCase('ru')
   const results = trashed.filter(item => (item.title + ' ' + item.path).toLocaleLowerCase('ru').includes(needle))
   return <><section id="workspace-trash" ref={trash} popover="auto" className="popup workspace-popover workspace-trash-panel" aria-label="Корзина"
-    onBeforeToggle={event => { if (event.newState === 'open') setQuery('') }}>
-    <h2>Корзина</h2>
+    onBeforeToggle={event => {
+      if (event.newState === 'open') setQuery('')
+      setConfirmIds([])
+    }}>
+    <header className="trash-panel-heading">
+      <h2>Корзина</h2>
+      {!!trashed.length && !confirmIds.length && <button ref={emptyButton} type="button" className="button ghost small danger-text"
+        onClick={() => setConfirmIds(trashed.map(item => item.id))}><Trash2 size={15} aria-hidden="true"/> Очистить корзину</button>}
+    </header>
+    {!!confirmIds.length && <div className="trash-confirm">
+      <p role="alert">Страницы и записи из корзины, включая вложенные страницы, будут удалены без возможности восстановления.</p>
+      <div>
+        <button type="button" className="button secondary small" ref={cancelEmptyButton}
+          onClick={() => { setConfirmIds([]); requestAnimationFrame(() => emptyButton.current?.focus()) }}>Отмена</button>
+        <button type="button" className="button ghost small danger-text" onClick={() => {
+          empty(confirmIds)
+          setConfirmIds([])
+        }}>Удалить навсегда</button>
+      </div>
+    </div>}
     {!!trashed.length && <label className="trash-search"><Search size={16} aria-hidden="true"/>
       <input type="search" value={query} aria-label="Поиск в корзине" placeholder="Поиск в корзине"
         onChange={event => setQuery(event.currentTarget.value)}/>

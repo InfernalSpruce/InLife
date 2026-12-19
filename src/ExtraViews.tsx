@@ -4,10 +4,9 @@ import { formattedNumber } from './fieldValues'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { circleMarker, featureGroup, map, tileLayer, type LatLngTuple } from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { PageCoverPreview } from './PageMedia'
+import { ImageAsset, PageCoverPreview } from './PageMedia'
 import { itemIcon } from './IconPicker'
 import { titleOf, type Cell, type Field, type Page, type Row, type TableView } from './model'
-import { resolveFile } from './storage'
 import { layouts } from './ViewSettings'
 
 type Props = {
@@ -51,16 +50,6 @@ function preview(page: Page | undefined, includeText: boolean) {
   return { text: text.trim().slice(0, 420), image }
 }
 
-function Cover({ value, scope }: { value: string; scope: string }) {
-  const [url, setUrl] = useState('')
-  useEffect(() => {
-    let active = true
-    if (value) void resolveFile(scope, value).then(result => { if (active) setUrl(result) }).catch(() => {})
-    return () => { active = false }
-  }, [scope, value])
-  return url ? <img className="view-cover" src={url} alt="" loading="lazy" onError={() => setUrl('')} /> : null
-}
-
 function Cards({ rows, pages, fields, view, scope, openPage, fieldValue, recordActions }: Props) {
   const gallery = view.layout === 'gallery'
   return <div className={'view-cards view-cards-' + view.layout} data-card-size={gallery ? view.galleryCardSize ?? 'medium' : undefined} data-wrap={view.wrapContent !== false}>{rows.map(row => {
@@ -74,7 +63,7 @@ function Cards({ rows, pages, fields, view, scope, openPage, fieldValue, recordA
       }} data-orientation={view.cardOrientation ?? 'landscape'} data-fit={!!view.fitCardImage}>
       <div className="card-record-actions">{recordActions(row)}</div>
       {showCover && <div className="gallery-preview">{page?.cover && <PageCoverPreview value={page.cover} position={page.coverPosition}/>}</div>}
-      {!!image && <Cover key={image} value={image} scope={scope} />}
+      {!!image && <ImageAsset key={image} source={image} scope={scope} className="view-cover" lazy placeholder={false} />}
       <button className="view-record-title" onClick={() => openPage(row.pageId)}>
         {view.showIcons !== false && <Icon size={16} aria-hidden="true" />} {titleOf(page)}
       </button>

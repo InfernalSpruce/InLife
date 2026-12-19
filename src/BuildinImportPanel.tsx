@@ -1,8 +1,8 @@
 import { DismissibleDialog } from './DismissibleDialog'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { FolderInput, Link2, X } from 'lucide-react'
 import { buildinSpaceId, mergeBuildinWorkspace, readBuildinArchive, uploadBuildinFiles, type BuildinArchive } from './buildinImport'
-import { buildinPageFromLink, connectBuildin, hasDirectBuildin, readBuildinSelection, watchBuildinCooldown, type BuildinProgress, type BuildinSource } from './buildinDirect'
+import { buildinPageFromLink, connectBuildin, hasDirectBuildin, isBuildinTemporaryFailure, readBuildinSelection, watchBuildinCooldown, type BuildinProgress, type BuildinSource } from './buildinDirect'
 import { createSpace, listSpaces, readCloudSpace, saveCloudSpace, workspaceKey, type Space } from './spaces'
 import { isLocalScope, readLocal, updateWorkspaceCache } from './storage'
 import type { CachedWorkspace, Workspace } from './model'
@@ -24,6 +24,8 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
     if (!open && dialog?.open) dialog.close()
   }, [dialog, open])
   const [busy, setWorking] = useState(false)
+  const activeRead = useRef<AbortController | null>(null)
+  const [readState, setReadState] = useState<'reading' | 'pausing'>()
   const [progress, setProgress] = useState<BuildinProgress>()
   const [cooldown, setCooldown] = useState(0)
   useEffect(() => {
@@ -74,7 +76,8 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
     if (!remote) throw new Error('Выбранное пространство недоступно в облаке.')
     const data = combine(remote.document)
     if (data === remote.document) return
-    const saved = await saveCloudSpace(id, data, remote.revision, remote.storageRevision)
+    const saved = await saveCloudSpace(id, data, remote.revision, remote.storageRevision,
+      { id: crypto.randomUUID(), baseline: remote.document })
     if (!saved) throw new Error('Пространство изменилось на другом устройстве. Повторите импорт.')
     await updateWorkspaceCache(key, current => current?.dirty || (current?.revision ?? -1) >= saved.revision
       ? current : { data, ...saved, dirty: false })
@@ -99,21 +102,36 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
   }
 
   async function prepareDirect() {
-    if (!source || !roots.size) return
+    if (!source || !roots.size || activeRead.current) return
+    const controller = new AbortController()
+    activeRead.current = controller
+    setReadState('reading')
     setBusy(true)
     setError('')
     setMessage('Читаем выбранные страницы…')
     try {
       setProgress({ label: 'Читаем выбранные страницы…' })
-      const archive = await readBuildinSelection(source, roots, setProgress)
+      const archive = await readBuildinSelection(source, roots, setProgress, controller.signal)
       setInputs(items => [...items, { archive, name: source.name }])
       setSelected(items => [...items, true])
       setSource(undefined)
       setMessage(archive.warnings?.length ? 'Пространство прочитано с предупреждениями. Проверьте их перед сохранением.' : 'Пространство готово к импорту.')
     } catch (reason) {
+      if (controller.signal.aborted) {
+        setMessage('Чтение приостановлено. В течение 15 минут можно продолжить с тем же набором страниц, не скачивая их заново.')
+        return
+      }
       setMessage('')
-      setError(reason instanceof Error ? reason.message : 'Не удалось прочитать пространство.')
-    } finally { setProgress(undefined); setBusy(false) }
+      const detail = reason instanceof Error ? reason.message : 'Не удалось прочитать пространство.'
+      setError(isBuildinTemporaryFailure(reason)
+        ? detail + ' Если повторить импорт этих же страниц в течение 15 минут, уже прочитанное скачивать заново не нужно.'
+        : detail)
+    } finally {
+      activeRead.current = null
+      setReadState(undefined)
+      setProgress(undefined)
+      setBusy(false)
+    }
   }
 
   async function importSelected() {
@@ -129,22 +147,29 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
     setProgress({ label: 'Импортируем выбранное', done: 0, total: steps })
     try {
       const targets = separate ? await listSpaces(local) : []
-      for (const { archive, file, name: sourceName } of chosen) {
+      const sources = await Promise.all(chosen.map(async item => ({
+        ...item, targetId: separate ? await buildinSpaceId(item.archive) : undefined,
+      })))
+      for (const { archive, file, name: sourceName, targetId: id } of sources) {
         if (file) {
           setMessage('Проверяем вложения: ' + sourceName)
           await uploadBuildinFiles(scope, { archive, file },
             done => setProgress({ label: 'Сохраняем файлы · ' + sourceName, done: saved + filesDone + done, total: steps }))
           filesDone += archive.attachments.length
         }
-        if (!separate) continue
-        const id = await buildinSpaceId(archive)
-        const existing = targets.some(space => space.id === id)
-        if (!existing) {
+        if (!id) continue
+        let mustMerge = targets.some(space => space.id === id)
+        if (!mustMerge) {
           const workspace = mergeBuildinWorkspace(empty, archive, repairDates)
           const name = (archive.space?.name || sourceName.replace(/\.zip$/i, '')).trim().slice(0, 70) || 'Импорт Buildin'
-          targets.push(await createSpace(local, name, { ownerId: scope, workspace }, id))
-        } else if (id === spaceId) await merge([archive], repairDates)
-        else await mergeInto(id, [archive])
+          const { created, ...target } = await createSpace(local, name, { ownerId: scope, workspace }, id)
+          targets.push(target)
+          mustMerge = !created
+        }
+        if (mustMerge) {
+          if (id === spaceId) await merge([archive], repairDates)
+          else await mergeInto(id, [archive])
+        }
         saved++
         setProgress({ label: 'Сохраняем пространства', done: filesDone + saved, total: steps })
       }
@@ -157,13 +182,14 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
       setMessage('Импорт завершён. Проверено страниц: ' + pages + (separate ? '. Пространств обработано: ' + saved : '') + '.')
     } catch (reason) {
       setError((saved ? 'Уже сохранено пространств: ' + saved + '. ' : '') +
-        (reason instanceof Error ? reason.message : 'Импорт не завершился.'))
+        (reason && typeof reason === 'object' && 'message' in reason && typeof reason.message === 'string'
+          ? reason.message : 'Импорт не завершился.'))
       setMessage('')
     } finally { setProgress(undefined); setBusy(false) }
   }
 
   const bar = busy && <div className="buildin-progress">
-    <span role="status">{progress?.label || message || 'Импорт Buildin'}
+    <span role="status">{readState === 'pausing' ? 'Пауза после текущих запросов…' : progress?.label || message || 'Импорт Buildin'}
       {progress?.total ? ' · ' + progress.done + ' из ' + progress.total + (progress.discovering ? ' найденных' : '') : ''}</span>
     <progress aria-label="Прогресс импорта Buildin" max={progress?.total || undefined}
       value={progress?.total ? progress.done : undefined} />
@@ -188,6 +214,7 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
     {!ready ? <p role="status">Открываем пространство…</p> : <>
       <section className="buildin-import-step" aria-labelledby="buildin-source-label">
       <h3 id="buildin-source-label">Источник</h3>
+      {!hasDirectBuildin() && <p>Прямой импорт доступен в актуальном приложении InLife для Windows. Здесь можно загрузить подготовленный архив импорта.</p>}
       <div className="buildin-source-actions">
         {hasDirectBuildin() && <button type="button" className="button secondary small" disabled={busy} onClick={() => void connect()}>
           <Link2 size={16}/> Подключить Buildin
@@ -203,13 +230,17 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
               setBusy(true)
               setMessage('Читаем архивы…')
               try {
+                const failures: string[] = []
                 for (const file of files) {
-                  const archive = await readBuildinArchive(file)
-                  setInputs(items => [...items, { ...archive, name: file.name }])
-                  setSelected(items => [...items, true])
+                  try {
+                    const archive = await readBuildinArchive(file)
+                    setInputs(items => [...items, { ...archive, name: file.name }])
+                    setSelected(items => [...items, true])
+                  } catch (reason) {
+                    failures.push(file.name + ': ' + (reason instanceof Error ? reason.message : 'Не удалось прочитать архив.'))
+                  }
                 }
-              } catch (reason) {
-                setError(reason instanceof Error ? reason.message : 'Не удалось прочитать архив.')
+                setError(failures.join(' '))
               } finally {
                 setMessage('')
                 setBusy(false)
@@ -219,7 +250,8 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
       </div>
         {source && <>
           <h3>{source.name}</h3>
-          {!source.roots.length && <p>Если в Buildin вы выдали доступ отдельным страницам, добавьте их по ссылкам.</p>}
+          {source.restricted && !source.roots.length && <p>Buildin подключён, но не раскрыл список выбранных страниц. Вставьте ссылку на страницу, к которой вы дали доступ.</p>}
+          {!source.restricted && !source.roots.length && <p>В каталоге нет доступных страниц. Можно добавить страницу Buildin по ссылке.</p>}
           <form onSubmit={async event => {
             event.preventDefault(); setError(''); setBusy(true)
             try {
@@ -273,6 +305,10 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
       </section>
     </>}
     {bar}
+    {readState && <button type="button" className="button ghost small" disabled={readState === 'pausing'} onClick={() => {
+      setReadState('pausing')
+      activeRead.current?.abort()
+    }}>Приостановить чтение</button>}
     {busy && <button type="button" className="button ghost small" onClick={() => dialog?.close()}>Продолжить в фоне</button>}
     {!busy && message && <p role="status">{message}</p>}
     {error && <p role="alert" className="error-text">{error}</p>}

@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react'
-import { Download, Link2, ListTree, Maximize, MoveUpRight, Type } from 'lucide-react'
+import { Download, History, Link2, ListTree, Maximize, MoveUpRight, Type } from 'lucide-react'
 import { titleOf, type Field, type Page } from './model'
 
-export function PageSettings({ page, fields, moveTargets, update, move, copy, exportPage, exportAll, mobileActions }: {
+export function PageSettings({ page, fields, moveTargets, update, move, copy, exportPage, exportAll, openHistory, mobileActions }: {
   page: Page
   fields?: Field[]
   moveTargets?: Page[]
@@ -11,6 +11,7 @@ export function PageSettings({ page, fields, moveTargets, update, move, copy, ex
   copy: () => void
   exportPage: () => void
   exportAll: () => void
+  openHistory?: () => void
   mobileActions?: ReactNode
 
 }) {
@@ -44,6 +45,7 @@ export function PageSettings({ page, fields, moveTargets, update, move, copy, ex
 
     <div className="page-settings-group">
       <button type="button" className="view-menu-item" onClick={copy}><Link2 size={16} aria-hidden="true" /> Копировать ссылку</button>
+      {openHistory && <button type="button" className="view-menu-item" onClick={openHistory}><History size={16} aria-hidden="true" /> История страницы</button>}
       <button type="button" className="view-menu-item" onClick={exportPage}><Download size={16} aria-hidden="true" /> Экспорт страницы</button>
       <button type="button" className="view-menu-item" onClick={exportAll}><Download size={16} aria-hidden="true" /> Экспорт пространства</button>
     </div>

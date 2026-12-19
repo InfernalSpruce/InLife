@@ -15,31 +15,31 @@ export function csvDocument(rows: (Cell | undefined)[][]) {
 export async function downloadViewCsv(name: string, rows: (Cell | undefined)[][], scope: string, fileColumns: Set<number>) {
   const { exportAttachment, fileExtension, fileName, linkAddress, packExportZip } = await import('./pageExport')
   const files: Record<string, Uint8Array> = Object.create(null)
-  const referenced = new Map<string, string>()
+  const referenced = new Map<string, string | undefined>()
   let missed = 0
+  let packed = 0
   const values = rows.map(row => [...row])
   for (const row of values.slice(1)) for (const index of fileColumns) {
     const stored = row[index]
     const entries = Array.isArray(stored) ? stored : typeof stored === 'string' && stored ? [stored] : []
     const refs: string[] = []
     for (const entry of entries) {
-      const { name, source } = decodeFile(entry)
-      const previous = referenced.get(source)
-      if (previous) { refs.push(previous); continue }
+      const { name, source, referenceOnly } = decodeFile(entry)
+      if (referenceOnly) { refs.push(linkAddress(source) ?? name); continue }
+      if (referenced.has(source)) { refs.push(referenced.get(source) ?? name); continue }
       const blob = await exportAttachment(scope, source, undefined, true)
-      if (blob?.type.startsWith('image/')) {
+      if (blob) {
         const ext = fileExtension(blob.type)
         const base = fileName(name)
-        const path = 'Вложения/' + (referenced.size + 1) + ' — ' + base + (ext && !base.toLowerCase().endsWith(ext) ? ext : '')
+        const path = 'Вложения/' + (++packed) + ' — ' + base + (ext && !base.toLowerCase().endsWith(ext) ? ext : '')
         files[path] = new Uint8Array(await blob.arrayBuffer())
         referenced.set(source, path)
         refs.push(path)
       } else {
         const href = linkAddress(source)
         if (!href) missed++
-        const ref = href ?? name
-        referenced.set(source, ref)
-        refs.push(ref)
+        referenced.set(source, href)
+        refs.push(href ?? name)
       }
     }
     row[index] = refs.join('\n')

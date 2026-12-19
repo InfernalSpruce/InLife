@@ -1,10 +1,14 @@
 param(
   [string]$Output = (Join-Path $PSScriptRoot 'release'),
   [string]$SiteUrl = 'https://inlife-notes.vercel.app/',
-  [string]$WebDist = ''
+  [string]$WebDist = '',
+  [switch]$Preview
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Preview -and !$WebDist) { throw 'Preview builds require bundled web files.' }
+$defines = @()
+if ($Preview) { $defines += '/define:INLIFE_LOCAL_PREVIEW' }
 . (Join-Path $PSScriptRoot '../scripts/site-origin.ps1')
 $origin = Get-InLifeSiteOrigin $SiteUrl
 $version = '1.0.4370.26'
@@ -26,7 +30,7 @@ try {
   $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'InLife.cs'))
   $source = $source.Replace('[assembly: System.Runtime.Versioning.TargetFramework', "[assembly: System.Reflection.AssemblyVersion(`"$appVersion.0`")]`r`n[assembly: System.Reflection.AssemblyFileVersion(`"$appVersion.0`")]`r`n[assembly: System.Runtime.Versioning.TargetFramework")
   [IO.File]::WriteAllText($sourceFile, $source.Replace('https://inlife-notes.vercel.app/', $origin))
-  & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$exe" "/win32icon:$PSScriptRoot/InLife.ico" "/win32manifest:$PSScriptRoot/InLife.manifest" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Net.Http.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:System.Web.Extensions.dll "/reference:$libs/Microsoft.Web.WebView2.Core.dll" "/reference:$libs/Microsoft.Web.WebView2.WinForms.dll" $sourceFile (Join-Path $PSScriptRoot 'PortableUpdate.cs') (Join-Path $PSScriptRoot 'BuildinConnection.cs')
+  & $compiler @defines /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$exe" "/win32icon:$PSScriptRoot/InLife.ico" "/win32manifest:$PSScriptRoot/InLife.manifest" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Net.Http.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:System.Web.Extensions.dll "/reference:$libs/Microsoft.Web.WebView2.Core.dll" "/reference:$libs/Microsoft.Web.WebView2.WinForms.dll" $sourceFile (Join-Path $PSScriptRoot 'PortableUpdate.cs') (Join-Path $PSScriptRoot 'BuildinConnection.cs')
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {
   Remove-Item -LiteralPath $sourceFile -ErrorAction SilentlyContinue

@@ -49,6 +49,7 @@ export function FilesCell({ field, value, scope, update }: { field: Field; value
       const { name, source } = decodeFile(value)
       return <div className="linked-file-row" key={value + index}>
         <button className="view-menu-item" type="button" onClick={async () => {
+          setError('')
           try {
             const url = /^listva-(file|chunks):/.test(source) ? await resolveFile(scope, source) : /^https?:\/\//i.test(source) ? source : undefined
             if (!url) throw new Error()

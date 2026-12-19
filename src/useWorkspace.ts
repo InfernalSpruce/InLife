@@ -2,14 +2,17 @@ import { withLocalGuide } from './localGuide'
 import { decodeFile } from './fieldValues'
 import { prepareWorkspaceBlocks } from './workspaceBlocks'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { migrateStatusFields, normalizeWorkspaceDates, seedWorkspace, type CachedWorkspace, type Workspace } from './model'
-import { ATTACHMENT_PREFIX, attachmentParts, cloud, isCopyScope, isLocalScope, readLocal, updateWorkspaceValue, writeLocal, type CloudWorkspace } from './storage'
+import { migrateStatusFields, normalizeWorkspaceDates, seedWorkspace, type CachedWorkspace, type Page, type Workspace } from './model'
+import { readPageHistory, recordPageHistory } from './pageHistoryStore'
+import { ATTACHMENT_PREFIX, attachmentParts, cloud, commitLocalWorkspace, isCopyScope, isLocalScope, readLocal, updateWorkspaceValue, writeWorkspaceSnapshot, type CloudWorkspace } from './storage'
 
 import { refreshPublications } from './sharedPublication'
 import { MAIN_SPACE, readCloudSpace, saveCloudSpace, workspaceKey } from './spaces'
 import { mergeWorkspace } from './workspaceMerge'
+import { keepRecoveryCopy, type LocalWriteBase, type RecoveryCopy } from './workspaceRecovery'
 import { sameJson } from './workspacePatch'
-import { nextSyncAt, syncBackoff } from './syncSchedule'
+import { afterRejectedSyncWrite, nextSyncAt, syncBackoff } from './syncSchedule'
+import { notifySyncQueue } from './syncQueue'
 
 type PublicationUpdate = { data: Workspace; revision: number }
 type SyncStatus = 'loading' | 'local' | 'saving' | 'saved' | 'offline' | 'error'
@@ -53,7 +56,7 @@ export async function transferLocalFiles(scope: string, workspace: Workspace) {
   }
 }
 
-export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
+export function useWorkspace(scope: string, spaceId = MAIN_SPACE, background = false) {
   const key = workspaceKey(scope, spaceId)
   const recoveryKey = key + ':conflict-backup'
   const local = isLocalScope(scope)
@@ -97,10 +100,32 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
   }, [spaceId])
   const pending = useRef<Promise<void> | null>(null)
   const localWrite = useRef<Promise<boolean>>(Promise.resolve(true))
+  const localBase = useRef<LocalWriteBase | undefined>(undefined)
+  const localChannel = useRef<BroadcastChannel | undefined>(undefined)
+  const announcedDirty = useRef<boolean | undefined>(undefined)
   const [snapshot, setSnapshot] = useState<CachedWorkspace | null>(null)
   const [status, setStatus] = useState<SyncStatus>('loading')
   const [error, setError] = useState('')
   const [recovered, setRecovered] = useState<Workspace>()
+  const initializing = useRef(false)
+  const historyWrites = useRef<Promise<void>>(Promise.resolve())
+
+  const trackHistory = useCallback((before: Workspace | undefined, after: Workspace, forced = false, skip?: string) => {
+    if (!before || before.pages === after.pages) return
+    const previous = new Map(before.pages.map(page => [page.id, page]))
+    const pairs = after.pages.flatMap(page => {
+      const earlier = previous.get(page.id)
+      return earlier && earlier !== page && page.id !== skip && !page.trashed ? [[earlier, page] as const] : []
+    })
+    if (!pairs.length) return
+    const editedAt = Date.now()
+    historyWrites.current = historyWrites.current.then(async () => {
+      for (const [earlier, page] of pairs) {
+        try { await recordPageHistory(key, earlier, page, forced ? 'restore' : 'edit', editedAt) }
+        catch (error) { console.warn('Не удалось записать версию страницы.', error) }
+      }
+    })
+  }, [key])
 
   const report = useCallback((cause: unknown, fallback: string) => {
     if (!active.current) return
@@ -110,13 +135,34 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
   }, [])
 
   const persist = useCallback((snapshot: CachedWorkspace) => {
-    const write = writeLocal(STORE, key, snapshot).then(() => true, cause => {
+    const request = local ? localWrite.current.then(async () => {
+      const { snapshot: saved, conflict, changed } = await commitLocalWorkspace(key, snapshot, localBase.current, recoveryKey + ':history')
+      const latest = localWrite.current === write
+      localBase.current = latest || saved.data === snapshot.data ? saved : { data: snapshot.data }
+      if (!active.current) return
+      try { if (changed) localChannel.current?.postMessage('saved') }
+      catch { /* The local transaction has already committed. */ }
+      if (conflict) setRecovered(snapshot.data)
+      if (latest) {
+        current.current = saved
+        if (saved.data !== snapshot.data) setSnapshot(saved)
+        setError('')
+        setStatus('local')
+      }
+    }) : writeWorkspaceSnapshot(key, snapshot, { scope, spaceId })
+    const write = request.then(() => {
+      if (!local && localWrite.current === write && announcedDirty.current !== snapshot.dirty) {
+        announcedDirty.current = snapshot.dirty
+        notifySyncQueue(scope, spaceId, snapshot.dirty, true)
+      }
+      return true
+    }, cause => {
       if (localWrite.current === write) report(cause, 'Не удалось сохранить копию в браузере.')
       return false
     })
     localWrite.current = write
     return write
-  }, [key, report])
+  }, [key, local, recoveryKey, report, scope, spaceId])
 
   const assign = useCallback((next: CachedWorkspace, prepare = true, fromCache = false) => {
     const dates = normalizeWorkspaceDates(migrateStatusFields(next.data))
@@ -139,18 +185,27 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
   }, [persist, local, scope, spaceId])
 
   const initialize = useCallback(async () => {
+    if (initializing.current) return
+    initializing.current = true
     setStatus('loading')
     setError('')
     try {
       const cached = await readLocal<CachedWorkspace>(STORE, key)
       if (!active.current) return
+      if (background && !cached?.dirty) {
+        notifySyncQueue(scope, spaceId, false)
+        setStatus('saved')
+        return
+      }
       if (cached) {
+        if (local) localBase.current = cached
+        if (!local && cached.dirty) notifySyncQueue(scope, spaceId, true)
         baseline.current = cached.dirty ? cached.cloudBase : cached.data
         compareBaselineValues.current = !!cached.dirty && !!cached.cloudBase
         if (cached.dirty && cached.cloudAttempt) writeAttempt.current = { ...cached.cloudAttempt,
           baseline: cached.cloudBase, compareValues: true }
         const loaded = assign(cached, true, true)
-        setStatus(local ? 'local' : loaded.dirty ? 'saving' : 'saved')
+        setStatus(local ? 'local' : !navigator.onLine ? 'offline' : loaded.dirty ? 'saving' : 'saved')
         return
       }
       if (isCopyScope(scope)) throw new Error('Эта резервная копия отсутствует в браузере.')
@@ -167,8 +222,8 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
       }
     } catch (cause) {
       report(cause, 'Не удалось открыть пространство.')
-    }
-  }, [assign, key, local, report, scope, spaceId])
+    } finally { initializing.current = false }
+  }, [assign, background, key, local, report, scope, spaceId])
 
   useEffect(() => {
     active.current = true
@@ -180,25 +235,91 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
     }
   }, [initialize])
 
-  const change = useCallback((update: (workspace: Workspace) => Workspace) => {
+  useEffect(() => {
+    if (!local) return
+    let done = false
+    let deferred = false
+    let timer: number | undefined
+    let channel: BroadcastChannel | undefined
+    try { if (typeof BroadcastChannel !== 'undefined') channel = new BroadcastChannel('inlife:local:' + key) }
+    catch { /* Refresh on window focus still works without a channel. */ }
+    localChannel.current = channel
+
+    const editing = () => !!document.activeElement?.closest('input, textarea, [contenteditable="true"]')
+    async function refresh() {
+      if (done || !current.current) return
+      if (editing()) { deferred = true; return }
+      deferred = false
+      const saving = localWrite.current
+      if (!await saving) return
+      const saved = await readLocal<CachedWorkspace>(STORE, key)
+      if (done || saving !== localWrite.current || !saved?.localWriteId ||
+          saved.localWriteId === current.current?.localWriteId) return
+      if (editing()) { deferred = true; return }
+      localBase.current = saved
+      assign(saved, true, true)
+    }
+    function scheduleRefresh() {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => { void refresh().catch(() => undefined) }, 100)
+    }
+    const finishEditing = () => { if (deferred) scheduleRefresh() }
+    channel?.addEventListener('message', scheduleRefresh)
+    window.addEventListener('focus', scheduleRefresh)
+    document.addEventListener('focusout', finishEditing)
+    return () => {
+      done = true
+      window.clearTimeout(timer)
+      window.removeEventListener('focus', scheduleRefresh)
+      document.removeEventListener('focusout', finishEditing)
+      localChannel.current = undefined
+      channel?.close()
+    }
+  }, [assign, key, local])
+
+  const change = useCallback((update: (workspace: Workspace) => Workspace, skipHistoryFor?: string) => {
     const previous = current.current
     if (!previous) return
     const data = update(previous.data)
     if (data === previous.data) return
+    trackHistory(previous.data, data, false, skipHistoryFor)
     assign({ ...previous, data, dirty: !local }, false)
     if (local) setStatus('local')
     else if (!navigator.onLine) setStatus('offline')
     else if (schedule.current.failures === 0) setStatus('saving')
-  }, [assign, local])
+  }, [assign, local, trackHistory])
+
+  async function getPageHistory(pageId: string) {
+    await historyWrites.current
+    return readPageHistory(key, pageId)
+  }
+
+  async function applyPageHistory(expected: Page, update: (workspace: Workspace) => Workspace) {
+    let source = current.current
+    if (!source || source.data.pages.find(page => page.id === expected.id) !== expected) return false
+    const preview = update(source.data)
+    if (source.data === preview) return false
+    const restored = preview.pages.find(page => page.id === expected.id)
+    if (!restored) return false
+    await historyWrites.current
+    await recordPageHistory(key, expected, restored, 'restore')
+    source = current.current
+    if (!active.current || !source || source.data.pages.find(page => page.id === expected.id) !== expected) return false
+    change(update, expected.id)
+    if (!await localWrite.current) throw new Error('Восстановление ещё не сохранено на устройстве.')
+    return true
+  }
 
   const acceptCloud = useCallback(async (remote: CloudWorkspace) => {
     let localDraft = current.current
     let merged = remote.document
+    let hasConflict = false
     while (localDraft?.dirty) {
       const result = mergeWorkspace(baseline.current, localDraft.data, remote.document)
       if (result.conflict) {
+        hasConflict = true
         const copy = { at: new Date().toISOString(), data: localDraft.data }
-        await updateWorkspaceValue<typeof copy[]>(recoveryKey + ':history', history => [...(history ?? []), copy])
+        await updateWorkspaceValue<RecoveryCopy[]>(recoveryKey + ':history', history => keepRecoveryCopy(history, copy))
         if (active.current) setRecovered(localDraft.data)
       }
       if (!active.current) return
@@ -207,6 +328,7 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
       localDraft = current.current
     }
     if (!active.current) return
+    trackHistory(current.current?.data, merged, hasConflict)
     baseline.current = remote.document
     compareBaselineValues.current = true
     writeAttempt.current = undefined
@@ -215,7 +337,7 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
     })
     if (!loaded.dirty) void refreshShares(loaded.data, loaded.revision)
     setStatus(loaded.dirty ? 'saving' : 'saved')
-  }, [assign, recoveryKey, refreshShares])
+  }, [assign, recoveryKey, refreshShares, trackHistory])
 
   const synchronize = useCallback(async () => {
     const start = current.current
@@ -262,25 +384,35 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
       }
       const attempt = writeAttempt.current
       if (current.current?.cloudAttempt?.id !== attempt.id) assign(current.current ?? start, false)
-      if (!await localWrite.current) throw new Error('Локальные правки не удалось сохранить перед отправкой.')
+      if (!await localWrite.current) {
+        if (!active.current) return
+        const latest = current.current
+        if (!latest || !await persist(latest)) throw new Error('Локальные правки пока не сохранились. Синхронизация повторится автоматически.')
+      }
       if (!active.current) return
       const sent = attempt.snapshot
-      const saved = await saveCloudSpace(spaceId, sent.data, sent.revision, sent.storageRevision, attempt)
+      let saved = await saveCloudSpace(spaceId, sent.data, sent.revision, sent.storageRevision, attempt)
       if (!active.current) return
-      writeAttempt.current = undefined
       if (!saved) {
         const remote = await readCloudSpace(spaceId)
         if (!active.current) return
         if (!remote) throw new Error('Облачная копия недоступна.')
-        if (spaceId === MAIN_SPACE && remote.revision === sent.revision) {
+        const action = afterRejectedSyncWrite(sent, remote, spaceId === MAIN_SPACE)
+        if (action === 'retry') throw new Error('Облако не подтвердило запись. Черновик сохранён, повторим автоматически.')
+        if (action === 'refresh-storage') {
+          writeAttempt.current = undefined
           baseline.current = remote.document
           compareBaselineValues.current = true
           assign({ ...(current.current ?? sent), storageRevision: remote.storageRevision }, false)
           return
         }
-        await acceptCloud(remote)
-        return
+        if (action === 'merge') {
+          await acceptCloud(remote)
+          return
+        }
+        saved = { revision: remote.revision, storageRevision: remote.storageRevision }
       }
+      writeAttempt.current = undefined
       baseline.current = sent.data
       compareBaselineValues.current = false
       refreshShares(sent.data, saved.revision)
@@ -292,7 +424,7 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
       report(cause, 'Не удалось синхронизировать изменения.')
       throw cause
     }
-  }, [acceptCloud, assign, local, refreshShares, report, spaceId])
+  }, [acceptCloud, assign, local, persist, refreshShares, report, spaceId])
 
   const sync = useCallback((manual = false) => {
     if (pending.current) return pending.current
@@ -313,14 +445,16 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
     return task
   }, [synchronize])
 
-  async function settle(): Promise<'saved' | 'device' | 'failed'> {
-    await pending.current
-    let snapshot = current.current
-    while (snapshot?.dirty) {
-      const expected = snapshot.revision
-      await sync()
-      snapshot = current.current
-      if (snapshot?.revision === expected) break
+  async function settle(deviceOnly = false): Promise<'saved' | 'device' | 'failed'> {
+    if (!deviceOnly) {
+      await pending.current
+      let snapshot = current.current
+      while (snapshot?.dirty) {
+        const expected = snapshot.revision
+        await sync()
+        snapshot = current.current
+        if (snapshot?.revision === expected) break
+      }
     }
     let write = localWrite.current
     let durable = await write
@@ -347,18 +481,24 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
   useEffect(() => {
     if (local) return
     let timer: number | undefined
-    const queue = (focus = false) => {
+    const queue = (focus = false, flush = false) => {
       window.clearTimeout(timer)
-      if (!snapshot || pending.current || !navigator.onLine || (document.hidden && !snapshot.dirty)) return
+      if (pending.current || !navigator.onLine) return
+      if (!current.current) {
+        if (status === 'error' || status === 'offline') timer = window.setTimeout(() => { void initialize() }, focus ? 0 : 15_000)
+        return
+      }
       const now = Date.now()
       const { dirtySince, lastEditAt, lastStartAt, retryAt } = schedule.current
-      const due = nextSyncAt(now, dirtySince, lastEditAt, lastStartAt, retryAt, focus)
+      if (flush && current.current.dirty && now >= retryAt) { void sync(); return }
+      const due = nextSyncAt(now, dirtySince, lastEditAt, lastStartAt, retryAt, focus, document.hidden, flush)
       timer = window.setTimeout(() => { void sync() }, due - now)
     }
     const onFocus = () => queue(!document.hidden)
+    const onVisibility = () => queue(!document.hidden, document.hidden)
     const onOnline = () => {
       schedule.current.retryAt = 0
-      queue(true)
+      queue(true, true)
     }
     const onOffline = () => {
       window.clearTimeout(timer)
@@ -368,21 +508,23 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE) {
     window.addEventListener('focus', onFocus)
     window.addEventListener('online', onOnline)
     window.addEventListener('offline', onOffline)
-    document.addEventListener('visibilitychange', onFocus)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       window.clearTimeout(timer)
       window.removeEventListener('focus', onFocus)
       window.removeEventListener('online', onOnline)
       window.removeEventListener('offline', onOffline)
-      document.removeEventListener('visibilitychange', onFocus)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [snapshot, sync, local, syncCycle])
+  }, [snapshot, sync, local, syncCycle, status, initialize])
+
+  const readRecovery = useCallback(async () => {
+    const history = await readLocal<RecoveryCopy[]>(STORE, recoveryKey + ':history')
+    if (history?.length) return history
+    const copy = await readLocal<Workspace>(STORE, recoveryKey)
+    return copy ? [{ at: '', data: copy }] : []
+  }, [recoveryKey])
 
   return { data: snapshot?.data, change, status, error, recovered, dismissRecovery: () => setRecovered(undefined),
-    readRecovery: async () => {
-      const history = await readLocal<{ at: string; data: Workspace }[]>(STORE, recoveryKey + ':history')
-      if (history?.length) return history
-      const copy = await readLocal<Workspace>(STORE, recoveryKey)
-      return copy ? [{ at: '', data: copy }] : []
-    }, settle, retry }
+    readRecovery, settle, retry, getPageHistory, applyPageHistory }
 }

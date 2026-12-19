@@ -3,11 +3,17 @@ import { strFromU8, strToU8, Zip, ZipPassThrough } from 'fflate'
 import type { Workspace } from './model'
 import { ATTACHMENT_PREFIX, attachmentParts, saveRestoredCopy } from './storage'
 import { editorSchema } from './editorSchema'
+import { hasPageParentCycle, hasRecordParentCycle } from './pageHierarchy'
+import { exportName } from './exportNames'
+import { validStoredBlocks, validStoredRecordTemplates } from './storedBlocks'
 
 type Entry = { reference: string; path: string; mime: string; size: number }
 type Manifest = { version: 1; createdAt: string; pages: number; databases: number; records: number; attachments: Entry[] }
 const MANIFEST = 'manifest.json'
 const ZIP_LIMIT = 0xff000000
+const MANIFEST_LIMIT = 32 * 1024 * 1024
+const DOCUMENT_LIMIT = 128 * 1024 * 1024
+const documentTooLarge = 'Документ в архиве превышает 128 МБ. Уменьшите объём пространства перед созданием копии.'
 
 function references(workspace: Workspace) {
   const found = new Map<string, string>()
@@ -38,17 +44,16 @@ function references(workspace: Workspace) {
   return found
 }
 
+function verifyHierarchy(workspace: Workspace) {
+  if (hasPageParentCycle(workspace.pages)) throw new Error('В резервной копии циклическая вложенность страниц.')
+}
+
 function safeName(name: string) {
-  return name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/^\.+|[. ]+$/g, '').slice(0, 120) || 'file'
+  return exportName(name, 120, 'file', true)
 }
 
 export async function exportBackup(workspace: Workspace, scope: string, destination: WritableStreamDefaultWriter<Uint8Array<ArrayBuffer>>,
   progress: (done: number, total: number) => void, signal: AbortSignal) {
-  const refs = references(workspace)
-  const manifest: Manifest = {
-    version: 1, createdAt: new Date().toISOString(), pages: workspace.pages.length, databases: workspace.databases.length,
-    records: workspace.databases.reduce((total, database) => total + database.rows.length, 0), attachments: [],
-  }
   const queue: Uint8Array<ArrayBuffer>[] = []
   let size = 0
   let entries = 0
@@ -60,7 +65,10 @@ export async function exportBackup(workspace: Workspace, scope: string, destinat
   })
   async function flush() {
     signal.throwIfAborted()
-    for (const bytes of queue.splice(0)) await destination.write(bytes)
+    for (const bytes of queue.splice(0)) {
+      await destination.write(bytes)
+      signal.throwIfAborted()
+    }
   }
   function entry(name: string) {
     if (++entries >= 65535) throw new Error('В архиве слишком много файлов.')
@@ -69,10 +77,21 @@ export async function exportBackup(workspace: Workspace, scope: string, destinat
     return file
   }
   async function json(name: string, value: unknown) {
-    entry(name).push(strToU8(JSON.stringify(value)), true)
+    signal.throwIfAborted()
+    const bytes = strToU8(JSON.stringify(value))
+    if (name === MANIFEST && bytes.length > MANIFEST_LIMIT) throw new Error('Описание архива превышает 32 МБ.')
+    if (name === 'workspace.json' && bytes.length > DOCUMENT_LIMIT) throw new Error(documentTooLarge)
+    entry(name).push(bytes, true)
     await flush()
   }
   try {
+    signal.throwIfAborted()
+    verifyDocument(workspace)
+    const refs = references(workspace)
+    const manifest: Manifest = {
+      version: 1, createdAt: new Date().toISOString(), pages: workspace.pages.length, databases: workspace.databases.length,
+      records: workspace.databases.reduce((total, database) => total + database.rows.length, 0), attachments: [],
+    }
     await json('workspace.json', workspace)
     let done = 0
     progress(done, refs.size)
@@ -99,6 +118,7 @@ export async function exportBackup(workspace: Workspace, scope: string, destinat
     await json(MANIFEST, manifest)
     zip.end()
     await flush()
+    signal.throwIfAborted()
     await destination.close()
     return manifest
   } catch (error) {
@@ -109,6 +129,7 @@ export async function exportBackup(workspace: Workspace, scope: string, destinat
 }
 
 export async function inspectBackup(file: File, signal: AbortSignal) {
+  signal.throwIfAborted()
   const end = new DataView(await file.slice(-22).arrayBuffer())
   if (end.byteLength !== 22 || end.getUint32(0, true) !== 0x06054b50 ||
       end.getUint32(16, true) + end.getUint32(12, true) !== file.size - 22) {
@@ -136,7 +157,7 @@ export async function inspectBackup(file: File, signal: AbortSignal) {
   }
 
   const manifest = files.get(MANIFEST)
-  if (!manifest || manifest.size > 32 * 1024 * 1024) throw new Error('Описание архива отсутствует или слишком велико.')
+  if (!manifest || manifest.size > MANIFEST_LIMIT) throw new Error('Описание архива отсутствует или слишком велико.')
   async function entry(name: string, type = '') {
     const item = files.get(name)
     if (!item) throw new Error('В архиве отсутствует файл: ' + name)
@@ -163,7 +184,7 @@ export async function inspectBackup(file: File, signal: AbortSignal) {
     throw new Error('Содержимое архива не соответствует его описанию.')
   }
   const snapshot = files.get('workspace.json')!
-  if (snapshot.size > 128 * 1024 * 1024) throw new Error('Документ в архиве превышает 128 МБ.')
+  if (snapshot.size > DOCUMENT_LIMIT) throw new Error('Документ в архиве превышает 128 МБ.')
   const document: unknown = JSON.parse(await (await entry('workspace.json')).text())
   verifyDocument(document)
   const refs = references(document)
@@ -197,34 +218,37 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function verifyDocument(value: unknown): asserts value is Workspace {
   function invalid(): never { throw new Error('Документ в архиве имеет неизвестный формат.') }
-  function blocks(items: unknown, depth = 0): boolean {
-    return depth <= 120 && Array.isArray(items) && items.every(block => record(block) &&
-      (block.id === undefined || typeof block.id === 'string') &&
-      (block.type === undefined || typeof block.type === 'string' && Object.hasOwn(editorSchema.blockSchema, block.type)) &&
-      (block.children === undefined || blocks(block.children, depth + 1)))
-  }
   if (!record(value) || value.schema !== 1 || !Array.isArray(value.pages) || !Array.isArray(value.databases)) invalid()
   const workspace = value as Workspace
   const ids = new Set<string>()
   for (const page of workspace.pages) {
     if (!page || typeof page.id !== 'string' || !page.id || ids.has(page.id) || typeof page.title !== 'string' ||
-        (page.parentId !== null && typeof page.parentId !== 'string') || !blocks(page.blocks) ||
+        (page.parentId !== null && typeof page.parentId !== 'string') || !validStoredBlocks(page.blocks, editorSchema.blockSchema) ||
         !Array.isArray(page.databaseIds) || !page.databaseIds.every(id => typeof id === 'string')) invalid()
     ids.add(page.id)
   }
+  verifyHierarchy(workspace)
   const dbIds = new Set<string>()
   for (const db of workspace.databases) {
     if (!db || typeof db.id !== 'string' || dbIds.has(db.id) || typeof db.name !== 'string' || !Array.isArray(db.fields) ||
         !db.fields.every(field => field && typeof field.id === 'string' && typeof field.name === 'string' && typeof field.kind === 'string') ||
         !Array.isArray(db.rows) || !db.rows.every(row => row && typeof row.id === 'string' &&
-          typeof row.pageId === 'string' && record(row.cells)) ||
-        (db.templates !== undefined && (!Array.isArray(db.templates) || !db.templates.every(template => template && blocks(template.blocks))))) invalid()
+          typeof row.pageId === 'string' && record(row.cells))) invalid()
+    if (new Set(db.fields.map(field => field.id)).size !== db.fields.length ||
+        new Set(db.rows.map(row => row.id)).size !== db.rows.length) {
+      throw new Error('В базе «' + db.name + '» повторяющиеся идентификаторы полей или записей.')
+    }
+    if (hasRecordParentCycle(db.rows)) throw new Error('В базе «' + db.name + '» циклическая вложенность записей.')
+    if (db.templates !== undefined && !validStoredRecordTemplates(db.templates, editorSchema.blockSchema)) {
+      throw new Error('В архиве повреждён шаблон записи базы «' + db.name + '».')
+    }
     dbIds.add(db.id)
   }
 }
 
 export async function restoreBackup(backup: Awaited<ReturnType<typeof inspectBackup>>,
   progress: (done: number, total: number) => void, signal: AbortSignal) {
+  signal.throwIfAborted()
   const { metadata, entry } = backup
   const document = structuredClone(backup.document)
   const files = new Map<string, Blob>()
@@ -262,6 +286,7 @@ export async function restoreBackup(backup: Awaited<ReturnType<typeof inspectBac
     }
   }
   const copy = { id: 'copy-' + crypto.randomUUID(), createdAt: new Date().toISOString(), pages: document.pages.length }
+  signal.throwIfAborted()
   await saveRestoredCopy(copy, document, files, signal)
   return copy
 }

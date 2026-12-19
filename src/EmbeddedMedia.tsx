@@ -4,6 +4,7 @@ import { ExternalLink, FileUp, Maximize, Minimize, RefreshCw, X } from 'lucide-r
 import { liveServices, liveServiceLink, type LiveService, mediaAddress, providerVideo } from './embeddedSources'
 import { ResizeGrip } from './ResizeGrip'
 import { useEmbedExpansion } from './useEmbedExpansion'
+import { useAttachmentPreview } from './useAttachmentPreview'
 
 export function ServiceLogo({ service, size = 23 }: { service: LiveService; size?: number }) {
   return <img className="service-logo" src={'/' + service + '-brand.svg'} width={size} height={size} alt="" draggable={false}/>
@@ -68,6 +69,18 @@ export function LinkedVideo({ source, original, caption, name, width, showPrevie
       <a href={original} target="_blank" rel="noopener noreferrer"><ExternalLink size={13}/> {showPreview && !readOnly ? 'Открыть на ' + source.label : title}</a>
     </figcaption>
   </figure>
+}
+
+export function AttachmentPlayback({ scope, source, kind, width, name }: {
+  scope: string; source: string; kind: 'audio' | 'video'; width?: number; name: string
+}) {
+  const { preview, onError } = useAttachmentPreview(scope, source)
+  if (preview.status === 'error') return <span role="status">Не удалось загрузить {kind === 'audio' ? 'аудио' : 'видео'}.</span>
+  const url = preview.status === 'ready' ? preview.url : undefined
+  const Player = kind
+  return <Player src={url} controls contentEditable={false} draggable={false} aria-label={name || (kind === 'audio' ? 'Аудио' : 'Видео')}
+    className={kind === 'audio' ? 'bn-audio' : 'bn-visual-media'} width={width || undefined}
+    onError={() => { if (url) onError(url) }}/>
 }
 
 function oneDriveAddress(value: string) {
