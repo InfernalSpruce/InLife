@@ -1,6 +1,7 @@
+import { PageNavigation } from './PageNavigationButtons'
 import { PageLinkCard } from './PageLinkCard'
 import type { RecordAction } from './RecordActions'
-import { duplicateRecords } from './recordCopies'
+import { duplicateRecords, duplicateWorkspaceItem } from './recordCopies'
 import { updateSyncedPages } from './syncedBlocks'
 import { portableColumnProps } from './columnWidths'
 import { copyTree } from './useBlockRange'
@@ -27,7 +28,7 @@ import { cloudSignInMessage } from './cloudConnection'
 import { MobileSidebarEdge, useMobileLayout } from './MobileBlockTools'
 import { isNativeAndroid, readCloudProject } from './cloudConfiguration'
 import { version } from '../package.json'
-import { blockPlacements } from './editorSchema'
+import { blockPlacements, editorSchema } from './editorSchema'
 import { LinkDatabaseDialog } from './LinkDatabaseDialog'
 import { useCallback, useDeferredValue, useEffect, useMemo, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, Cloud, CloudAlert, CloudCheck, CloudOff, Download, Ellipsis, FileText, Menu, Moon, PanelsTopLeft, Plus, RotateCcw, Search, Settings, Star, Sun, Trash2, Upload, X } from 'lucide-react'
@@ -36,7 +37,7 @@ import { DatabaseTable, EditableCell } from './DatabaseTable'
 import { Editor } from './Editor'
 import { IconPicker, itemIcon } from './IconPicker'
 import { RecordPreview } from './RecordPreview'
-import { ancestry, createPage, DEFAULT_TABLE_VIEW, HOME_ID, newRecordCells, titleOf, changeOption, removeFieldOption, statusOptions, type Cell, type Database, type Field, type Page, type RecordTemplate, type ViewLayout, type Workspace } from './model'
+import { ancestry, createPage, DEFAULT_TABLE_VIEW, HOME_ID, newRecordCells, titleOf, changeWorkspaceOption, removeFieldOption, statusOptions, type Cell, type Database, type Field, type Page, type RecordTemplate, type ViewLayout, type Workspace } from './model'
 import { cloud, isCopyScope, isLocalScope, readPendingSyncSpaces } from './storage'
 import { useWorkspace } from './useWorkspace'
 import { searchBreadcrumb, searchWorkspace, type SearchHit, type SearchMode } from './workspaceSearch'
@@ -48,11 +49,11 @@ import { SpacePicker } from './SpacePicker'
 import { canNestPage, movePageInTree, pageDragType, type DropPosition } from './pageMove'
 import { NotesImportDialog } from './NotesImportDialog'
 import { BackupDialog } from './BackupDialog'
-import { clearViewLink, linkedViewId } from './viewLinks'
-import { duplicatePageBranch, emptyWorkspaceTrash, restorePages, visibleWorkspacePages } from './pageBranches'
+import { clearViewLink, linkedViewId, carryDatabaseViews } from './viewLinks'
+import { emptyWorkspaceTrash, restorePages, visibleWorkspacePages } from './pageBranches'
 import { WorkspaceTrash } from './WorkspaceTrash'
 import { mergeBuildinWorkspace } from './buildinImport'
-import { applyRecordCellEdits } from './relationCleanup'
+import { applyRecordCellEdits, mirrorRecordRelations } from './relationCleanup'
 import { clearDriveAccess } from './googleDrive'
 
 const searchPageSize = 40
@@ -237,10 +238,17 @@ function CloudDialog({ session, close, status, sync, readRecovery, syncError, se
         <button className="button ghost" disabled={busy} onClick={async () => {
           if (!cloud) return
           setBusy(true)
-          const { error } = await cloud.auth.signOut()
-          setBusy(false)
-          if (error) setError(error.message)
-          else close()
+          try {
+            if (!await settle()) {
+              setError('Правки ещё не сохранены. Повторите сохранение перед выходом.')
+              return
+            }
+            const { error } = await cloud.auth.signOut()
+            if (error) setError(error.message)
+            else close()
+          } catch {
+            setError('Не удалось выйти из аккаунта.')
+          } finally { setBusy(false) }
         }}>Выйти из аккаунта</button>
       </div>}
       {!changingPassword && <button className="button ghost small" type="button" onClick={async () => {
@@ -300,7 +308,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
   restoringSession: boolean; scope: string; spaceId: string; switchSpace: (id: string) => void; pendingCount: number; session: Session | null; theme: 'light' | 'dark'; toggleTheme: () => void
 }) {
   const copy = isCopyScope(scope)
-  const { data, change, status, error, recovered, dismissRecovery, readRecovery, retry, settle, getPageHistory, applyPageHistory } = useWorkspace(scope, spaceId)
+  const { data, change, status, error, recovered, dismissRecovery, readRecovery, retry, settle, getPageHistory, applyPageHistory, currentWorkspace } = useWorkspace(scope, spaceId)
   const [importBusy, setImportBusy] = useState(false)
   const updates = useAppUpdates(async () => !importBusy && (await settle()) !== 'failed')
   const lastPageKey = 'listva:last-page:' + workspaceKey(scope, spaceId)
@@ -451,6 +459,8 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
     }
     const followHistory = () => {
       setReveal(null)
+      setPreview(null)
+      setSidePageId('')
       followHash()
     }
     if (location.hash) followHash()
@@ -465,6 +475,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
   const allPages = useMemo(() => data?.pages ?? [], [data?.pages])
   const pages = useMemo(() => visibleWorkspacePages(allPages), [allPages])
   const pageMap = useMemo(() => new Map(pages.map(page => [page.id, page])), [pages])
+  const hiddenPageIds = useMemo(() => new Set(allPages.filter(page => !pageMap.has(page.id)).map(page => page.id)), [allPages, pageMap])
   const rowIds = useMemo(() => {
     const ids = new Set<string>()
     for (const database of data?.databases ?? []) for (const row of database.rows) ids.add(row.pageId)
@@ -496,13 +507,13 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
   }), [pageTree, pageMap])
   const pageId = page?.id
   const moveTargets = useMemo(() => pageId && !rowIds.has(pageId) ? parentsFor(pageId) : undefined, [pageId, rowIds, parentsFor])
-  const matches = useMemo(() => searchWorkspace(pages, data?.databases ?? [], deferredQuery, searchMode), [pages, data?.databases, deferredQuery, searchMode])
+  const matches = useMemo(() => searchWorkspace(pages, data?.databases ?? [], deferredQuery, searchMode, hiddenPageIds), [pages, data?.databases, deferredQuery, searchMode, hiddenPageIds])
   const searching = query.trim().length > 0
   const updatingSearch = query !== deferredQuery
 
   useEffect(() => {
     function focusSearch(event: KeyboardEvent) {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      if (event.isComposing || !(event.ctrlKey || event.metaKey) || event.altKey) return
       const editing = event.target instanceof Element && event.target.closest('.bn-editor')
       if (!(event.code === 'KeyF' && event.shiftKey) && !(event.code === 'KeyK' && !event.shiftKey && !editing)) return
       if (document.querySelector('dialog[open], .block-menu-layer:popover-open')) return
@@ -663,8 +674,8 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
         break
       case 'duplicate': {
         const id = crypto.randomUUID()
-        change(workspace => duplicatePageBranch(workspace, item.id, id, session?.user.email))
-        openPage(id)
+        change(workspace => duplicateWorkspaceItem(workspace, item.id, id, session?.user.email))
+        if (currentWorkspace()?.pages.some(page => page.id === id)) openPage(id)
         break
       }
       case 'copy': copyPageLink(item.id); break
@@ -680,7 +691,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
 
   function optionActions(databaseId: string): OptionActions {
     return {
-      change: (field, option, name, color) => updateDatabase(databaseId, database => changeOption(database, field.id, option, name, color)),
+      change: (field, option, name, color) => change(workspace => changeWorkspaceOption(workspace, databaseId, field.id, option, name, color)),
       remove: (field, option) => updateDatabase(databaseId, database => removeFieldOption(database, field.id, option)),
       reorder: (field, source, target) => updateDatabase(databaseId, database => ({
         ...database, fields: database.fields.map(current => {
@@ -706,10 +717,11 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
       const row = source?.rows.find(entry => entry.id === rowId)
       if (!source || !row) return workspace
       const editedAt = new Date().toISOString()
-      return { ...workspace, databases: workspace.databases.map(database => database.id === databaseId ? {
-        ...database, rows: database.rows.map(entry => entry.id === rowId ? { ...entry, cells: applyRecordCellEdits(database.fields, entry.cells, values) } : entry),
+      const edited = { ...row, cells: applyRecordCellEdits(source.fields, row.cells, values) }
+      return mirrorRecordRelations({ ...workspace, databases: workspace.databases.map(database => database.id === databaseId ? {
+        ...database, rows: database.rows.map(entry => entry.id === rowId ? edited : entry),
       } : database), pages: workspace.pages.map(page => page.id === row.pageId
-        ? { ...page, editedAt, editedBy: session?.user.email } : page) }
+        ? { ...page, editedAt, editedBy: session?.user.email } : page) }, databaseId, [{ before: row, after: edited }])
     })
   }
 
@@ -730,9 +742,11 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
       const values = newRecordCells(database.fields, supplied)
       const after = afterRowId ? database.rows.findIndex(row => row.id === afterRowId) : -1
       const rows = [...database.rows]
-      rows.splice(after < 0 ? rows.length : after + 1, 0, { id: rowId, pageId: next.id, parentRowId, cells: values })
-      return { ...workspace, pages: [...workspace.pages, next],
-        databases: workspace.databases.map(database => database.id === databaseId ? { ...database, rows } : database) }
+      const created = { id: rowId, pageId: next.id, parentRowId, cells: values }
+      rows.splice(after < 0 ? rows.length : after + 1, 0, created)
+      return mirrorRecordRelations({ ...workspace, pages: [...workspace.pages, next],
+        databases: workspace.databases.map(database => database.id === databaseId ? { ...database, rows } : database) },
+      databaseId, [{ after: created }])
     })
     return next.id
   }
@@ -757,7 +771,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
     const viewKey = activeTab + '/' + placement
     const activeId = availableViews.some(view => view.id === explicitView) ? explicitView : activeViews[viewKey]
     const render = (tab?: string) => <DatabaseTable key={activeTab + '/' + placement + (tab ?? '')} exportMode={exportMode} databases={data.databases} database={linkedViews ? { ...database, views: linkedViews } : database}
-      pages={recordPages} openPage={(pageId, mode, hiddenFields) => {
+      pages={recordPages} hiddenPageIds={hiddenPageIds} openPage={(pageId, mode, hiddenFields) => {
         recordViewFields.current.set(pageId, hiddenFields)
         if (!matchMedia('(max-width: 680px)').matches && (mode === 'side' || mode === 'center')) { changeSide(() => { setSidePageId(''); setPreview({ pageId, databaseId: id, mode }) }) }
         else openPage(pageId)
@@ -801,7 +815,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
         const idOfField = crypto.randomUUID()
         updateDatabase(id, item => {
           const source = item.fields.find(field => field.id === sourceId)
-          const fields = [...item.fields, { ...(source ? structuredClone(source) : {}), id: idOfField, name, kind }]
+          const fields = [...item.fields, { ...(source ? structuredClone(source) : {}), id: idOfField, name, kind, pairedRelationId: undefined }]
           const copyCell = <T extends { cells: Record<string, Cell> }>(row: T): T => sourceId && sourceId in row.cells
             ? { ...row, cells: { ...row.cells, [idOfField]: structuredClone(row.cells[sourceId]) } } : row
           if (sourceId === 'title') return { ...item, fields, rows: item.rows.map(row => ({
@@ -860,19 +874,24 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
         }
         const transferred = blocks.map(transfer)
         change(workspace => {
-          if (id === host.id || !workspace.pages.some(target => target.id === id && !target.trashed)) return workspace
+          const source = workspace.pages.find(target => target.id === host.id && !target.trashed)
+          const before = workspace.pages.find(target => target.id === id && !target.trashed)
+          if (id === host.id || !source || !before) return workspace
           const withDestination = editWorkspacePage(workspace, id, target => ({ ...target,
             blocks: [...target.blocks, ...transferred], blockComments: { ...target.blockComments, ...comments },
           }))
-          if (!move) return withDestination
           const selected = new Set(blocks.map(block => block.id).filter(Boolean))
           const remove = (items: Page['blocks']): Page['blocks'] => items.flatMap(block => {
             if (selected.has(block.id)) return []
             return [block.children?.length ? { ...block, children: remove(block.children) } : block]
           })
-          return editWorkspacePage(withDestination, host.id, source => ({ ...source, blocks: remove(source.blocks),
+          const placed = !move ? withDestination : editWorkspacePage(withDestination, host.id, source => ({ ...source,
+            blocks: remove(source.blocks),
             blockComments: Object.fromEntries(Object.entries(source.blockComments ?? {}).filter(([key]) => !Object.hasOwn(comments, key))),
           }))
+          const remaining = placed.pages.find(target => target.id === source.id) ?? source
+          return { ...placed, pages: placed.pages.map(target => target.id === id
+            ? carryDatabaseViews(source, remaining, before, target, move) : target) }
         })
       },
       saveComment: (id: string, text: string) => updatePage(host.id, target => ({ ...target,
@@ -907,7 +926,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
         return field.kind !== 'date' || (field.icon && field.icon !== 'date') ? <Icon size={15} aria-hidden="true" /> : null
       })()}<span className="property-label" title={field.name}>{field.name}</span></span>
       <EditableCell field={field} value={record.cells[field.id]} context={{ row: record, page: host,
-        fields: database.fields, databases: data!.databases, pages: pageMap, scope }} options={optionActions(database.id)}
+        fields: database.fields, databases: data!.databases, pages: pageMap, hiddenPageIds, scope }} options={optionActions(database.id)}
         update={value => setCell(database.id, record.id, field.id, value)} />
     </div> : null
     const hiddenIds = new Set([...(host.hiddenPropertyIds ?? []), ...(recordViewFields.current.get(host.id) ?? database?.views?.[0]?.hiddenFieldIds ?? [])])
@@ -920,7 +939,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
               autoFocus={!exportMode && newPage === host.id} onChange={event => {
                 const title = event.target.value
                 updatePage(host.id, item => ({ ...item, title }))
-              }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} />{record && !exportMode && <span className="record-title-mobile">
+              }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur() }} />{record && !exportMode && <span className="record-title-mobile">
                 <span aria-hidden="true">{host.title || 'Без названия'}</span>
                 <textarea aria-label="Название записи" rows={2} placeholder="Без названия" value={host.title} onChange={event => {
                   const title = event.currentTarget.value.replace(/\n/g, '')
@@ -1038,6 +1057,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
       <label className="search"><Search size={17} aria-hidden="true" /><input ref={searchInput} type="search"
         aria-label="Поиск по пространству" placeholder="Поиск по пространству" value={query} onChange={event => { setQuery(event.target.value); setShownResults(searchPageSize) }}
         onKeyDown={event => {
+          if (event.nativeEvent.isComposing) return
           if (event.key === 'Escape' && searching) {
             event.preventDefault()
             setQuery('')
@@ -1152,7 +1172,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
             {database.fields.filter(field => !host.hiddenPropertyIds?.includes(field.id)).map(field => <div className="record-property" key={field.id}>
               <span className="record-property-name">{field.name}</span>
               <EditableCell field={field} value={row.cells[field.id]} update={() => { }}
-                context={{ row, page: host, fields: database.fields, databases: data!.databases, pages: records, scope }}/>
+                context={{ row, page: host, fields: database.fields, databases: data!.databases, pages: records, hiddenPageIds, scope }}/>
             </div>)}
           </section>
         }} />
@@ -1166,9 +1186,13 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
           onOpenChange={setImportOpen} onBusyChange={setImportBusy}
           merge={async (archives, repairDates) => {
             change(current => archives.reduce((next, archive) => mergeBuildinWorkspace(next, archive, repairDates), current))
-            const result = await settle()
-            if (result === 'failed') throw new Error('Импортированные страницы пока не удалось сохранить.')
-            if (result === 'device' && session) throw new Error('Импорт сохранён на устройстве. Облако ответит позже.')
+            let result = await settle(true)
+            if (result === 'failed') {
+              await retry(true)
+              result = await settle(true)
+            }
+            if (result === 'failed') throw new Error('Импортированные страницы пока не удалось сохранить. Повторите импорт.')
+            return result
           }} />}
         <div className="workspace-tabs" id="workspace-tabs" data-mobile-open={mobileTabs} data-export-control>
           <div className="workspace-tab-list" role="group" aria-label="Открытые вкладки">{tabs.map(tab => {
@@ -1190,6 +1214,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
           <button className="icon-button mobile-toggle" aria-label="Открыть меню" onClick={() => setMobileMenu(true)}><Menu size={23} /></button>
           {sidebarHidden && <button className="icon-button sidebar-show" aria-label="Показать левое меню" title="Показать левое меню"
             onClick={() => saveSidebarHidden(false)}><ChevronsRight size={19} /></button>}
+          <PageNavigation />
           <nav className="breadcrumbs" aria-label="Путь к странице">
             {rowDatabaseHost && <><button onClick={() => openPage(rowDatabaseHost.id)}>{rowDatabase?.name}</button><ChevronRight size={13} /></>}
             {path.map((item, index) => {
@@ -1205,7 +1230,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
             <button type="button" className="icon-button mobile-tabs-toggle" aria-label="Вкладки"
               aria-controls="workspace-tabs" aria-expanded={mobileTabs} onClick={() => setMobileTabs(value => !value)}><PanelsTopLeft size={17}/></button>
             <ExportIndicator />
-            {page && !mobile && <SharePageButton key={page.id} page={page} space={spaceId} scope={scope} enabled={!!session && !copy} settle={settle} />}
+            {page && !mobile && <SharePageButton key={page.id} page={page} pages={data?.pages ?? []} space={spaceId} scope={scope} enabled={!!session && !copy} settle={settle} />}
             {copy ? <a className="button ghost small" href={location.pathname}>Основное пространство</a>
               : <button className="button ghost small sync-button" onClick={() => setCloudDialog(true)}>{!session ? <CloudOff size={17} /> : status === 'saving' || status === 'loading' ? <RotateCcw className="sync-progress-icon" size={17} /> : status === 'error' || status === 'offline' ? <CloudAlert size={17} /> : <CloudCheck size={17} />}<span>{session ? status === 'saved' && pendingCount ? 'Другие пространства синхронизируются' : syncLabels[status] : 'Войти'}</span></button>}
             {page && data && <>
@@ -1221,8 +1246,8 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
                       onClick={() => updatePage(page.id, item => ({ ...item, favorite: !item.favorite }))}>
                       <Star size={16}/> {page.favorite ? 'Убрать из избранного' : 'Добавить в избранное'}
                     </button>
-                    <SharePageButton menuItem key={page.id} page={page} space={spaceId} scope={scope} enabled={!!session && !copy} settle={settle} />
                   </> : undefined}
+                  publication={<SharePageButton menuItem key={page.id} page={page} pages={data.pages} space={spaceId} scope={scope} enabled={!!session && !copy} settle={settle} />}
                   update={settings => updatePage(page.id, item => ({ ...item, ...settings }))}
                   move={parentId => updatePage(page.id, item => ({ ...item, parentId }))}
                   copy={() => { void navigator.clipboard.writeText(pageUrl(page.id))
@@ -1257,7 +1282,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
         {(error || fileError) && <div className="notice" role="alert"><span>{fileError || error}</span>
           <button className="button secondary small" onClick={() => fileError ? setFileError('') : retry()}>{fileError ? 'Закрыть' : 'Повторить'}</button></div>}
         {recovered && <div className="notice" role="status">
-          <span>Заметки объединены. Исходная версия с этого устройства сохранена в резервной копии.</span>
+          <span>Отдельная копия правок сохранена на этом устройстве.</span>
           {isLocalScope(scope)
             ? <button className="button secondary small" onClick={() => setBackupOpen(true)}>Открыть черновики</button>
             : <button className="button secondary small" onClick={() => exportWorkspace(recovered)}>Скачать копию</button>}
@@ -1321,7 +1346,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
       }} />}
     {preview && previewPage && previewDatabase && previewRow && <RecordPreview key={preview.pageId}
       page={previewPage} row={previewRow} context={{ row: previewRow, page: previewPage, fields: previewDatabase.fields,
-        databases: data?.databases ?? [], pages: pageMap, scope, open: () => openPage(previewPage.id) }} fields={previewDatabase.fields} hiddenIds={[...(previewPage.hiddenPropertyIds ?? []), ...(recordViewFields.current.get(previewPage.id) ?? previewDatabase.views?.[0]?.hiddenFieldIds ?? [])]} scope={scope} theme={theme} mode={preview.mode}
+        databases: data?.databases ?? [], pages: pageMap, hiddenPageIds, scope, open: () => openPage(previewPage.id) }} fields={previewDatabase.fields} hiddenIds={[...(previewPage.hiddenPropertyIds ?? []), ...(recordViewFields.current.get(previewPage.id) ?? previewDatabase.views?.[0]?.hiddenFieldIds ?? [])]} scope={scope} theme={theme} mode={preview.mode}
       resize={resizeSide} editorProps={editorLinks(previewPage)} close={() => changeSide(() => setPreview(null))} navigate={() => openPage(preview.pageId)}
       updatePage={update => updatePage(preview.pageId, update)}
       optionActions={optionActions(previewDatabase.id)}
@@ -1348,14 +1373,20 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
     {pageHistory && page?.id === pageHistory.pageId && <PageHistoryDialog key={page.id} page={page}
       versions={pageHistory.versions} close={() => setPageHistory(undefined)}
       restore={(expected, entry, blockIds, properties) => applyPageHistory(expected, workspace => editWorkspacePage(workspace, expected.id, current => {
-        const { page: restored, skipped } = restorePageHistory(current, entry, blockIds, properties)
+        const { page: restored, skipped } = restorePageHistory(current, entry, blockIds, properties, editorSchema.blockSchema)
         return skipped.length ? current : restored
       }))} />}
-    {backupOpen && data && <BackupDialog scope={scope} spaceId={spaceId} workspace={data} close={() => setBackupOpen(false)}
+    {backupOpen && data && <BackupDialog scope={scope} spaceId={spaceId} currentWorkspace={currentWorkspace} close={() => setBackupOpen(false)}
       readRecovery={readRecovery} settle={async () => (await settle(true)) !== 'failed'} />}
     {notesImportOpen && <NotesImportDialog scope={scope} close={() => setNotesImportOpen(false)}
-      merge={(archive, first, missing) => {
-        change(current => ({ ...current, pages: [...current.pages, ...archive.pages], databases: [...current.databases, ...archive.databases] }))
+      merge={async (append, first, missing, retryLocal) => {
+        change(append)
+        let result = await settle(true)
+        if (result === 'failed' && retryLocal) {
+          await retry(true)
+          result = await settle(true)
+        }
+        if (result === 'failed') throw new Error('Файлы прочитаны, но заметки пока не сохранились. Повторите импорт.')
         openPage(first)
         if (missing) setFileError('Импорт завершён. Не найдено вложений: ' + missing + '.')
       }}/> }

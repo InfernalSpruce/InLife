@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { ChevronDown, Ellipsis } from 'lucide-react'
 import type { TableView } from './model'
 import { ViewQuickMenu, type ViewActions } from './ViewQuickMenu'
-import { layouts } from './ViewSettings'
+import { viewIcon, layouts } from './ViewSettings'
 
 export function ViewTabs({ views, active, select, actions, createView }: {
   views: TableView[]
@@ -71,7 +71,7 @@ export function ViewTabs({ views, active, select, actions, createView }: {
     <div ref={ruler} className="view-tab-ruler" aria-hidden="true">
       {views.map(view => {
         const layout = layouts[view.layout ?? 'table']
-        const Icon = layout.icon
+        const Icon = viewIcon(view)
         return <span className="view-tab" key={view.id}>
           <span className="view-tab-icon"><Icon size={15}/></span>
           <span className="view-tab-label"><span>{view.name || layout.name}</span>{view.id === active && <ChevronDown size={12}/>}</span>
@@ -106,14 +106,13 @@ function ViewTab({ view, active, select, actions, overflow = false, beforeConfig
   beforeConfigure?: () => HTMLButtonElement | null
 }) {
   const id = useId()
-  const icon = useRef<HTMLButtonElement>(null)
+  const label = useRef<HTMLButtonElement>(null)
   const layout = layouts[view.layout ?? 'table']
-  const Icon = layout.icon
+  const Icon = viewIcon(view)
   const name = view.name || layout.name
   return <div className={'view-tab' + (overflow ? ' view-tab-overflow' : '')} data-active={active}>
-    <button ref={icon} type="button" className="view-tab-icon" aria-label={'Действия вида «' + name + '»'}
-      aria-haspopup="dialog" popoverTarget={id}><Icon size={15} aria-hidden="true"/></button>
-    <button type="button" className="view-tab-label" aria-pressed={active} title={name}
+    <span className="view-tab-icon" aria-hidden="true"><Icon size={15}/></span>
+    <button ref={label} type="button" className="view-tab-label" aria-pressed={active} title={name}
       aria-haspopup={active ? 'dialog' : undefined} popoverTarget={active ? id : undefined}
       onClick={active ? undefined : event => {
         event.preventDefault()
@@ -121,6 +120,6 @@ function ViewTab({ view, active, select, actions, overflow = false, beforeConfig
       }}>
       <span>{name}</span>{active && <ChevronDown size={12} aria-hidden="true"/>}
     </button>
-    <ViewQuickMenu view={view} id={id} trigger={icon} actions={actions} beforeConfigure={beforeConfigure}/>
+    <ViewQuickMenu view={view} id={id} trigger={label} actions={actions} beforeConfigure={beforeConfigure}/>
   </div>
 }

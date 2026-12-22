@@ -1,6 +1,6 @@
 import { Check, ChevronLeft, ChevronRight, Ellipsis, GripVertical, Plus, Trash2 } from 'lucide-react'
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { dateCellText, dateInputValue, optionColor, OPTION_COLORS, statusOptions, type Cell, type Field, type OptionColor } from './model'
+import { dateCellText, dateInputValue, optionColor, OPTION_COLORS, statusOptions, updateDateCellValue, type Cell, type Field, type OptionColor } from './model'
 import { useAnchoredPopover } from './useAnchoredPopover'
 
 export function Picker({ label, preview, renderPanel, calendar = false, onOpen }: {
@@ -40,14 +40,11 @@ export function DateCell({ field, value, update }: { field: Field; value?: Cell;
   const today = keyOf(new Date())
   const year = month.getFullYear(), monthIndex = month.getMonth()
   const offset = (new Date(year, monthIndex, 1).getDay() + 6) % 7
-  function save(date: string, time = currentTime, finish = endValue) {
+  function save(date: string, time?: string, finish?: string) {
     setText(undefined)
     setInvalid(false)
-    if (date) {
-      setMonth(new Date(date + 'T12:00:00'))
-      const timePart = time ? time === currentTime ? startValue.slice(10) : 'T' + time : ''
-      update(date + timePart + (finish && dateInputValue(finish) >= date ? '|' + finish : ''))
-    } else update('')
+    if (date) setMonth(new Date(date + 'T12:00:00'))
+    update(updateDateCellValue(value, date, time, finish))
   }
   function parseText() {
     if (text === undefined) return
@@ -67,7 +64,7 @@ export function DateCell({ field, value, update }: { field: Field; value?: Cell;
       value={text ?? (start ? displayDate(start, field.dateFormat ?? format) : '')} onChange={event => { setText(event.target.value); setInvalid(false) }}
       aria-invalid={invalid || undefined}
       onBlur={parseText} onKeyDown={event => {
-        if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); parseText() }
+        if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); parseText() }
       }} />
     <div className="date-picker-month"><strong>{monthName.format(month)}</strong>
       <button className="icon-button" type="button" aria-label="Предыдущий месяц" onClick={() => setMonth(new Date(year, monthIndex - 1, 1))}><ChevronLeft size={16}/></button>
@@ -85,8 +82,8 @@ export function DateCell({ field, value, update }: { field: Field; value?: Cell;
       setFormat(event.target.value); localStorage.setItem('inlife-date-format', event.target.value)
     }}><option value="dmy">ДД.ММ.ГГГГ</option><option value="iso">ГГГГ-ММ-ДД</option></select></label>}
     {start && <>
-      <label className="cell-picker-line">Дата окончания<input type="date" min={start} value={end} onChange={event => save(start, currentTime, event.target.value)} /></label>
-      {field.showTime !== false && <label className="cell-picker-line">Время<input type="time" value={currentTime} onChange={event => save(start, event.target.value)} /></label>}
+      <label className="cell-picker-line">Дата окончания<input type="date" min={start} value={end} onInput={event => save(start, undefined, event.currentTarget.value)} /></label>
+      {field.showTime !== false && <label className="cell-picker-line">Время<input type="time" value={currentTime} onInput={event => save(start, event.currentTarget.value)} /></label>}
     </>}
     <div className="date-picker-footer">
       {start && <button className="button ghost small" type="button" onClick={() => save('')}>Очистить дату</button>}

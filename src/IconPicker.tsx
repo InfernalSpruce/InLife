@@ -60,14 +60,16 @@ export function itemIcon(name: string | undefined, fallback: keyof typeof icons 
   return Emoji
 }
 
-export function IconPicker({ value, fallback, label, onChange, className, size, portal = false }: {
+export function IconPicker({ value, fallback, label, onChange, className, size, portal = false, allowImage = true, defaultIcon }: {
   value?: string
   fallback: keyof typeof icons
+  defaultIcon?: ComponentType<ItemIconProps>
   label: string
   onChange: (value: string) => void
   className?: string
   size?: number
   portal?: boolean
+  allowImage?: boolean
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [query, setQuery] = useState('')
@@ -79,7 +81,7 @@ export function IconPicker({ value, fallback, label, onChange, className, size, 
     if (!modal.open) modal.showModal()
     modal.querySelector<HTMLInputElement>('input[placeholder="Поиск эмодзи"], input[aria-label="Поиск иконок"]')?.focus({ preventScroll: true })
   }, [open, tab])
-  const Icon = itemIcon(value, fallback)
+  const Icon = !value && defaultIcon ? defaultIcon : itemIcon(value, fallback)
   const select = (value: string) => { onChange(value); dialog.current?.close() }
   const results = Object.entries(icons).filter(([id, [, name]]) =>
     (id + ' ' + name).toLocaleLowerCase('ru').includes(query.trim().toLocaleLowerCase('ru')))
@@ -92,7 +94,7 @@ export function IconPicker({ value, fallback, label, onChange, className, size, 
       <div className="media-tabs">
         <button type="button" aria-pressed={tab === 'emoji'} onClick={() => { setTab('emoji'); setQuery('') }}>Эмодзи</button>
         <button type="button" aria-pressed={tab === 'icons'} onClick={() => { setTab('icons'); setQuery('') }}>Иконки</button>
-        <button type="button" aria-pressed={tab === 'image'} onClick={() => setTab('image')}>Изображение</button>
+        {allowImage && <button type="button" aria-pressed={tab === 'image'} onClick={() => setTab('image')}>Изображение</button>}
       </div>
       {open && (tab === 'image' ? <ImageSourceForm choose={source => select('image:' + source)} /> : tab === 'emoji' ? <EmojiCatalog value={value} select={select} /> : <>
         <label className="icon-search"><Search size={16} aria-hidden="true" />
@@ -100,12 +102,12 @@ export function IconPicker({ value, fallback, label, onChange, className, size, 
         </label>
         <div className="icon-picker-results">
           <div className="icon-grid">{results.map(([id, [Choice, name]]) =>
-            <button type="button" key={id} title={name} aria-label={name} aria-pressed={id === (value ?? fallback)}
+            <button type="button" key={id} title={name} aria-label={name} aria-pressed={id === (value ?? (defaultIcon ? undefined : fallback))}
               onClick={() => select(id)}><Choice size={21} aria-hidden="true" /></button>)}</div>
         </div>
         {!results.length && <p>Совпадений нет.</p>}
       </>)}
-      {value && value !== fallback && <button className="button ghost small" type="button" onClick={() => select(fallback)}>Сбросить иконку</button>}
+      {!defaultIcon && value && value !== fallback && <button className="button ghost small" type="button" onClick={() => select(fallback)}>Сбросить иконку</button>}
     </DismissibleDialog>
   )
   return <>

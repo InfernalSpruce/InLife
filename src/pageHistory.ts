@@ -2,12 +2,13 @@ import type { Page } from './model'
 import { sameJson as equivalent } from './workspacePatch.ts'
 
 type Block = Page['blocks'][number]
+export type PageHistoryBlockSchema = Readonly<Record<string, { content: string; propSchema: Readonly<Record<string, { default: unknown }>> }>>
 type Snapshot = Pick<Page, 'title' | 'icon' | 'cover' | 'coverPosition' | 'fullWidth' | 'smallText' | 'font' | 'showOutline' | 'blocks'>
 export const pageHistoryProperties = ['title', 'icon', 'cover', 'coverPosition', 'fullWidth', 'smallText', 'font', 'showOutline'] as const
 export type PageHistoryProperty = typeof pageHistoryProperties[number]
 export type PageHistoryEntry = { id: string; at: number; snapshot: Snapshot }
 export type PageHistoryBlockChange = {
-  id: string; kind: 'added' | 'removed' | 'changed' | 'moved'; selectable: boolean; before?: Block; after?: Block; contentChanged?: boolean; reordered?: boolean
+  id: string; kind: 'added' | 'removed' | 'changed' | 'moved'; selectable: boolean; insideSyncedBlock: boolean; before?: Block; after?: Block; contentChanged?: boolean; reordered?: boolean
 }
 export type PageHistoryKind = 'edit' | 'restore'
 export type PageHistoryTimeline = { entries: PageHistoryEntry[]; lastAt: number; lastKind: PageHistoryKind }
@@ -22,6 +23,61 @@ export function pageHistorySnapshot(page: Page): Snapshot {
 
 const blockValue = ({ children: _children, ...rest }: Block) => rest
 
+function comparableInline(content: unknown) {
+  if (Array.isArray(content) && content.every(item => typeof item === 'string' ||
+    item?.type === 'text' && !Object.keys(item.styles ?? {}).length)) {
+    return content.map(item => typeof item === 'string' ? item : item.text).join('')
+  }
+  return content ?? ''
+}
+
+const defaultCellProps = { colspan: 1, rowspan: 1, backgroundColor: 'default', textColor: 'default', textAlignment: 'left' }
+
+function comparableTable(content: Block['content']) {
+  if (!content || typeof content !== 'object' || Array.isArray(content) || content.type !== 'tableContent') return content
+  return {
+    ...content,
+    headerRows: content.headerRows || undefined,
+    headerCols: content.headerCols || undefined,
+    columnWidths: content.columnWidths?.some(width => width != null) ? content.columnWidths.map(width => width ?? null) : undefined,
+    rows: content.rows.map(row => ({ ...row, cells: row.cells.map(cell => {
+      if (!cell || typeof cell !== 'object' || Array.isArray(cell) || !('content' in cell)) {
+        return { type: 'tableCell', content: comparableInline(cell) }
+      }
+      const props = Object.fromEntries(Object.entries(cell.props ?? {}).filter(([key, value]) =>
+        !Object.hasOwn(defaultCellProps, key) || !equivalent(value, defaultCellProps[key as keyof typeof defaultCellProps])))
+      return { ...cell, content: comparableInline(cell.content), props: Object.keys(props).length ? props : undefined }
+    }) })),
+  }
+}
+
+function comparableBlock(block: Block, schema?: PageHistoryBlockSchema) {
+  const value = blockValue(block)
+  const type = value.type ?? 'paragraph'
+  const definition = schema?.[type]
+  if (!definition) return value
+  const props = Object.fromEntries(Object.entries(value.props ?? {}).filter(([key, setting]) =>
+    !Object.hasOwn(definition.propSchema, key) || !equivalent(setting, definition.propSchema[key].default)))
+  const content = definition.content === 'inline' || definition.content === 'plain' ? comparableInline(value.content)
+    : definition.content === 'table' ? comparableTable(value.content) : value.content
+  return { ...value, type, content, props: Object.keys(props).length ? props : undefined }
+}
+
+function equivalentBlocks(left: Block[], right: Block[], schema?: PageHistoryBlockSchema): boolean {
+  if (!schema) return equivalent(left, right)
+  return left === right || left.length === right.length && left.every((block, index) => {
+    const other = right[index]
+    return equivalent(comparableBlock(block, schema), comparableBlock(other, schema)) &&
+      equivalentBlocks(block.children ?? [], other.children ?? [], schema)
+  })
+}
+
+function equivalentSnapshots(left: Snapshot, right: Snapshot, schema?: PageHistoryBlockSchema) {
+  const { blocks: a, ...leftProps } = left
+  const { blocks: b, ...rightProps } = right
+  return equivalent(leftProps, rightProps) && equivalentBlocks(a, b, schema)
+}
+
 export function addPageHistory(previous: PageHistoryTimeline | undefined, entry: PageHistoryEntry, kind: PageHistoryKind): PageHistoryTimeline {
   const last = previous?.entries[0]
   if (previous && last && kind === 'edit' && previous.lastKind === 'edit' && entry.at >= previous.lastAt &&
@@ -35,17 +91,18 @@ export function addPageHistory(previous: PageHistoryTimeline | undefined, entry:
   return { entries, lastAt, lastKind: late ? previous.lastKind : kind }
 }
 
-type Location = { block: Block; parent: string | null | undefined; siblings: Block[] }
+type Location = { block: Block; parent: string | null | undefined; siblings: Block[]; insideSyncedBlock: boolean }
 function index(blocks: Block[]) {
   const locations = new Map<string, Location>()
   const repeated = new Set<string>()
   let anonymous = false
-  function visit(items: Block[], parent: Location['parent']) {
+  function visit(items: Block[], parent: Location['parent'], synced = false) {
     for (const block of items) {
+      const insideSyncedBlock = synced || (block.type === 'listvaSynced' && !!block.props?.syncId)
       if (!block.id) anonymous = true
       else if (locations.has(block.id)) repeated.add(block.id)
-      else locations.set(block.id, { block, parent, siblings: items })
-      if (block.children?.length) visit(block.children, block.id || undefined)
+      else locations.set(block.id, { block, parent, siblings: items, insideSyncedBlock })
+      if (block.children?.length) visit(block.children, block.id || undefined, insideSyncedBlock)
     }
   }
   visit(blocks, null)
@@ -102,7 +159,7 @@ function insertNearOriginalNeighbors(items: Block[], before: Location, block: Bl
   return [...items.slice(0, position), block, ...items.slice(position)]
 }
 
-export function pageHistoryChanges(currentPage: Page, entry: PageHistoryEntry) {
+export function pageHistoryChanges(currentPage: Page, entry: PageHistoryEntry, schema?: PageHistoryBlockSchema) {
   const { blocks: current, ...props } = pageHistorySnapshot(currentPage)
   const { blocks: previous, ...oldProps } = entry.snapshot
   const old = index(previous), now = index(current)
@@ -119,17 +176,18 @@ export function pageHistoryChanges(currentPage: Page, entry: PageHistoryEntry) {
   }
   for (const id of new Set([...old.locations.keys(), ...now.locations.keys()])) {
     const before = old.locations.get(id), after = now.locations.get(id)
-    const common = { id, before: before?.block, after: after?.block }
+    const common = { id, before: before?.block, after: after?.block, insideSyncedBlock: !!(before?.insideSyncedBlock || after?.insideSyncedBlock) }
     const present = before ?? after!
     const validParent = !fallback && present.parent !== undefined
     if (before && after) {
-      const edited = !equivalent(blockValue(before.block), blockValue(after.block))
+      const oldValue = comparableBlock(before.block, schema), newValue = comparableBlock(after.block, schema)
+      const edited = !equivalent(oldValue, newValue)
       const reordered = before.parent === after.parent && !orderKept(before, after)
       if (before.parent !== after.parent || reordered) {
         blocks.push({ ...common, kind: 'moved', contentChanged: edited, reordered,
           selectable: validParent && after.parent !== undefined && (edited || reordered || canRestorePosition(id, before, after, now.locations)) })
       } else if (edited) {
-        blocks.push({ ...common, kind: 'changed', selectable: validParent })
+        blocks.push({ ...common, kind: 'changed', selectable: validParent, contentChanged: !equivalent(oldValue.content, newValue.content) })
       }
     } else {
       const other = before ? now : old
@@ -140,18 +198,18 @@ export function pageHistoryChanges(currentPage: Page, entry: PageHistoryEntry) {
     }
   }
   const properties = pageHistoryProperties.filter(key => !equivalent(props[key], oldProps[key]))
-  return { blocks, properties, propertiesChanged: !!properties.length, requiresFullRestore: fallback && !equivalent(current, previous) }
+  return { blocks, properties, propertiesChanged: !!properties.length, requiresFullRestore: fallback && !equivalentBlocks(current, previous, schema) }
 }
 
 export function restorePageHistory(currentPage: Page, entry: PageHistoryEntry, blockIds?: readonly string[],
-  properties: readonly PageHistoryProperty[] = []) {
+  properties: readonly PageHistoryProperty[] = [], schema?: PageHistoryBlockSchema) {
   if (!blockIds) {
-    if (equivalent(pageHistorySnapshot(currentPage), entry.snapshot)) return { page: currentPage, skipped: [] as string[] }
+    if (equivalentSnapshots(pageHistorySnapshot(currentPage), entry.snapshot, schema)) return { page: currentPage, skipped: [] as string[] }
     const snapshot = structuredClone(entry.snapshot)
     // Keep parent, trash, database membership and other non-editor references as they are today.
     return { page: { ...currentPage, ...snapshot }, skipped: [] as string[] }
   }
-  const diff = pageHistoryChanges(currentPage, entry)
+  const diff = pageHistoryChanges(currentPage, entry, schema)
   const changes = new Map(diff.blocks.map(change => [change.id, change]))
   const restoredProps = diff.properties.filter(key => properties.includes(key))
   const old = index(entry.snapshot.blocks).locations
@@ -216,5 +274,5 @@ export function restorePageHistory(currentPage: Page, entry: PageHistoryEntry, b
   return { page: { ...currentPage, ...props, blocks }, skipped }
 }
 
-export const hasPageHistoryEdit = (before: Page, after: Page) =>
-  before.id === after.id && !equivalent(pageHistorySnapshot(before), pageHistorySnapshot(after))
+export const hasPageHistoryEdit = (before: Page, after: Page, schema?: PageHistoryBlockSchema) =>
+  before.id === after.id && !equivalentSnapshots(pageHistorySnapshot(before), pageHistorySnapshot(after), schema)

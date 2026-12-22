@@ -36,11 +36,12 @@ export type Field = {
   showTime?: boolean; dateFormat?: 'dmy' | 'iso'; numberFormat?: 'number' | 'percent' | 'RUB' | 'USD' | 'EUR'; decimals?: number
   buttonLabel?: string; fileType?: 'image' | 'audio' | 'video' | 'pdf'
   options?: string[]; optionColors?: Record<string, OptionColor>
-  targetDatabaseId?: string; relationId?: string; rollupFieldId?: string; expression?: string
+  targetDatabaseId?: string; pairedRelationId?: string; relationId?: string; rollupFieldId?: string; expression?: string
   rollupOperation?: RollupOperation; importedRollup?: boolean
 }
 export type Cell = string | number | boolean | string[]
 export type Row = { id: string; pageId: string; parentRowId?: string; cells: Record<string, Cell> }
+export const relationPageIds = (value: Cell | undefined) => Array.isArray(value) ? value : typeof value === 'string' && value ? [value] : []
 export const partialBuildinRelationKey = (fieldId: string) => '!buildin-partial:' + fieldId
 export type ViewLayout = 'table' | 'board' | 'calendar' | 'list' | 'gallery' | 'chart' | 'dashboard' | 'timeline' | 'feed' | 'map' | 'form'
 export type FilterMode = 'all' | 'any'
@@ -54,6 +55,7 @@ export type ColumnCalculation = 'none' | 'count' | 'filled' | 'empty' | 'unique'
 export type TableView = {
   id: string
   name: string
+  icon?: string
   layout?: ViewLayout
   displayFieldId?: string
   endFieldId?: string
@@ -99,7 +101,7 @@ export type Database = { id: string; name: string; fields: Field[]; rows: Row[];
 
 export const DEFAULT_TABLE_VIEW: TableView = { id: 'default', name: 'Таблица' }
 export type Workspace = { schema: 1; pages: Page[]; databases: Database[] }
-export type CachedWorkspace = { data: Workspace; revision: number | null; storageRevision?: number; dirty: boolean; localWriteId?: string; cloudBase?: Workspace; cloudAttempt?: { id: string; snapshot: Omit<CachedWorkspace, 'cloudAttempt'> } }
+export type CachedWorkspace = { data: Workspace; revision: number | null; storageRevision?: number; dirty: boolean; localWriteId?: string; cloudWriterId?: string; cloudBase?: Workspace; cloudAttempt?: { id: string; snapshot: Omit<CachedWorkspace, 'cloudAttempt'> } }
 
 export const HOME_ID = 'home'
 export const STATUS_OPTIONS = ['В процессе', 'Запланировано', 'Готово']
@@ -164,8 +166,13 @@ export function titleOf(page?: Page) {
   return page?.title.trim() || 'Без названия'
 }
 
+export function editorBlocks(page: Pick<Page, 'id' | 'blocks'>): Page['blocks'] {
+  return page.blocks.length ? page.blocks : [{ id: 'block-' + page.id + '-0', type: 'paragraph' }]
+}
+
 export function createPage(parentId: string | null, title = '', icon: PageIcon = 'file'): Page {
-  return { id: crypto.randomUUID(), parentId, title, icon, blocks: [{ type: 'paragraph' }], databaseIds: [] }
+  const id = crypto.randomUUID()
+  return { id, parentId, title, icon, blocks: editorBlocks({ id, blocks: [] }), databaseIds: [] }
 }
 
 export function seedWorkspace(): Workspace {
@@ -240,6 +247,26 @@ export function dateInputValue(input?: Cell) {
   return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === result ? result : ''
 }
 
+export function dateRangeValue(start: string, end = '') {
+  const first = dateInputValue(start)
+  const last = dateInputValue(end)
+  if (!first) return undefined
+  return first + start.slice(10) + (last ? '|' + last + end.slice(10) : '')
+}
+
+export function updateDateCellValue(value: Cell | undefined, start: string, time?: string, end?: string) {
+  const day = dateInputValue(start)
+  if (!day) return ''
+  const [prior, priorEnd = ''] = typeof value === 'string' ? value.split('|') : ['']
+  const clock = /^([T ])(\d{2}:\d{2})(.*)$/.exec(prior.slice(10))
+  const nextTime = time ?? clock?.[2]
+  const suffix = nextTime ? (clock?.[1] ?? 'T') + nextTime + (clock?.[3] ?? '') : ''
+  const finish = end ?? priorEnd
+  const last = dateInputValue(finish)
+  const endSuffix = finish.length > 10 ? finish.slice(10) : priorEnd.slice(10)
+  return day + suffix + (last >= day ? '|' + last + endSuffix : '')
+}
+
 export function dateEndValue(input?: Cell) {
   return typeof input === 'string' ? dateInputValue(input.split('|')[1]) : ''
 }
@@ -257,7 +284,7 @@ export function dateCellText(value: Cell | undefined, showTime = true, format = 
   return from && to ? from + ' – ' + to : from
 }
 
-export function changeOption(database: Database, fieldId: string, previous: string, name: string, color: OptionColor): Database {
+function changeOption(database: Database, fieldId: string, previous: string, name: string, color: OptionColor): Database {
   const field = database.fields.find(item => item.id === fieldId)
   if (!field) return database
   const choices = statusOptions(field)
@@ -278,6 +305,34 @@ export function changeOption(database: Database, fieldId: string, previous: stri
     rows: database.rows.map(rename),
     templates: database.templates?.map(rename),
   }
+}
+
+export function changeWorkspaceOption<T extends Pick<Workspace, 'pages' | 'databases'>>(workspace: T, databaseId: string, fieldId: string,
+  previous: string, name: string, color: OptionColor): T {
+  const source = workspace.databases.find(database => database.id === databaseId)
+  if (!source) return workspace
+  let database = changeOption(source, fieldId, previous, name, color)
+  if (source === database) return workspace
+  let pages = workspace.pages
+  if (previous && previous !== name) {
+    const rule = <R extends { fieldId: string; value: string }>(item: R) =>
+      item.fieldId === fieldId && item.value === previous ? { ...item, value: name } : item
+    const keys = (items?: string[]) => items?.includes(previous)
+      ? [...new Set(items.map(item => item === previous ? name : item))] : items
+    const group = (item?: BoardGrouping) => item?.fieldId === fieldId
+      ? { ...item, hiddenKeys: keys(item.hiddenKeys), collapsedKeys: keys(item.collapsedKeys) } : item
+    const views = (items: TableView[]) => items.map(view => ({
+      ...view, filter: view.filter && rule(view.filter), filters: view.filters?.map(rule),
+      filterGroups: view.filterGroups?.map(group => ({ ...group, rules: group.rules.map(rule) })),
+      boardGroup: group(view.boardGroup), boardSubgroup: group(view.boardSubgroup),
+    }))
+    if (database.views) database = { ...database, views: views(database.views) }
+    pages = pages.map(page => {
+      const linked = page.linkedViews?.[databaseId]
+      return linked ? { ...page, linkedViews: { ...page.linkedViews, [databaseId]: views(linked) } } : page
+    })
+  }
+  return { ...workspace, pages, databases: workspace.databases.map(item => item === source ? database : item) }
 }
 
 const migratedChoices = new WeakMap<Database, Database>()
@@ -334,7 +389,8 @@ export function normalizeWorkspaceDates(workspace: Workspace): Workspace {
       changed ||= cached !== database
       return cached
     }
-    const dates = database.fields.filter(field => field.kind === 'date')
+    const dates = database.fields.filter(field => field.kind === 'date' || field.kind === 'rollup' &&
+      field.importedRollup && (field.rollupOperation === 'earliest' || field.rollupOperation === 'latest'))
     if (!dates.length) {
       normalizedDates.set(database, database)
       return database
@@ -344,11 +400,11 @@ export function normalizeWorkspaceDates(workspace: Workspace): Workspace {
       let next = cells
       for (const { id } of dates) {
         const value = cells[id]
-        if (typeof value !== 'string' || !value.slice(0, 10).includes('/')) continue
-        const day = dateInputValue(value)
-        if (!day) continue
+        if (typeof value !== 'string' || !value.includes('/')) continue
+        const normalized = value.split('|').map(part => dateRangeValue(part) ?? part).join('|')
+        if (normalized === value) continue
         if (next === cells) next = { ...cells }
-        next[id] = day + value.slice(10)
+        next[id] = normalized
       }
       return next
     }

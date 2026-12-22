@@ -1,8 +1,8 @@
-import { partialBuildinRelationKey, titleOf, type Cell, type Database, type Field, type Page, type Row } from './model'
+import { dateCellText, partialBuildinRelationKey, relationPageIds, titleOf, type Cell, type Database, type Field, type Page, type Row } from './model'
 
 import { sameBuildinProperty } from './buildinIds'
 
-export type FieldContext = { row: Row; page?: Page; fields: Field[]; databases: Database[]; pages: Map<string, Page>; scope: string; open?: () => void; allowImportedSnapshot?: boolean }
+export type FieldContext = { row: Row; page?: Page; fields: Field[]; databases: Database[]; pages: Map<string, Page>; hiddenPageIds?: ReadonlySet<string>; scope: string; open?: () => void; allowImportedSnapshot?: boolean }
 
 const rowIndexes = new WeakMap<Row[], Map<string, Row[]>>()
 const recordDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
@@ -82,7 +82,19 @@ function arithmetic(expression: string, context: FieldContext) {
   return index === tokens.length && Number.isFinite(result) ? Number(result.toPrecision(12)) : undefined
 }
 
-export function recordFieldValue(field: Field, context: FieldContext, stack = new Map<Row, Set<Field>>()): Cell | undefined {
+export function visibleRelationPage(context: FieldContext, id: string) {
+  const page = context.pages.get(id)
+  return !page?.trashed && !context.hiddenPageIds?.has(id) ? page : undefined
+}
+
+const unresolvedRollup = Symbol()
+
+export function recordFieldValue(field: Field, context: FieldContext): Cell | undefined {
+  const value = readFieldValue(field, context, new Map())
+  return value === unresolvedRollup ? undefined : value
+}
+
+function readFieldValue(field: Field, context: FieldContext, stack: Map<Row, Set<Field>>): Cell | typeof unresolvedRollup | undefined {
   const { row, page, fields, databases } = context
   switch (field.kind) {
     case 'id': return row.id
@@ -93,20 +105,24 @@ export function recordFieldValue(field: Field, context: FieldContext, stack = ne
     case 'formula': return arithmetic(field.expression ?? '', context)
     case 'rollup': {
       const operation = field.rollupOperation ?? (field.rollupFieldId ? 'sum' : 'count')
-      const snapshot = field.importedRollup && context.allowImportedSnapshot !== false ? row.cells[field.id] : undefined
-      if (operation === 'snapshot' || stack.get(row)?.has(field) || stack.size >= 32) return snapshot
       const propertyMatches = (id: string, expected?: string) =>
         id === expected || field.importedRollup && sameBuildinProperty(id, expected)
       const relation = fields.find(item => item.kind === 'relation' && propertyMatches(item.id, field.relationId))
+      const relationValue = relation && row.cells[relation.id]
+      const isHidden = (id: string) => context.hiddenPageIds?.has(id) || context.pages.get(id)?.trashed
+      const snapshot = field.importedRollup && context.allowImportedSnapshot !== false &&
+        !relationPageIds(relationValue).some(isHidden)
+        ? row.cells[field.id] : undefined
+      const unresolved = snapshot ?? unresolvedRollup
+      if (operation === 'snapshot' || stack.get(row)?.has(field) || stack.size >= 32) return unresolved
       const target = databases.find(item => item.id === relation?.targetDatabaseId)
-      if (!relation || !target) return snapshot
-      const relationValue = row.cells[relation.id]
+      if (!relation || !target) return unresolved
       const partial = row.cells[partialBuildinRelationKey(relation.id)]
-      if (typeof partial === 'string' && partial === JSON.stringify(relationValue)) return snapshot
+      if (typeof partial === 'string' && partial === JSON.stringify(relationValue)) return unresolved
       const targetField = target.fields.find(item => propertyMatches(item.id, field.rollupFieldId))
       const titleField = field.rollupFieldId === 'title' || (!!target.sourceTitleFieldId && propertyMatches(target.sourceTitleFieldId, field.rollupFieldId))
-      if (operation !== 'count' && !targetField && !titleField) return snapshot
-      const ids = new Set(Array.isArray(relationValue) ? relationValue : [])
+      if (operation !== 'count' && !targetField && !titleField) return unresolved
+      const ids = new Set(relationPageIds(relationValue))
       const index = rowsByPage(target.rows)
       const values: Cell[] = []
       let count = 0
@@ -117,16 +133,17 @@ export function recordFieldValue(field: Field, context: FieldContext, stack = ne
         for (const id of ids) {
           const linked = context.pages.get(id)
           const targetRows = index.get(id)
-          if (!linked || linked.trashed || !targetRows?.length) {
-            if (field.importedRollup) return snapshot
+          if (isHidden(id)) continue
+          if (!linked || !targetRows?.length) {
+            if (field.importedRollup) return unresolved
             continue
           }
           count += targetRows.length
           if (operation === 'count') continue
           for (const targetRow of targetRows) {
-            const value = targetField ? recordFieldValue(targetField, { ...context, row: targetRow, page: linked, fields: target.fields }, stack) : linked.title
+            const value = targetField ? readFieldValue(targetField, { ...context, row: targetRow, page: linked, fields: target.fields }, stack) : linked.title
+            if (value === unresolvedRollup) return unresolved
             if (value !== undefined && value !== '' && (!Array.isArray(value) || value.length)) values.push(value)
-            else if (targetField?.kind === 'rollup') return snapshot
           }
         }
       } finally {
@@ -141,7 +158,7 @@ export function recordFieldValue(field: Field, context: FieldContext, stack = ne
         if (targetField?.kind === 'files') return labels.map(value => decodeFile(value).name)
         if (targetField?.kind === 'relation') return labels.flatMap(id => {
           const linked = context.pages.get(id)
-          return linked && !linked.trashed ? [titleOf(linked)] : []
+          return linked && !isHidden(id) ? [titleOf(linked)] : []
         })
         return labels
       }
@@ -150,14 +167,14 @@ export function recordFieldValue(field: Field, context: FieldContext, stack = ne
         const dates = values.flatMap(value => typeof value === 'string' && Number.isFinite(Date.parse(value.split('|')[0]))
           ? [{ value, time: Date.parse(value.split('|')[0]) }] : [])
         return dates.reduce<typeof dates[number] | undefined>((best, date) =>
-          !best || (operation === 'earliest' ? date.time < best.time : date.time > best.time) ? date : best, undefined)?.value ?? snapshot
+          !best || (operation === 'earliest' ? date.time < best.time : date.time > best.time) ? date : best, undefined)?.value ?? unresolved
       }
       let total = 0, numberCount = 0, min = Infinity, max = -Infinity
       for (const value of values) if (typeof value === 'number' && Number.isFinite(value)) {
         total += value; numberCount++; min = Math.min(min, value); max = Math.max(max, value)
       }
-      if (operation === 'sum') return numberCount || !values.length ? total : snapshot
-      if (!numberCount) return values.length ? snapshot : undefined
+      if (operation === 'sum') return numberCount || !values.length ? total : unresolved
+      if (!numberCount) return values.length ? unresolved : undefined
       return operation === 'average' ? total / numberCount : operation === 'min' ? min : max
     }
     default: return row.cells[field.id]
@@ -166,7 +183,13 @@ export function recordFieldValue(field: Field, context: FieldContext, stack = ne
 
 export function fieldDisplayValue(field: Field, context: FieldContext) {
   const value = recordFieldValue(field, context)
-  if (field.kind === 'relation' && Array.isArray(value)) return value.filter(id => context.pages.has(id)).map(id => titleOf(context.pages.get(id)))
+  if (typeof value === 'string' && field.kind === 'rollup' && (field.rollupOperation === 'earliest' || field.rollupOperation === 'latest')) {
+    return dateCellText(value, field.showTime, field.dateFormat) || value
+  }
+  if (field.kind === 'relation') return [...new Set(relationPageIds(value))].flatMap(id => {
+    const page = visibleRelationPage(context, id)
+    return page ? [titleOf(page)] : []
+  })
   if (field.kind === 'files' && Array.isArray(value)) return value.map(value => decodeFile(value).name)
   if ((field.kind === 'created-at' || field.kind === 'edited-at') && typeof value === 'string') {
     const date = new Date(value)

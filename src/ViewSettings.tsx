@@ -1,3 +1,4 @@
+import { IconPicker, itemIcon } from './IconPicker'
 import { SettingsSelect } from './SettingsSelect'
 import { DismissibleDialog } from './DismissibleDialog'
 import { ArrowDownWideNarrow, Eye, Layers, ListTree, ListFilter, Settings2, CalendarDays, ChartNoAxesColumn, Columns3, GalleryHorizontal, LayoutDashboard, List, Map, Newspaper, Rows3, SquarePen, Table2, X } from 'lucide-react'
@@ -11,6 +12,10 @@ export const layouts = {
   timeline: { name: 'Таймлайн', icon: Rows3 }, feed: { name: 'Лента', icon: Newspaper },
   map: { name: 'Карта', icon: Map }, calendar: { name: 'Календарь', icon: CalendarDays },
   form: { name: 'Форма', icon: SquarePen },
+}
+
+export function viewIcon(view: TableView) {
+  return view.icon && !view.icon.startsWith('image:') ? itemIcon(view.icon, 'table') : layouts[view.layout ?? 'table'].icon
 }
 
 export function LayoutChoices({ value, choose }: { value?: ViewLayout; choose: (value: ViewLayout) => void }) {
@@ -75,6 +80,10 @@ export function ViewSettings({ view, fields, candidates, resolvedDisplayId, upda
         onChange={event => update({ name: event.target.value })} /></label>
       <section className="view-display-settings" aria-label="Основные настройки">
         <h3>Отображение</h3>
+        <div className="settings-line"><span>Иконка вида</span><span>
+          <IconPicker value={view.icon?.startsWith('image:') ? undefined : view.icon} fallback="table" defaultIcon={layouts[layout].icon} allowImage={false} label="Изменить иконку вида" onChange={icon => update({ icon })} />
+          {view.icon && <button type="button" className="button ghost small" onClick={() => update({ icon: undefined })}>Сбросить</button>}
+        </span></div>
         <label className="settings-line">Тип вида<SettingsSelect label="Тип вида" icons={Object.fromEntries(Object.entries(layouts).map(([id, { icon: Icon }]) => [id, <Icon size={15} aria-hidden="true"/>]))} value={layout} onChange={event => update({
           layout: event.target.value as ViewLayout, displayFieldId: undefined, endFieldId: undefined,
         })}>{Object.entries(layouts).map(([id, option]) => <option value={id} key={id}>{option.name}</option>)}</SettingsSelect></label>

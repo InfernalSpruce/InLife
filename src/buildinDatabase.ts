@@ -1,10 +1,12 @@
-import { dateInputValue, OPTION_COLORS, partialBuildinRelationKey, type Cell, type Database, type Field, type FieldKind, type OptionColor, type RollupOperation } from './model'
+import { OPTION_COLORS, partialBuildinRelationKey, type Cell, type Database, type Field, type FieldKind, type OptionColor, type RollupOperation } from './model'
 import { buildinId, buildinPropertyKey, sameBuildinProperty } from './buildinIds'
+import { buildinDateValue } from './buildinDates'
 
 type Dict = Record<string, unknown>
 type MapId = (id: string) => Promise<string>
 type Warn = (message: string) => void
-type ReadRelation = (propertyId: string) => Promise<unknown[] | { partial: unknown[] } | undefined>
+type CaptureFile = (asset: { propertyId: string; index: number; key: string; name: string; original: string; size: unknown }) => boolean
+type ReadProperty = (propertyId: string, kind: 'relation' | 'people' | 'files') => Promise<unknown[] | { partial: unknown[] } | undefined>
 
 const object = (value: unknown): Dict => value && typeof value === 'object' && !Array.isArray(value) ? value as Dict : {}
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : []
@@ -38,31 +40,35 @@ export async function buildinDatabaseFields(properties: unknown, mapId: MapId, w
   const title = schema.find(({ value }) => value.type === 'title')
   const seen = new Set<string>()
   const fields: Field[] = []
+  const optionNames = new Map<string, Map<string, string>>()
   for (const { key, value } of schema) {
     const sourceType = text(value.type)
     if (sourceType === 'title') continue
     const id = text(value.id) || key
-    if (seen.has(id)) { warn('В схеме Buildin пропущено повторяющееся поле.'); continue }
-    seen.add(id)
+    const identity = buildinPropertyKey(id)
+    if (seen.has(identity)) { warn('В схеме Buildin пропущено повторяющееся поле.'); continue }
+    seen.add(identity)
     const name = text(value.name) || key
     const kind = Object.hasOwn(fieldsByType, sourceType) ? fieldsByType[sourceType] : 'text'
     const config = object(value[sourceType])
-    const options = Object.fromEntries(list(config.options).flatMap(raw => {
-      const item = object(raw)
+    const sourceOptions = list(config.options).map(object)
+    const options = new Map<string, string>(sourceOptions.flatMap(item => {
       const name = text(item.name)
       return name ? [[name, text(item.color)]] : []
     }))
     const field: Field = { id, name, kind }
     if (['select', 'multi-select'].includes(kind)) {
-      field.options = Object.keys(options)
-      field.optionColors = Object.fromEntries(Object.entries(options).flatMap(([name, color]) => color && Object.hasOwn(OPTION_COLORS, color)
+      field.options = [...options.keys()]
+      optionNames.set(id, new Map(sourceOptions.flatMap(option => typeof option.id === 'string' && typeof option.name === 'string'
+        ? [[buildinPropertyKey(option.id), option.name]] : [])))
+      field.optionColors = Object.fromEntries([...options.entries()].flatMap(([name, color]) => color && Object.hasOwn(OPTION_COLORS, color)
         ? [[name, color as OptionColor]] : []))
     }
     if (kind === 'number' && Object.hasOwn(numberFormats, text(config.format))) field.numberFormat = numberFormats[text(config.format)]
     if (kind === 'relation') {
       const target = buildinId(config.database_id)
       if (target) field.targetDatabaseId = await mapId(target)
-      if (text(config.synced_property_id)) warn('Двусторонние связи перенесены с обеих сторон, если обе базы выбраны. Последующие правки связей InLife не синхронизируются автоматически.')
+      if (target && text(config.synced_property_id)) field.pairedRelationId = text(config.synced_property_id)
     }
     if (kind === 'rollup') {
       field.relationId = text(config.relation_property_id) || undefined
@@ -78,81 +84,113 @@ export async function buildinDatabaseFields(properties: unknown, mapId: MapId, w
   for (const field of fields) if (field.kind === 'rollup' && field.relationId) {
     field.relationId = fields.find(item => item.kind === 'relation' && sameBuildinProperty(item.id, field.relationId))?.id ?? field.relationId
   }
-  return { fields, titleFieldName: title && (text(title.value.name) || title.key), titleFieldId: title && (text(title.value.id) || title.key) }
+  return { fields, optionNames, titleFieldName: title && (text(title.value.name) || title.key), titleFieldId: title && (text(title.value.id) || title.key) }
 }
 
-function dateValue(value: unknown) {
-  const start = text(object(value).start) || text(value)
-  const end = text(object(value).end)
-  return dateInputValue(start) ? dateInputValue(end) ? start + '|' + end : start : undefined
-}
-
-function calculatedValue(value: unknown): Cell | undefined {
+function calculatedValue(value: unknown, warn?: Warn): Cell | undefined {
   if (typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean') return value
   if (Array.isArray(value)) return value.flatMap(item => {
-    const result = calculatedValue(item)
+    const result = calculatedValue(item, warn)
     return Array.isArray(result) ? result : result === undefined ? [] : [String(result)]
   })
   const raw = object(value)
   const kind = text(raw.type)
-  if (kind === 'date') return dateValue(raw.date)
+  if (kind === 'date') return buildinDateValue(raw.date, warn)
   if (kind === 'title' || kind === 'rich_text') return richText(raw[kind])
   if (kind === 'text') return text(raw.plain_text) || text(object(raw.text).content) || text(raw.text)
-  if (kind && Object.hasOwn(raw, kind)) return calculatedValue(raw[kind])
+  if (kind && Object.hasOwn(raw, kind)) return calculatedValue(raw[kind], warn)
   return text(raw.plain_text) || text(raw.name) || undefined
 }
 
-export async function buildinRecordCells(fields: Field[], properties: unknown, mapId: MapId, warn: Warn, readRelation?: ReadRelation, recordUrl?: string) {
+export async function buildinRecordCells(fields: Field[], properties: unknown, mapId: MapId, warn: Warn, readProperty?: ReadProperty, recordUrl?: string,
+  optionNames?: ReadonlyMap<string, ReadonlyMap<string, string>>, captureFile?: CaptureFile) {
   const source = object(properties)
   const byId = new Map(Object.entries(source).map(([key, raw]) => {
     const value = object(raw)
     return [buildinPropertyKey(text(value.id) || key), value]
   }))
   const result = Object.create(null) as Record<string, Cell>
+  async function propertyList(kind: 'relation' | 'people' | 'files', id: string, value: Dict, cell: unknown) {
+    const embedded = Array.isArray(cell) ? cell : object(cell).results
+    const known = list(embedded)
+    if (value.has_more !== true && object(cell).has_more !== true) {
+      return { values: known, known, incomplete: !Array.isArray(embedded) }
+    }
+    const all = await readProperty?.(id, kind)
+    return Array.isArray(all) ? { values: all, known, incomplete: false }
+      : { values: [...known, ...(all?.partial ?? [])], known, incomplete: true }
+  }
   for (const field of fields) {
-    const value = byId.get(buildinPropertyKey(field.id)) ?? object(source[field.name])
+    const named = object(source[field.name])
+    const value = byId.get(buildinPropertyKey(field.id)) ?? (text(named.id) ? {} : named)
     const type = text(value.type)
     const cell = value[type]
     let converted: Cell | undefined
     if (field.kind === 'relation') {
-      const embedded = Array.isArray(cell) ? cell : object(cell).results
-      let refs = list(embedded)
-      let partial = !Array.isArray(embedded)
-      if (value.has_more === true || object(cell).has_more === true) {
-        const all = await readRelation?.(field.id)
-        partial = !Array.isArray(all)
-        if (Array.isArray(all)) refs = all
-        else if (all) refs = [...refs, ...all.partial]
-      }
+      const { values: refs, incomplete } = await propertyList('relation', field.id, value, cell)
       const ids = refs.flatMap(ref => {
         const item = object(ref)
         const related = object(item.relation)
         const id = buildinId(related.id ?? related.page_id ?? item.page_id ?? (item.type === 'relation' ? undefined : item.id) ?? ref)
         return id ? [id] : []
       })
-      partial ||= ids.length !== refs.length
+      const partial = incomplete || ids.length !== refs.length
       if (partial) warn('Buildin вернул неполную связь. Для неё сводки используют исходный результат, если он доступен.')
       converted = await Promise.all([...new Set(ids)].map(mapId))
       if (partial) result[partialBuildinRelationKey(field.id)] = JSON.stringify(converted)
-    } else if (field.kind === 'date') converted = dateValue(cell)
+    } else if (field.kind === 'date') converted = buildinDateValue(cell, warn)
     else if (field.kind === 'select' || field.kind === 'multi-select') {
-      const names = (Array.isArray(cell) ? cell : [cell]).map(entry => text(object(entry).name) || text(entry)).filter(Boolean)
+      const known = optionNames?.get(field.id)
+      const names = [...new Set((Array.isArray(cell) ? cell : [cell]).map(entry => {
+        const option = object(entry)
+        return known?.get(buildinPropertyKey(text(option.id))) || text(option.name) || text(entry)
+      }).filter(Boolean))]
       converted = field.kind === 'select' ? names[0] : names
     } else if (field.kind === 'files') {
-      converted = list(cell).flatMap(item => {
+      const { values, incomplete } = await propertyList('files', field.id, value, cell)
+      if (incomplete && (value.has_more === true || object(cell).has_more === true))
+        warn('Buildin вернул неполный список файлов. Сохранены доступные вложения.')
+      const seen = new Set<string>()
+      const savedFiles: string[] = []
+      for (const item of values) {
         const file = object(item)
         const source = safeHttp(object(file.external).url)
         const name = text(file.name) || 'Файл Buildin'
-        if (!source) {
-          warn('Закрытые файлы в полях баз не скачаны. Если известен адрес записи Buildin, сохранена ссылка на неё.')
-          return recordUrl ? [JSON.stringify({ name, source: recordUrl, referenceOnly: true })] : []
+        const recordFile = object(file.file)
+        const key = text(recordFile.oss_name)
+        const identity = key || (source ? source + '|' + name : text(file.id))
+        if (incomplete && identity) {
+          if (seen.has(identity)) continue
+          seen.add(identity)
         }
-        return [JSON.stringify({ name, source })]
-      })
+        if (!source) {
+          const original = recordUrl ? JSON.stringify({ name, source: recordUrl, referenceOnly: true }) : undefined
+          const captured = original && file.type === 'file' && key && captureFile?.({ propertyId: field.id,
+            index: savedFiles.length, key, name, original, size: recordFile.size ?? file.size })
+          if (!captured) warn('Закрытые файлы в полях баз не скачаны: сохранены ссылки на записи Buildin.')
+          if (original) savedFiles.push(original)
+        } else savedFiles.push(JSON.stringify({ name, source }))
+      }
+      converted = savedFiles
     } else if (type === 'formula' || type === 'rollup') {
-      const computed = calculatedValue(cell)
+      const computed = calculatedValue(cell, warn)
       converted = field.kind === 'text' && Array.isArray(computed) ? computed.join(', ') : computed
-    } else if (type === 'people') converted = list(cell).map(personName).filter(Boolean).join(', ')
+    } else if (type === 'people') {
+      const { values, known, incomplete } = await propertyList('people', field.id, value, cell)
+      const names = new Map(known.flatMap(person => {
+        const entry = object(person)
+        return typeof entry.id === 'string' && typeof entry.name === 'string' ? [[entry.id, entry.name]] : []
+      }))
+      const byId = new Map<string, string>()
+      for (const person of values) {
+        const entry = object(person)
+        const id = text(entry.id)
+        const name = text(entry.name) || names.get(id) || personName(person)
+        if (name && (!byId.has(id || name) || text(entry.name))) byId.set(id || name, name)
+      }
+      if (incomplete && (value.has_more === true || object(cell).has_more === true)) warn('Buildin вернул неполный список людей. Сохранены доступные имена.')
+      converted = [...byId.values()].join(', ')
+    }
     else if (type === 'created_by' || type === 'last_edited_by') converted = personName(cell) || undefined
     else if (typeof cell === 'boolean' || typeof cell === 'number') converted = cell
     else if (cell != null) converted = richText(cell) || undefined
@@ -162,16 +200,20 @@ export async function buildinRecordCells(fields: Field[], properties: unknown, m
 }
 
 export function checkBuildinDatabaseLinks(databases: Database[], warn: Warn) {
+  const rowsByDatabase = new Map<string, Set<string>>()
   const byId = new Map(databases.map(database => [database.id, database]))
   for (const database of databases) {
-    const importedRows = new Set(database.rows.map(row => row.pageId))
     for (const relation of database.fields.filter(field => field.kind === 'relation')) {
       const target = relation.targetDatabaseId ? byId.get(relation.targetDatabaseId) : undefined
       if (!target) {
         warn('Некоторые связанные базы не включены в перенос. Их ссылки сохранены и станут доступными после импорта недостающих баз.')
         continue
       }
-      const targetPages = target === database ? importedRows : new Set(target.rows.map(row => row.pageId))
+      let targetPages = rowsByDatabase.get(target.id)
+      if (!targetPages) {
+        targetPages = new Set(target.rows.map(row => row.pageId))
+        rowsByDatabase.set(target.id, targetPages)
+      }
       if (database.rows.some(row => {
         const ids = row.cells[relation.id]
         return Array.isArray(ids) && ids.some(id => !targetPages.has(id))

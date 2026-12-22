@@ -216,11 +216,19 @@ test('opening the same local recovery version reuses the saved copy without touc
   assert.strictEqual(values.get('local').data, original)
   assert.equal(values.get('listva:restored-copies').length, 1)
 
+  await t.test('cloud backup reads the current document after pending changes settle', async () => {
+    let current = original
+    const signal = AbortSignal.timeout(1000)
+    const settled = async () => { current = alternative; return true }
+    const result = await readBackupWorkspace('cloud-user', 'cloud-user', () => current, settled, signal)
+    assert.strictEqual(result, alternative)
+  })
+
   await t.test('backup reads the newest committed workspace, not a stale tab snapshot', async () => {
     const signal = AbortSignal.timeout(1000)
     const settled = async () => { values.set('local', { data: alternative }); return true }
-    assert.strictEqual(await readBackupWorkspace('local', 'local', original, settled, signal), alternative)
-    await assert.rejects(readBackupWorkspace('local', 'local', original, async () => false, signal), /сохранить текущие правки/)
+    assert.strictEqual(await readBackupWorkspace('local', 'local', () => original, settled, signal), alternative)
+    await assert.rejects(readBackupWorkspace('local', 'local', () => original, async () => false, signal), /сохранить текущие правки/)
   })
 })
 
@@ -269,4 +277,24 @@ test('backup does not export records or fields with repeated identifiers', async
     const broken = { ...original, databases: [suspect] }
     await assert.rejects(archiveOf(exportBackup, broken), /повторяющиеся идентификаторы/)
   }
+})
+
+test('backup does not save malformed database views that would crash when opened', async t => {
+  const { exportBackup } = await fixture(t)
+  const document = structuredClone(original)
+  document.databases[0].views = [{ id: 'list', name: 'Задачи', hiddenFieldIds: {} }]
+  await assert.rejects(archiveOf(exportBackup, document), /неизвестный формат/)
+})
+
+test('backup inspection rejects malformed cells but accepts a legacy blank', async t => {
+  const { exportBackup, inspectBackup, writes } = await fixture(t)
+  const document = structuredClone(original)
+  document.databases[0].rows[0].cells.legacyBlank = null
+  const { file } = await archiveOf(exportBackup, document)
+  assert.equal((await inspectBackup(file, AbortSignal.timeout(2000))).document.databases[0].rows[0].cells.legacyBlank,null)
+  const entries = unzipSync(new Uint8Array(await file.arrayBuffer()))
+  document.databases[0].rows[0].cells.relation = ['child', 42]
+  entries['workspace.json'] = strToU8(JSON.stringify(document))
+  await assert.rejects(inspectBackup(new File([zipSync(entries,{ level: 0 })],'invalid-cells.zip'),AbortSignal.timeout(2000)),/неизвестный формат/)
+  assert.equal(writes.length,0)
 })

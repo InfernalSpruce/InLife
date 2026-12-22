@@ -94,3 +94,43 @@ test('public database export omits reference-only links to private Buildin recor
   assert.equal(publicLink.href, 'https://buildin.ai/share/public-example')
   assert.equal(publicLink.content[0].styles.bold, true)
 })
+
+test('restricted publication includes only selected branches, even with embedded database records and nested links', async () => {
+  const virtual = '\0bookmark-selection-fixture'
+  const bundle = await rolldown({
+    input: './src/sharedDocument.ts',
+    plugins: [{
+      name: 'stub bookmark UI',
+      resolveId: request => request === './WebBookmark' ? virtual : null,
+      load: id => id === virtual ? 'export const bookmarkUrl = () => undefined, previewImage = () => undefined' : null,
+    }],
+  })
+  const { output } = await bundle.generate({ format: 'es', codeSplitting: false })
+  await bundle.close()
+  const { publishedDocument, defaultPresentation } = await import('data:text/javascript;base64,' + Buffer.from(output[0].code).toString('base64'))
+  const page = (id, parentId, title = id) => ({ id, parentId, title, databaseIds: [], blocks: [] })
+  const root = page('root', null)
+  root.databaseIds = ['db']
+  root.blocks = [
+    { type: 'listvaSubpage', props: { pageId: 'private' } },
+    { type: 'paragraph', content: [{ type: 'listvaPageLink', props: { pageId: 'hidden-record' }, content: [{ type: 'text', text: 'not public' }] }] },
+  ]
+  const pages = [root, page('folder', 'root'), page('published', 'folder'), page('private', 'folder', 'secret'),
+    page('detached', 'private'), page('hidden-record', 'folder', 'not public'), page('new-after-publish', 'folder'),
+    page('unrelated', null)]
+  const db = { id: 'db', name: 'db', fields: [], rows: [{ id: 'row', pageId: 'hidden-record', cells: {} }] }
+  const input = { schema: 1, pages, databases: [db] }
+  const selection = ['folder','published','detached','unrelated']
+  const result = publishedDocument(input, root.id, true, { ...defaultPresentation, tree: true }, 2, selection)
+  assert.deepEqual(result.pages.map(item => item.id), ['root','folder','published'])
+  assert.deepEqual(result.databases[0].rows, [])
+  assert.equal(result.selectionVersion, 1)
+  assert.equal(result.presentation.tree, true)
+  assert.equal(result.pages[0].blocks.length, 1)
+  assert.deepEqual(result.pages[0].blocks[0].content, [])
+  assert.ok(!JSON.stringify(result).includes('secret'))
+  const closed = publishedDocument(input, root.id, false, defaultPresentation, 3, [])
+  assert.deepEqual(closed.pages.map(item => item.id), ['root'])
+  const legacy = publishedDocument(input, root.id, true, defaultPresentation, 3)
+  assert.ok(legacy.pages.some(item => item.id === 'new-after-publish'))
+})

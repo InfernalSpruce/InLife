@@ -17,6 +17,11 @@ export function buildinUrl(raw: unknown, inline = false) {
   } catch { }
 }
 
+function plainWebLink(raw: unknown) {
+  const url = buildinUrl(raw, true)
+  return url?.startsWith('http://') ? url : undefined
+}
+
 const backgroundAliases: Record<string, string> = {
   light_yellow: 'yellow', light_green: 'green', light_blue: 'blue', light_purple: 'purple', light_red: 'red',
   yellow_green: 'green', green_blue: 'blue', blue_purple: 'purple', purple_red: 'pink', red_orange: 'orange',
@@ -53,7 +58,7 @@ export function buildinInline(input: unknown) {
       ...((style.code === true || raw.type === 'equation') && { code: true as const }),
       ...(textColor && { textColor }), ...(backgroundColor && { backgroundColor }),
     } }
-    const href = buildinUrl(raw.href ?? buildinObject(source.link).url, true)
+    const href = buildinUrl(raw.href, true) ?? buildinUrl(buildinObject(source.link).url, true)
       ?? (page ? 'https://buildin.ai/docs/' + page : database ? 'https://buildin.ai/database/' + database : undefined)
     return [href ? { type: 'link' as const, href, content: [item] } : item]
   })
@@ -63,17 +68,18 @@ const plain = (input: unknown) => buildinInline(input).map(part => part.type ===
 const link = (href: string, label: string) => ({ type: 'link' as const, href, content: [{ type: 'text' as const, text: label, styles: {} }] })
 const codeAliases: Record<string, string> = { 'plain text': 'text', 'c++': 'cpp', 'c#': 'csharp', shell: 'bash', 'shell session': 'bash' }
 
-function mapTree(input: unknown, depth = 0): NoteBlock | undefined {
+function mapTree(input: unknown, truncated: () => NoteBlock, limit: number, depth = 0): NoteBlock | undefined {
+  if (depth >= limit) return truncated()
   const value = buildinObject(input)
   const run = buildinInline(value.rich_text)
   const label = text(value.text) || plain(value.text) || text(value.title) || plain(value.title) || text(value.label)
-  if (depth >= 25 || !run.length && !label && !Array.isArray(value.children)) return
-  const children = list(value.children).map(child => mapTree(child, depth + 1)).filter((child): child is NoteBlock => !!child)
+  if (!run.length && !label && !Array.isArray(value.children)) return
+  const children = list(value.children).map(child => mapTree(child, truncated, limit, depth + 1)).filter((child): child is NoteBlock => !!child)
   return { type: 'paragraph', props: colors(value), content: run.length ? run : label, children }
 }
 
 export function buildinBlock(type: string, value: Dict, children: NoteBlock[] | undefined,
-  note: (warning: string) => void, sourceUrl: string, widths: number[] = [], syncId?: string): NoteBlock {
+  note: (warning: string) => void, sourceUrl: string, widths: number[] = [], syncId?: string, depth = 0): NoteBlock {
   const content = buildinInline(value.rich_text)
   const props = colors(value)
   switch (type) {
@@ -107,17 +113,20 @@ export function buildinBlock(type: string, value: Dict, children: NoteBlock[] | 
       return { type: 'paragraph', content: [link(href, plain(value.title) || 'Страница Buildin')], children }
     }
     case 'image': case 'file': case 'video': case 'audio': case 'pdf': {
-      const url = buildinUrl(buildinObject(value.external).url ?? (value.type !== 'file' ? value.url : undefined))
+      const external = buildinObject(value.external).url
+      const legacy = value.type === 'file' ? undefined : value.url
+      const url = buildinUrl(external) ?? buildinUrl(legacy)
       const name = text(value.name) || 'Вложение Buildin'
       const caption = plain(value.caption)
       if (url) return { type: type === 'pdf' ? 'file' : type, props: { url, name, caption } }
-      note('Файлы без постоянного адреса оставлены ссылками на исходную страницу Buildin.')
-      return { type: 'paragraph', content: [link(sourceUrl, caption || name)] }
+      const linkOnly = plainWebLink(external) ?? plainWebLink(legacy)
+      if (!linkOnly) note('Файлы без постоянного адреса оставлены ссылками на исходную страницу Buildin.')
+      return { type: 'paragraph', content: [link(linkOnly ?? sourceUrl, caption || name)] }
     }
     case 'bookmark': case 'embed': {
       const url = buildinUrl(value.url)
       const title = plain(value.title) || plain(value.caption)
-      if (!url) return { type: 'paragraph', content: [link(sourceUrl, title || 'Вставка Buildin')] }
+      if (!url) return { type: 'paragraph', content: [link(plainWebLink(value.url) ?? sourceUrl, title || 'Вставка Buildin')] }
       if (type === 'embed') {
         if (providerVideo(url)) return { type: 'video', props: { url, name: title } }
         const service = (Object.keys(liveServices) as LiveService[]).find(key => liveServiceLink(key, url))
@@ -136,8 +145,14 @@ export function buildinBlock(type: string, value: Dict, children: NoteBlock[] | 
         children: children?.length ? children : [{ type: 'paragraph', content: [link(sourceUrl, 'Синхро-блок Buildin')] }] }
     case 'mind_map':
     case 'child_mind_map': {
-      const tree = mapTree(value.root)
-      const nodes = list(value.nodes).map(node => mapTree(node)).filter((node): node is NoteBlock => !!node)
+      const truncated = (): NoteBlock => {
+        note('Часть слишком глубокой интеллект-карты не помещается в редактор. Сохранена ссылка на источник Buildin.')
+        const id = type === 'child_mind_map' ? buildinId(value.mind_map_id ?? value.page_id ?? value.id) : undefined
+        return { type: 'paragraph', content: [link(id ? 'https://buildin.ai/docs/' + id : sourceUrl, 'Продолжение в Buildin (ссылка в режиме «Список»)')] }
+      }
+      const limit = 100 - depth
+      const tree = mapTree(value.root, truncated, limit)
+      const nodes = list(value.nodes).map(node => mapTree(node, truncated, limit)).filter((node): node is NoteBlock => !!node)
       if (tree?.type === 'paragraph') return { type: 'listvaMindMap', content: tree.content, children: tree.children }
       const label = buildinInline(value.title)
       if (Array.isArray(value.nodes) || children?.length) return { type: 'listvaMindMap', content: label.length ? label : 'Интеллект-карта', children: nodes.length ? nodes : children }

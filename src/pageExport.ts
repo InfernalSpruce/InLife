@@ -85,6 +85,7 @@ export function hiddenExportRecordFields(page: Page, database: Database, state?:
 
 export function exportPages(workspace: Workspace, root: Page, descendants: boolean, state?: PageExportState, fragment = false): ExportPage[] {
   const pages = new Map(visibleWorkspacePages(workspace.pages).map(page => [page.id, page]))
+  const hiddenPageIds = new Set(workspace.pages.filter(page => !pages.has(page.id)).map(page => page.id))
   const dbs = new Map(workspace.databases.map(database => [database.id, database]))
   const hiddenRows = new Set<string>()
   const displayedRows = new Set<string>()
@@ -103,7 +104,7 @@ export function exportPages(workspace: Workspace, root: Page, descendants: boole
 
   const value = (database: Database, row: Row, field: Database['fields'][number]) => {
     const display = fieldDisplayValue(field, {
-      row, page: pages.get(row.pageId), fields: database.fields, databases: workspace.databases, pages, scope: '',
+      row, page: pages.get(row.pageId), fields: database.fields, databases: workspace.databases, pages, hiddenPageIds, scope: '',
     })
     if (field.kind !== 'date' || typeof display !== 'string') return cellText(display)
     return display.split('|').map(value => {

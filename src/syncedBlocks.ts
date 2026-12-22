@@ -35,14 +35,14 @@ function signature(blocks: NoteBlock[] | undefined) {
   return JSON.stringify(withoutBlockIds(blocks ?? []))
 }
 
-function replicate(blocks: NoteBlock[], current: NoteBlock[] = [], previous?: NoteBlock[]): NoteBlock[] {
+function replicate(blocks: NoteBlock[], current: NoteBlock[] = [], previous?: NoteBlock[], assignNewIds = true): NoteBlock[] {
   const priorPositions = previous && new Map(previous.map((block, index) => [block.id, index]))
   return blocks.map((block, index) => {
     const oldIndex = priorPositions ? priorPositions.get(block.id) : index
     const match = oldIndex !== undefined && current[oldIndex]?.type === block.type ? current[oldIndex] : undefined
     return {
-      ...block, id: match?.id ?? crypto.randomUUID(), props: portableColumnProps(block),
-      children: block.children && replicate(block.children, match?.children, oldIndex === undefined ? undefined : previous?.[oldIndex]?.children),
+      ...block, id: match?.id ?? (assignNewIds ? crypto.randomUUID() : undefined), props: portableColumnProps(block),
+      children: block.children && replicate(block.children, match?.children, oldIndex === undefined ? undefined : previous?.[oldIndex]?.children, assignNewIds),
     } as NoteBlock
   })
 }
@@ -91,5 +91,28 @@ export function updateSyncedPages(pages: Page[], original: Page, updated: Page) 
     const blocks = updateTrees(isEdited ? cleanBlocks : page.blocks,
       block => isEdited || changedGroups.has(syncIdOf(block)) ? mirror(block) : block)
     return blocks === base.blocks ? base : { ...base, blocks }
+  })
+}
+
+export function reconcileImportedSyncCopies(existing: Page[], incoming: Page[]) {
+  const targets = new Set(incoming.flatMap(page => instances(page.blocks).map(syncIdOf)))
+  if (!targets.size) return incoming
+  const originals = new Map<string, { blocks: NoteBlock[]; signature: string }>()
+  for (const page of existing) {
+    if (page.trashed) continue
+    for (const block of instances(page.blocks)) {
+      const id = syncIdOf(block)
+      if (targets.delete(id)) originals.set(id, { blocks: block.children ?? [], signature: signature(block.children) })
+    }
+    if (!targets.size) break
+  }
+  if (!originals.size) return incoming
+  return incoming.map(page => {
+    const blocks = updateTrees(page.blocks, block => {
+      const source = originals.get(syncIdOf(block))
+      return source && source.signature !== signature(block.children)
+        ? { ...block, children: replicate(source.blocks, block.children, undefined, false) } : block
+    })
+    return blocks === page.blocks ? page : { ...page, blocks }
   })
 }

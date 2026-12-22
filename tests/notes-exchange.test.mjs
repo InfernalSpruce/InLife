@@ -19,7 +19,7 @@ test('CSV archive restores packaged non-image files as attachments, not plain te
   })
   const { output } = await b.generate({ format: 'es', codeSplitting: false })
   await b.close()
-  const { importNotes } = await import('data:text/javascript;base64,' + Buffer.from(output[0].code).toString('base64'))
+  const { appendImportedNotes, importNotes } = await import('data:text/javascript;base64,' + Buffer.from(output[0].code).toString('base64'))
   const files = []
   globalThis.notesUpload = async (scope, file) => {
     assert.equal(scope, 'fixture')
@@ -28,22 +28,35 @@ test('CSV archive restores packaged non-image files as attachments, not plain te
   }
   t.after(() => delete globalThis.notesUpload)
   const archive = zipSync({
-    'Class.csv': strToU8('Название,Файлы,Ссылка\nУрок,"Вложения/1 — План.pdf\nВложения/2 — sample.txt",https://example.test/guide.pdf\n'),
+    'Class.csv': strToU8('Название,Файлы,Ссылка\nУрок,"Вложения/1 — План.pdf\nВложения/2 — sample.txt\nВложения/3 — summary.csv",https://example.test/guide.pdf\n'),
     'Вложения/1 — План.pdf': strToU8('%PDF fixture'),
     'Вложения/2 — sample.txt': strToU8('extra note'),
+    'Вложения/3 — summary.csv': strToU8('Title,Count\nLesson,10'),
   })
+  const broken = zipSync({
+    'Class.csv': strToU8('Название,Файлы\nУрок,Вложения/1 — План.pdf'),
+    'Вложения/1 — План.pdf': strToU8('%PDF fixture'),
+    'Broken.csv': strToU8('Название,Файлы\n"незакрытая кавычка'),
+  })
+  await assert.rejects(importNotes([new File([broken], 'Broken.zip')], 'fixture'), /Broken\.csv.*незакрытая кавычка/)
+  assert.deepEqual(files, [], 'bad CSV discovered later in the ZIP must not leave uploaded files')
   const { model, missing } = await importNotes([new File([archive], 'Class.zip')], 'fixture')
+  assert.equal(model.databases.length, 1, 'a packed CSV is not a second database')
   const database = model.databases[0]
   assert.deepEqual(database.fields.map(field => field.kind), ['files', 'text'])
   assert.deepEqual(database.rows[0].cells[database.fields[0].id].map(entry => JSON.parse(entry)), [
-    { name: 'План.pdf', source: 'listva-file:1' }, { name: 'sample.txt', source: 'listva-file:2' },
+    { name: 'План.pdf', source: 'listva-file:1' }, { name: 'sample.txt', source: 'listva-file:2' }, { name: 'summary.csv', source: 'listva-file:3' },
   ])
   assert.equal(database.rows[0].cells[database.fields[1].id], 'https://example.test/guide.pdf')
   assert.deepEqual(files, [
     { name: 'План.pdf', type: 'application/pdf', data: '%PDF fixture' },
     { name: 'sample.txt', type: 'text/plain', data: 'extra note' },
+    { name: 'summary.csv', type: 'text/csv', data: 'Title,Count\nLesson,10' },
   ])
   assert.equal(missing, 0)
+  const merged = appendImportedNotes({ schema: 1, pages: [], databases: [] }, model)
+  const changed = { ...merged, pages: merged.pages.map(page => ({ ...page, title: 'Renamed while repairing storage' })) }
+  assert.strictEqual(appendImportedNotes(changed, model), changed, 'retrying the same prepared import preserves edits and IDs')
 })
 
 test('CSV accepts a blank first line and the Excel separator directive', async () => {
@@ -66,6 +79,10 @@ test('CSV accepts a blank first line and the Excel separator directive', async (
   const expected = [['Имя', 'Цена'], ['Чай', '12,5']]
   assert.deepEqual(parseCsv('\r\nИмя;Цена\r\nЧай;12,5\r\n'), expected)
   assert.deepEqual(parseCsv('\uFEFFsep=;\r\nИмя;Цена\r\nЧай;12,5\r\n'), expected)
+  assert.deepEqual(parseCsv('Имя;Цена\n"Чай"  ;12,5\n'), expected)
+  assert.throws(() => parseCsv('Имя;Цена\n"Чай"лишнее;12,5\n'), /после закрывающей кавычки/)
+  const numberedTitle = await importNotes([new File(['Название,Сумма\nСтол,240'], '3 — План.csv')], 'fixture')
+  assert.equal(numberedTitle.model.databases[0].name, '3 — План')
   const windows1251 = Uint8Array.from([0xc8,0xec,0xff,0x3b,0xd6,0xe5,0xed,0xe0,0x0d,0x0a,0xd7,0xe0,0xe9,0x3b,0x31,0x32,0x2c,0x35])
   const { model } = await importNotes([new File([windows1251], 'Old Excel.csv')], 'fixture')
   assert.equal(model.databases[0].titleFieldName, 'Имя')
@@ -137,7 +154,7 @@ test('Markdown imports local links with fragments from normal text and table cel
 test('Markdown ZIP recreates a packaged document link as a native file block', async t => {
   const mock = {
     '@blocknote/core': `export const BlockNoteEditor = { create: () => ({ tryParseMarkdownToBlocks: () => [
-      { type: 'paragraph', content: [{ type: 'link', href: 'Вложения/1%20%E2%80%94%20Guide.pdf',
+      { type: 'paragraph', content: [{ type: 'link', href: 'Вложения/1%20%E2%80%94%20Guide.md',
         content: [{ type: 'text', text: 'Учебное пособие', styles: {} }] }] },
     ] }) }`,
     './editorSchema': 'export const editorSchema = {}',
@@ -156,14 +173,15 @@ test('Markdown ZIP recreates a packaged document link as a native file block', a
   const { importNotes } = await import('data:text/javascript;base64,' + Buffer.from(output[0].code).toString('base64'))
   globalThis.notesUpload = async (scope, file) => {
     assert.equal(scope, 'fixture')
-    assert.equal(file.name, 'Guide.pdf')
-    assert.equal(file.type, 'application/pdf')
-    assert.equal(await file.text(), '%PDF fixture')
+    assert.equal(file.name, 'Guide.md')
+    assert.equal(file.type, 'text/markdown')
+    assert.equal(await file.text(), 'Markdown fixture')
     return 'listva-file:packaged-guide'
   }
   t.after(() => delete globalThis.notesUpload)
-  const archive = zipSync({ 'Guide.md': strToU8('document link'), 'Вложения/1 — Guide.pdf': strToU8('%PDF fixture') })
+  const archive = zipSync({ 'Guide.md': strToU8('document link'), 'Вложения/1 — Guide.md': strToU8('Markdown fixture') })
   const { model } = await importNotes([new File([archive], 'Guide.zip')], 'fixture')
+  assert.equal(model.pages.length, 1, 'a packed Markdown file is not a second note')
   assert.deepEqual(model.pages[0].blocks, [{ type: 'file', props: { url: 'listva-file:packaged-guide', name: 'Учебное пособие' } }])
 })
 

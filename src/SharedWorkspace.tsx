@@ -4,17 +4,20 @@ import { DatabaseTable, EditableCell } from './DatabaseTable'
 import { Editor } from './Editor'
 import { itemIcon } from './IconPicker'
 import { PageCoverPreview } from './PageMedia'
-import { changeOption, createPage, newRecordCells, removeFieldOption, statusOptions, titleOf, type Database, type Page } from './model'
+import { changeWorkspaceOption, createPage, newRecordCells, removeFieldOption, statusOptions, titleOf, type Database, type Page } from './model'
 import { blockPlacements } from './editorSchema'
 import { Download } from 'lucide-react'
 import type { PublishedDocument } from './sharedDocument'
 import { clearViewLink, linkedViewId } from './viewLinks'
 import { duplicateRecords } from './recordCopies'
+import { pageBranch } from './publicationTree'
 
 export function SharedWorkspace({ source, id, token }: { source: PublishedDocument; id: string; token: string }) {
   const [workspace, change] = useState(source)
   const pages = useMemo(() => new Map(workspace.pages.map(page => [page.id, page])), [workspace.pages])
-  const page = pages.get(id) ?? pages.get(source.root)
+  const page = id ? pages.get(id) : pages.get(source.root)
+  const tree = useMemo(() => pageBranch(workspace.pages, source.root), [workspace.pages, source.root])
+  const [treeOpen, setTreeOpen] = useState(true)
   const [checked, setChecked] = useState<Record<string, boolean>>({})
   const [activeViews, setActiveViews] = useState<Record<string, string>>({})
   const navigate = (id: string) => { if (pages.has(id)) location.hash = encodeURIComponent(id) }
@@ -24,7 +27,7 @@ export function SharedWorkspace({ source, id, token }: { source: PublishedDocume
   const updatePage = (id: string, update: (page: Page) => Page) => change(current => ({
     ...current, pages: current.pages.map(page => page.id === id ? update(page) : page),
   }))
-  if (!page) return <h1>Ссылка недоступна</h1>
+  if (!page) return <div className="shared-unavailable"><h1>Страница недоступна</h1><a href={'#' + encodeURIComponent(source.root)}>К опубликованной странице</a></div>
   const placements = blockPlacements(page.blocks)
   const parents: Page[] = []
   for (let parent = page.parentId; parent && parent !== page.id && !parents.some(item => item.id === parent);) {
@@ -119,7 +122,7 @@ export function SharedWorkspace({ source, id, token }: { source: PublishedDocume
         }),
       }))} removeOption={(fieldId, option) => updateDatabase(id, current => removeFieldOption(current, fieldId, option))}
       optionActions={{
-        change: (field, previous, name, color) => updateDatabase(id, current => changeOption(current, field.id, previous, name, color)),
+        change: (field, previous, name, color) => change(current => changeWorkspaceOption(current, id, field.id, previous, name, color)),
         remove: (field, option) => updateDatabase(id, current => removeFieldOption(current, field.id, option)),
         reorder: ({ id: fieldId }, source, target) => updateDatabase(id, current => ({
           ...current, fields: current.fields.map(field => {
@@ -161,7 +164,18 @@ export function SharedWorkspace({ source, id, token }: { source: PublishedDocume
     link.click()
     setTimeout(() => URL.revokeObjectURL(href), 30_000)
   }
-  return <article className={'content shared-document' + (page.fullWidth ? ' content-wide' : '') + (page.smallText ? ' content-small' : '')} data-page-font={page.font}>
+  return <div className={source.presentation.tree && tree.length ? 'shared-with-tree' : undefined}>
+    {source.presentation.tree && !!tree.length && <aside className="shared-tree">
+      <button type="button" className="button ghost small" aria-expanded={treeOpen} onClick={() => setTreeOpen(open => !open)}>
+        {treeOpen ? 'Свернуть дерево страниц' : 'Показать дерево страниц'}
+      </button>
+      {treeOpen && <nav aria-label="Дерево страниц">
+        <a aria-current={page.id === source.root ? 'page' : undefined} href={'#' + encodeURIComponent(source.root)}>{titleOf(pages.get(source.root))}</a>
+        {tree.map(({ page: child, depth }) => <a key={child.id} style={{ paddingInlineStart: 10 + Math.min(depth + 1, 8) * 13 }}
+          aria-current={page.id === child.id ? 'page' : undefined} href={'#' + encodeURIComponent(child.id)}>{titleOf(child)}</a>)}
+      </nav>}
+    </aside>}
+    <article className={'content shared-document' + (page.fullWidth ? ' content-wide' : '') + (page.smallText ? ' content-small' : '')} data-page-font={page.font}>
     {page.cover && <PageCoverPreview value={page.cover} position={page.coverPosition}/>}
     {!!parents.length && (source.presentation.path ? <nav className="shared-path" aria-label="Путь к странице">
       {parents.map(parent => <a key={parent.id} href={'#' + encodeURIComponent(parent.id)}>{titleOf(parent)}</a>)}
@@ -197,5 +211,6 @@ export function SharedWorkspace({ source, id, token }: { source: PublishedDocume
       }}/>
     {workspace.pages.filter(child => child.parentId === page.id && !placements.pages.has(child.id)).map(child =>
       <p key={child.id}><a href={'#' + encodeURIComponent(child.id)}>{titleOf(child)}</a></p>)}
-  </article>
+    </article>
+  </div>
 }

@@ -1,5 +1,5 @@
 import { buildinPropertyKey } from './buildinIds'
-import { operatorsFor } from './databaseRules'
+import { operatorsFor, ruleFieldKind } from './databaseRules'
 import { dateInputValue, type ColumnCalculation, type Field, type FilterGroup, type FilterMode, type FilterOperator, type FilterRule, type TableView, type ViewLayout } from './model'
 
 type Dict = Record<string, unknown>
@@ -22,15 +22,22 @@ export function buildinDatabaseView(raw: Dict, index: number, fields: Field[], s
   const aliases = new Map<string, string>([['title', 'title']])
   if (titlePropertyId) aliases.set(titlePropertyId, 'title')
   const fieldMap = new Map(fields.map(field => [field.id, field]))
+  const fieldKeys = new Map(fields.map(field => [buildinPropertyKey(field.id), field.id]))
   const options = new Map<string, Map<string, string>>()
   for (const [key, property] of Object.entries(object(schema))) {
     const value = object(property)
     const id = text(value.id) || key
     if (value.type === 'title') { aliases.set(key, 'title'); continue }
-    aliases.set(key, id)
-    aliases.set(id, id)
-    options.set(id, new Map(list(object(value[text(value.type)]).options).flatMap(option =>
-      text(option.id) && text(option.name) ? [[buildinPropertyKey(text(option.id)), text(option.name)]] : [])))
+    const target = fieldKeys.get(buildinPropertyKey(id))
+    if (!target) continue
+    aliases.set(key, target)
+    aliases.set(id, target)
+    const names = options.get(target) ?? new Map<string, string>()
+    for (const option of list(object(value[text(value.type)]).options)) {
+      const optionId = buildinPropertyKey(text(option.id)), name = text(option.name)
+      if (optionId && name && !names.has(optionId)) names.set(optionId, name)
+    }
+    options.set(target, names)
   }
   for (const field of fields) if (!aliases.has(field.id)) aliases.set(field.id, field.id)
   const normalizedAliases = new Map([...aliases].map(([key, target]) => [buildinPropertyKey(key), target]))
@@ -46,6 +53,8 @@ export function buildinDatabaseView(raw: Dict, index: number, fields: Field[], s
   })
   const kind = text(raw.type) as ViewLayout
   const layout = layouts.has(kind) ? kind : 'table'
+  const size = config.card_size
+  const cardSize = size === 'small' || size === 'medium' || size === 'large' ? size : undefined
   const viewId = text(raw.id) || 'buildin-view-' + index
   const dateField = fields.find(field => field.kind === 'date')?.id
   const groupField = fieldId(group.property_id)
@@ -64,6 +73,8 @@ export function buildinDatabaseView(raw: Dict, index: number, fields: Field[], s
     displayFieldId: fieldId(config.date_property_id ?? config.start_property_id) || ((layout === 'calendar' || layout === 'timeline') ? dateField : undefined),
     endFieldId: fieldId(config.end_date_property_id ?? config.end_property_id),
     calendarSpan: config.mode === 'week' ? 'week' : undefined,
+    galleryCardSize: layout === 'gallery' ? cardSize : undefined,
+    boardCardSize: layout === 'board' && cardSize ? { small: 'compact', medium: 'normal', large: 'wide' }[cardSize] as TableView['boardCardSize'] : undefined,
     cardPreview: config.cover_type === 'page_cover' ? 'cover' : config.cover_type === 'none' ? 'none' : undefined,
     showPropertyNames: typeof config.show_property_name === 'boolean' ? config.show_property_name : undefined,
     boardGroup: groupField ? { fieldId: groupField, hideEmpty: group.hide_empty_groups === true, order: ['desc', 'descending'].includes(text(group.sort)) ? 'desc' : 'asc' } : undefined,
@@ -76,20 +87,36 @@ export function buildinDatabaseView(raw: Dict, index: number, fields: Field[], s
   }
 
   if (raw.filter) {
-    const filter = object(raw.filter)
+    function expand(condition: Dict, depth = 0): Dict {
+      if (condition.type === 'group') return depth < 32
+        ? { ...condition, filters: list(condition.filters).map(item => expand(item, depth + 1)) } : condition
+      const { operator, mode } = condition
+      const key = fieldId(condition.property ?? condition.property_id)
+      const field = key && fieldMap.get(key)
+      if (!field || !['select', 'multi-select'].includes(field.kind) || (operator !== 'in' && operator !== 'nin') || (mode && mode !== 'any')) return condition
+      const value = text(condition.value)
+      const values = field.options?.includes(value) ? [value] : [...new Set(value.split(',').map(item => item.trim()))]
+      const filters = values.map(value => ({ ...condition, operator: operator === 'in' ? 'eq' : 'neq', value }))
+      return filters.length === 1 ? filters[0]
+        : { type: 'group', operator: operator === 'in' ? 'or' : 'and', filters }
+    }
+    const filter = expand(object(raw.filter))
     let serial = 0
     const makeId = () => viewId + '-filter-' + ++serial
     const parseRule = (rule: Dict): FilterRule | undefined => {
       const id = fieldId(rule.property ?? rule.property_id)
-      const k = id === 'title' ? 'text' : id && fieldMap.get(id)?.kind
+      const k = id === 'title' ? 'text' : id && ruleFieldKind(fieldMap.get(id))
       const operator = text(rule.operator)
       if (!id || !k || ['person', 'files', 'relation', 'formula', 'rollup'].includes(k)) return
       if (!Object.hasOwn(operators, operator)) return
       let action = operators[operator]
-      let value = text(rule.value)
+      let value = typeof rule.value === 'number' || typeof rule.value === 'boolean' ? String(rule.value) : text(rule.value)
       if (operator === 'checked' || operator === 'unChecked') value = String(operator === 'checked')
       if (['date', 'created-at', 'edited-at'].includes(k) && !['empty', 'not-empty'].includes(action)) {
-        if (action === 'eq' && ['today', 'tomorrow', 'yesterday'].includes(value)) action = 'relative-date'
+        if (action === 'eq' && ['today', 'tomorrow', 'yesterday', 'last_7_days'].includes(value)) {
+          action = 'relative-date'
+          if (value === 'last_7_days') value = 'past-7'
+        }
         else {
           value = dateInputValue(value.replaceAll('/', '-'))
           if (!value) return
@@ -106,14 +133,18 @@ export function buildinDatabaseView(raw: Dict, index: number, fields: Field[], s
       return { id: makeId(), fieldId: id, operator: action, value }
     }
     const groupMode = (group: Dict): FilterMode | undefined => group.operator === 'and' ? 'all' : group.operator === 'or' ? 'any' : undefined
-    const conditions = filter.type === 'group' ? list(filter.filters) : [filter]
+    function flatten(group: Dict, depth = 0): Dict[] {
+      return list(group.filters).flatMap(item =>
+        depth < 32 && item.type === 'group' && item.operator === group.operator ? flatten(item, depth + 1) : [item])
+    }
+    const conditions = filter.type === 'group' ? flatten(filter) : [filter]
     const mode = filter.type === 'group' ? groupMode(filter) : 'all'
     const rules: FilterRule[] = [], groups: FilterGroup[] = []
     let supported = !!mode
     for (const condition of conditions) {
       if (condition.type === 'group') {
         const mode = groupMode(condition)
-        const rules = list(condition.filters).map(parseRule)
+        const rules = flatten(condition).map(parseRule)
         if (mode && rules.length && rules.every(rule => !!rule)) groups.push({ id: makeId(), mode, rules })
         else supported = false
       } else {

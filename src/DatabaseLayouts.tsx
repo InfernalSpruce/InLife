@@ -2,7 +2,7 @@ import { dayDifference, localDateKey as dateKey, shiftDay } from './calendarDate
 import { GroupLabel } from './GroupLabel'
 import { boardGroups } from './boardGroups'
 import { PageCoverPreview } from './PageMedia'
-import { useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { CalendarClock, ChevronLeft, ChevronRight, Plus, X } from 'lucide-react'
 import { dateCellText, dateEndValue, dateInputValue, optionColor, titleOf, type Cell, type Field, type Page, type Row, type TableView } from './model'
 import { formattedNumber } from './fieldValues'
@@ -185,8 +185,9 @@ function shiftDate(value: Cell | undefined, days: number) {
 }
 
 export function DateCalendar({ rows, pages, openPage, showIcons, field, endFieldId, colorField, week, hideWeekends, points, addRow, moveRow, recordActions,
-  selectedKey, selectDay, today, setWeek, readOnly }: WithRecordActions & Omit<LayoutProps, 'updateCell'> & {
+  selectedKey, revealPageId, selectDay, today, setWeek, readOnly }: WithRecordActions & Omit<LayoutProps, 'updateCell'> & {
   selectedKey: string
+  revealPageId?: string
   selectDay: (day: string) => void
   today: string
   setWeek: (week: boolean) => void
@@ -258,6 +259,16 @@ export function DateCalendar({ rows, pages, openPage, showIcons, field, endField
     }
   }
   const datedRows = daysByKey.get(selectedKey) ?? selectedRows
+  const revealRow = useRef<HTMLLIElement>(null)
+  const revealNotice = useRef<HTMLParagraphElement>(null)
+  const hiddenCreated = revealPageId && !rows.some(row => row.pageId === revealPageId)
+  const revealed = useRef<string>(undefined)
+  useLayoutEffect(() => {
+    const target = revealRow.current ?? revealNotice.current
+    if (!revealPageId || revealed.current === revealPageId || !target) return
+    target.scrollIntoView({ block: 'nearest' })
+    revealed.current = revealPageId
+  })
 
   function agendaRecord(row: Row, undated = false) {
     const name = titleOf(pages.get(row.pageId))
@@ -267,7 +278,7 @@ export function DateCalendar({ rows, pages, openPage, showIcons, field, endField
     const caption = start && start !== end ? shortDay.format(new Date(start + 'T12:00:00')) + ' — ' + shortDay.format(new Date(end + 'T12:00:00'))
       : startTime
     const editing = reschedule?.id === row.id
-    return <li key={row.id} data-export-record={row.pageId}>
+    return <li ref={!undated && row.pageId === revealPageId ? revealRow : undefined} key={row.id} data-export-record={row.pageId}>
       <div className="calendar-record-row">
         <div className="calendar-record-label">
           <RecordButton row={row} pages={pages} openPage={openPage} showIcons={showIcons}/>
@@ -385,6 +396,10 @@ export function DateCalendar({ rows, pages, openPage, showIcons, field, endField
         {!readOnly && <button className="button secondary small" data-export-control onClick={() => addRow({ [field.id]: selectedKey })}><Plus size={16} /> Новая запись</button>}
       </div>
       {notice && <p className="calendar-move-notice" role="status">{notice}</p>}
+      {hiddenCreated && <p ref={revealNotice} className="calendar-move-notice" role="status" data-export-control>
+        Запись создана, но скрыта настройками текущей выборки.{' '}
+        <button type="button" className="button ghost small" onClick={() => openPage(revealPageId)}>Открыть запись</button>
+      </p>}
       {datedRows.length ? <ul className="record-list calendar-records">{datedRows.map(row => agendaRecord(row))}</ul>
         : <p className="layout-empty">На эту дату записей нет.</p>}
     </section>

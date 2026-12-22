@@ -9,7 +9,7 @@ import { BlockTypeIcon } from './blockTypeIcons'
 import { DriveFileDialog } from './DriveDocument'
 import { CalendarLinkDialog } from './GoogleCalendar'
 import { EditorBlockControls, type BlockActionsProps } from './BlockSideMenu'
-import { titleOf, type Page, type ViewLayout } from './model'
+import { editorBlocks, titleOf, type Page, type ViewLayout } from './model'
 import { EmojiArtwork, EmojiCatalogDialog, findEmojis, loadEmojiCatalog } from './EmojiCatalog'
 import { itemIcon } from './IconPicker'
 import { normalizeSearch } from './workspaceSearch'
@@ -54,7 +54,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
     extensions: [syntaxHighlighter],
     sideMenu: { hoverMargin: 4096 },
     dictionary: ru,
-    initialContent: page.blocks,
+    initialContent: editorBlocks(page),
     uploadFile: async file => {
       try {
         return await uploadFile(scope, file)
@@ -76,7 +76,8 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
     replacing.current = true
     try {
       const sources = editor.document
-      if (sources.length === page.blocks.length && sources.every((block, index) => block.id === page.blocks[index].id)) {
+      const target = editorBlocks(page)
+      if (sources.length === target.length && sources.every((block, index) => block.id === target[index].id)) {
         function reconcile(block: typeof sources[number], next: Page['blocks'][number]) {
           const { children: previous, ...oldBody } = block
           const { children: incoming = [], ...newBody } = next
@@ -87,8 +88,8 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
           }
           previous.forEach((item, index) => reconcile(item, incoming[index]))
         }
-        editor.transact(() => sources.forEach((block, index) => reconcile(block, page.blocks[index])))
-      } else editor.replaceBlocks(sources, page.blocks)
+        editor.transact(() => sources.forEach((block, index) => reconcile(block, target[index])))
+      } else editor.replaceBlocks(sources, target)
     } finally {
       replacing.current = false
     }
@@ -110,16 +111,20 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
     const frame = requestAnimationFrame(() => {
       const row = editor.domElement?.querySelector<HTMLElement>('.bn-block[data-id="' + CSS.escape(id) + '"]')
       if (!row) return
+      const visualMap = ':scope > :is(.node-listvaMindMap,[data-content-type=listvaMindMap]) .mind-map-widget[data-map-mode=visual]'
       const collapsed: HTMLButtonElement[] = []
+      let map = row.querySelector<HTMLElement>(visualMap)
       let parent = row.parentElement?.parentElement?.closest('.bn-block')
       while (parent) {
+        map ??= parent.querySelector<HTMLElement>(visualMap)
         const toggle = parent.querySelector<HTMLButtonElement>(':scope > .bn-toggle-frame > .bn-toggle-button[aria-expanded=false]')
         if (toggle) collapsed.unshift(toggle)
         parent = parent.parentElement?.parentElement?.closest('.bn-block') ?? null
       }
       collapsed.forEach(toggle => toggle.click())
-      row.scrollIntoView({ block: 'center' })
-      row.animate([{ backgroundColor: 'rgb(41 131 231 / 22%)' }, { backgroundColor: 'transparent' }], { duration: 1800 })
+      const target = map?.querySelector<HTMLElement>('[data-mind-node="' + CSS.escape(id) + '"]') ?? map ?? row
+      target.scrollIntoView({ block: 'center', inline: 'nearest' })
+      target.animate([{ backgroundColor: 'rgb(41 131 231 / 22%)' }, { backgroundColor: 'transparent' }], { duration: 1800 })
     })
     return () => cancelAnimationFrame(frame)
   }, [editor, page.id, reveal, readOnly])

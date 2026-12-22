@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { DismissibleDialog } from './DismissibleDialog'
-import type { NoteBlock } from './editorSchema'
+import { editorSchema, type NoteBlock } from './editorSchema'
 import type { Page } from './model'
 import { pageHistoryChanges, type PageHistoryEntry, type PageHistoryProperty } from './pageHistory'
 
@@ -47,18 +47,21 @@ export function PageHistoryDialog({ page, versions, close, restore }: {
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
+  const restoreAll = useRef<HTMLButtonElement>(null)
+  const restoreSelected = useRef<HTMLButtonElement>(null)
   const [basis, setBasis] = useState(page)
   const [versionId, selectVersion] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const [properties, setProperties] = useState<PageHistoryProperty[]>([])
   const selectionCount = selected.length + properties.length
-  const [confirm, setConfirm] = useState(false)
+  const [confirm, setConfirm] = useState<'all' | 'selected'>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [stale, setStale] = useState(false)
   const entry = versions.find(item => item.id === versionId) ?? versions[0]
-  const changes = entry && pageHistoryChanges(basis, entry)
+  const changes = entry && pageHistoryChanges(basis, entry, editorSchema.blockSchema)
   const changed = stale || page !== basis
+  const affectsShared = changes?.blocks.some(item => item.insideSyncedBlock && selected.includes(item.id))
   const operation = (item: NonNullable<typeof changes>['blocks'][number]) =>
     item.kind === 'moved' && item.contentChanged ? 'Перемещён и изменён' : operations[item.kind]
   const hasChanges = !!changes && (changes.propertiesChanged || changes.requiresFullRestore || changes.blocks.length > 0)
@@ -66,7 +69,13 @@ export function PageHistoryDialog({ page, versions, close, restore }: {
   useEffect(() => { if (!dialog.current?.open) dialog.current?.showModal() }, [])
   useEffect(() => { if (confirm) cancel.current?.focus() }, [confirm])
   function choose(id: string) {
-    selectVersion(id); setBasis(page); setSelected([]); setProperties([]); setConfirm(false); setError(''); setStale(false)
+    selectVersion(id); setBasis(page); setSelected([]); setProperties([]); setConfirm(undefined); setError(''); setStale(false)
+  }
+
+  function dismissConfirmation() {
+    const trigger = confirm === 'selected' ? restoreSelected : restoreAll
+    setConfirm(undefined)
+    requestAnimationFrame(() => trigger.current?.focus())
   }
 
   async function apply(blocks?: string[]) {
@@ -76,11 +85,14 @@ export function PageHistoryDialog({ page, versions, close, restore }: {
       if (await restore(basis, entry, blocks, blocks ? properties : undefined)) dialog.current?.close()
       else setStale(true)
     } catch { setError('Не удалось восстановить версию.') }
-    finally { setBusy(false); setConfirm(false) }
+    finally { setBusy(false); setConfirm(undefined) }
   }
 
   return <DismissibleDialog ref={dialog} onClose={close} className="cloud-dialog page-history-dialog"
-    onCancel={event => { if (busy) event.preventDefault() }}
+    onCancel={event => {
+      if (busy || confirm) event.preventDefault()
+      if (!busy && confirm) dismissConfirmation()
+    }}
     aria-labelledby="page-history-title" aria-describedby="page-history-note">
     <header className="dialog-top">
       <h2 id="page-history-title">История страницы</h2>
@@ -101,7 +113,7 @@ export function PageHistoryDialog({ page, versions, close, restore }: {
           onClick={() => choose(entry.id)}>Обновить сравнение</button>
       </div>}
       {!hasChanges && <p>Эта версия совпадает с текущей страницей.</p>}
-      {!!changes.properties.length && <fieldset className="page-history-changes" disabled={busy || changed || confirm}>
+      {!!changes.properties.length && <fieldset className="page-history-changes" disabled={busy || changed || !!confirm}>
         <legend>Свойства страницы</legend>
         <ol>{changes.properties.map(key => <li key={key}>
           <label>
@@ -114,7 +126,7 @@ export function PageHistoryDialog({ page, versions, close, restore }: {
         </li>)}</ol>
       </fieldset>}
       {changes.requiresFullRestore && <p>Не все блоки можно сопоставить. Для них доступно только восстановление всей страницы.</p>}
-      {!!changes.blocks.length && <fieldset className="page-history-changes" disabled={busy || changed || confirm}>
+      {!!changes.blocks.length && <fieldset className="page-history-changes" disabled={busy || changed || !!confirm}>
         <legend>Изменения блоков ({changes.blocks.length})</legend>
         <ol>{changes.blocks.map(item => <li key={item.id}>
           <label>
@@ -122,7 +134,7 @@ export function PageHistoryDialog({ page, versions, close, restore }: {
               onChange={event => setSelected(ids => event.target.checked ? [...ids, item.id] : ids.filter(id => id !== item.id))}/>
             <span>{operation(item)}</span>
           </label>
-          {item.kind === 'changed' && preview(item.before) === preview(item.after) && <small>Изменились оформление или настройки блока.</small>}
+          {item.kind === 'changed' && preview(item.before) === preview(item.after) && <small>{item.contentChanged ? 'Изменение текста не видно в сокращённом предпросмотре.' : 'Изменились оформление или настройки блока.'}</small>}
           {item.kind === 'moved' && item.selectable && <small>{item.contentChanged
             ? 'Содержимое восстановится без перемещения блока.' : 'Блок вернётся на прежнее место без изменений текста.'}</small>}
           {!item.selectable && <small>Доступно только при восстановлении всей страницы.</small>}
@@ -132,16 +144,17 @@ export function PageHistoryDialog({ page, versions, close, restore }: {
       </fieldset>}
       {error && <p role="alert" className="error-text">{error}</p>}
       {confirm ? <div className="page-history-confirm">
-        <p>Заменить содержимое и свойства страницы выбранной версией? Изменения синхро-блоков могут отразиться и на других страницах.</p>
+        <p>{confirm === 'selected' ? 'В выбранных изменениях есть синхро-блок. Откат может изменить и другие страницы, где он используется.'
+          : 'Заменить содержимое и свойства страницы выбранной версией? Изменения синхро-блоков могут отразиться и на других страницах.'}</p>
         <div className="page-history-actions">
-          <button type="button" ref={cancel} className="button secondary small" disabled={busy} onClick={() => setConfirm(false)}>Отмена</button>
-          <button type="button" className="button primary small" disabled={busy || changed} onClick={() => void apply()}>Да, восстановить</button>
+          <button type="button" ref={cancel} className="button secondary small" disabled={busy} onClick={dismissConfirmation}>Отмена</button>
+          <button type="button" className="button primary small" disabled={busy || changed} onClick={() => void apply(confirm === 'selected' ? selected : undefined)}>Да, восстановить</button>
         </div>
       </div> : <div className="page-history-actions">
-        <button type="button" className="button secondary small" disabled={busy || changed || !hasChanges}
-          onClick={() => setConfirm(true)}>Восстановить страницу</button>
-        <button type="button" className="button primary small" disabled={busy || changed || !selectionCount}
-          onClick={() => void apply(selected)}>Восстановить выбранное{selectionCount ? ' (' + selectionCount + ')' : ''}</button>
+        <button type="button" ref={restoreAll} className="button secondary small" disabled={busy || changed || !hasChanges}
+          onClick={() => setConfirm('all')}>Восстановить страницу</button>
+        <button type="button" ref={restoreSelected} className="button primary small" disabled={busy || changed || !selectionCount}
+          onClick={() => affectsShared ? setConfirm('selected') : void apply(selected)}>Восстановить выбранное{selectionCount ? ' (' + selectionCount + ')' : ''}</button>
       </div>}
     </>}
   </DismissibleDialog>

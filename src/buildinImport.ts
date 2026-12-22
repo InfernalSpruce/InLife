@@ -1,12 +1,16 @@
-import { prepareWorkspaceBlocks } from './workspaceBlocks'
-import { hasPageParentCycle, hasRecordParentCycle } from './pageHierarchy'
+import { reconcileImportedSyncCopies } from './syncedBlocks'
+import { identifyImportedBlocks, prepareWorkspaceBlocks, prepareWorkspacePage } from './workspaceBlocks'
+import { hasPageParentCycle, hasRecordParentCycle, pageParentCycles } from './pageHierarchy'
 import { editorSchema } from './editorSchema'
-import { validStoredBlocks, validStoredRecordTemplates } from './storedBlocks'
+import { validStoredBlocks, validStoredCells, validStoredRecordTemplates } from './storedBlocks'
+import { storedStringList, validStoredLinkedViews, validStoredViews } from './storedViews'
 import { Unzip, UnzipInflate } from 'fflate'
 import { normalizeBuildinTitle } from './buildinTitles'
-import { buildinPropertyKey } from './buildinIds'
+import { buildinPropertyKey, SELECTED_BUILDIN_PAGES } from './buildinIds'
 import { sameJson } from './workspacePatch'
-import { dateInputValue, normalizeWorkspaceDates, partialBuildinRelationKey, type Cell, type Database, type Page, type Workspace } from './model'
+import { buildinDateValue } from './buildinDates'
+import { restoreDirectBuildinFiles, restoreDirectBuildinFileCells } from './buildinAttachments'
+import { normalizeWorkspaceDates, partialBuildinRelationKey, type Cell, type Database, type Page, type Workspace } from './model'
 import { cloud, IMPORT_CHUNK_BYTES, isLocalScope, writeLocal } from './storage'
 
 type Attachment = { id: string; name: string; mime: string; size: number }
@@ -21,24 +25,26 @@ export type BuildinArchive = {
 const idPattern = /^buildin-[a-f0-9]{64}$/
 const filePattern = /^[a-f0-9]{64}$/
 
-function normalizeBuildinDatabase(database: Database): Database {
+function normalizeBuildinDatabase(database: Database, warn: (warning: string) => void): Database {
   const dateFields = database.fields.filter(field => field.kind === 'date')
   if (!dateFields.length) return database
-  const rows = database.rows.map(row => {
+  const normalize = <T extends { cells: Record<string, Cell> }>(row: T): T => {
     let cells = row.cells
     for (const field of dateFields) {
       const raw: unknown = cells[field.id]
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
       const value = 'date' in raw ? raw.date : raw
-      const start = value && typeof value === 'object' && 'start' in value && typeof value.start === 'string' ? value.start : ''
-      const end = value && typeof value === 'object' && 'end' in value && typeof value.end === 'string' ? value.end : ''
       cells = { ...cells }
-      if (dateInputValue(start)) cells[field.id] = dateInputValue(end) ? start + '|' + end : start
+      const date = buildinDateValue(value, warn)
+      if (date) cells[field.id] = date
       else delete cells[field.id]
     }
     return cells === row.cells ? row : { ...row, cells }
-  })
-  return rows.some((row, i) => row !== database.rows[i]) ? { ...database, rows } : database
+  }
+  const rows = database.rows.map(normalize)
+  const templates = database.templates?.map(normalize)
+  return rows.some((row, i) => row !== database.rows[i]) || templates?.some((template, i) => template !== database.templates?.[i])
+    ? { ...database, rows, ...(templates && { templates }) } : database
 }
 
 async function readZip(file: File, select: (name: string) => number | undefined,
@@ -105,6 +111,7 @@ export async function readBuildinArchive(file: File) {
     if (!validStoredBlocks(input.blocks, editorSchema.blockSchema)) {
       throw new Error('В архиве повреждён блок страницы «' + (typeof input.title === 'string' ? input.title : 'Без названия') + '».')
     }
+    if (!validStoredLinkedViews(input.linkedViews)) throw new Error('В архиве повреждено представление связанной базы.')
     const page = typeof input.title === 'string' ? { ...input, title: normalizeBuildinTitle(input.title) } : input
     const previous = uniquePages.get(page.id)
     if (previous && !sameJson(previous, page)) throw new Error('Архив содержит разные страницы с одним идентификатором.')
@@ -119,11 +126,14 @@ export async function readBuildinArchive(file: File) {
   }
   for (const database of archive.databases) {
     if (!Array.isArray(database.fields) || database.fields.some(field => !field || typeof field.id !== 'string' || !field.id ||
-      typeof field.name !== 'string' || typeof field.kind !== 'string') ||
+      typeof field.name !== 'string' || typeof field.kind !== 'string' ||
+      (field.pairedRelationId !== undefined && typeof field.pairedRelationId !== 'string') ||
+      field.options !== undefined && !storedStringList(field.options)) ||
       !Array.isArray(database.rows) || database.rows.some(row => !row || typeof row.id !== 'string' || !row.id ||
-        typeof row.pageId !== 'string' || !row.cells || typeof row.cells !== 'object' || Array.isArray(row.cells))) {
+        typeof row.pageId !== 'string' || !validStoredCells(row.cells))) {
       throw new Error('В архиве повреждены поля или записи базы «' + (typeof database.name === 'string' ? database.name : 'Без названия') + '».')
     }
+    if (!validStoredViews(database.views)) throw new Error('В архиве повреждено представление базы «' + database.name + '».')
     if (database.templates !== undefined && !validStoredRecordTemplates(database.templates, editorSchema.blockSchema)) {
       throw new Error('В архиве повреждён шаблон записи базы «' + database.name + '».')
     }
@@ -153,11 +163,12 @@ export async function readBuildinArchive(file: File) {
   if (new Set(archive.attachments.map(attachment => attachment.id)).size !== archive.attachments.length) {
     throw new Error('В архиве есть повторяющиеся вложения.')
   }
-  return { archive: { ...archive,
-    databases: archive.databases.map(database => ({ ...normalizeBuildinDatabase(database), name: normalizeBuildinTitle(database.name) })) }, file }
+  const allWarnings = new Set(warnings)
+  const normalized = archive.databases.map(database => ({ ...normalizeBuildinDatabase(database, warning => allWarnings.add(warning)), name: normalizeBuildinTitle(database.name) }))
+  return { archive: { ...archive, databases: normalized, warnings: [...allWarnings] }, file }
 }
 
-export async function uploadBuildinFiles(scope: string, imported: Awaited<ReturnType<typeof readBuildinArchive>>,
+export async function uploadBuildinFiles(scope: string, imported: { archive: BuildinArchive; file: File },
   progress: (done: number, total: number) => void) {
   const local = isLocalScope(scope)
   const storage = cloud?.storage.from('attachments')
@@ -204,8 +215,12 @@ export async function uploadBuildinFiles(scope: string, imported: Awaited<Return
   if (remaining.size) throw new Error('Архив содержит неполные вложения.')
 }
 
+export function canGroupBuildinArchive(archive: BuildinArchive) {
+  return archive.space?.id !== SELECTED_BUILDIN_PAGES
+}
+
 export async function buildinSpaceId(archive: BuildinArchive) {
-  if (archive.space?.id === 'buildin-selected-pages') {
+  if (!canGroupBuildinArchive(archive)) {
     throw new Error('Для выбранных страниц Buildin укажите конкретное пространство InLife: источник не сообщил идентификатор своего пространства.')
   }
   const ids = [...archive.pages.map(page => page.id), ...archive.databases.map(database => database.id)].sort()
@@ -257,11 +272,40 @@ function alignBuildinFieldKeys(source: Database, existing: Database) {
   }
 }
 
+function keepImportedBranchesVisible<T extends { id: string }>(current: T[], incoming: T[],
+  parentId: (item: T) => string | null, root: (item: T) => T) {
+  if (!incoming.length) return incoming
+  const added = new Set(incoming.map(item => item.id))
+  const moveToRoot = new Set<string>()
+  for (const cycle of pageParentCycles([...current, ...incoming].map(item => ({ id: item.id, parentId: parentId(item) })))) {
+    const imported = cycle.find(id => added.has(id))
+    if (imported) moveToRoot.add(imported)
+  }
+  return moveToRoot.size ? incoming.map(item => moveToRoot.has(item.id) ? root(item) : item) : incoming
+}
+
 export function mergeBuildinWorkspace(current: Workspace, archive: BuildinArchive, repairDates = false): Workspace {
   const pageIds = new Set(current.pages.map(page => page.id))
   const databaseIds = new Set(current.databases.map(database => database.id))
-  const pages = archive.pages.filter(page => !pageIds.has(page.id)).map(page => ({ ...page, title: normalizeBuildinTitle(page.title) }))
+  const pages = keepImportedBranchesVisible(current.pages,
+    archive.pages.filter(page => !pageIds.has(page.id)).map(page => ({ ...page, title: normalizeBuildinTitle(page.title) })),
+    page => page.parentId, page => ({ ...page, parentId: null }))
   const incomingPages = new Map(archive.pages.map(page => [page.id, page]))
+  let prefixContext: { databases: Set<string>; pages: Map<string, Page> } | undefined
+  function unchangedPrefix(page: Page, source: Page, count: number) {
+    const blocks = source.blocks.slice(0, count)
+    if (sameJson(page.blocks, blocks)) return true
+    prefixContext ??= {
+      databases: new Set([...databaseIds, ...archive.databases.map(database => database.id)]),
+      pages: new Map([...current.pages, ...archive.pages].map(page => [page.id, page])),
+    }
+    const normalize = (items: Page['blocks'], legacyLinkRows = false) => prepareWorkspacePage({ ...source, blocks: items, databaseIds: page.databaseIds },
+      prefixContext!.databases, prefixContext!.pages, legacyLinkRows).blocks
+    const identified = identifyImportedBlocks(page.id, blocks)
+    // Older partial imports converted styled links into plain rows.
+    return [blocks, identified].some(items => sameJson(page.blocks, normalize(items)) ||
+      sameJson(page.blocks, normalize(items, true)))
+  }
   let pagesUpdated = false
   const retained = current.pages.map(page => {
     const source = incomingPages.get(page.id)
@@ -269,13 +313,15 @@ export function mergeBuildinWorkspace(current: Workspace, archive: BuildinArchiv
     const cleaned = normalizeBuildinTitle(page.title)
     let next = cleaned !== page.title && normalizeBuildinTitle(source.title) === cleaned ? { ...page, title: cleaned } : page
     const prefix = page.buildinPartialPrefix
-    if (!page.trashed && prefix === page.blocks.length && source.blocks.length >= prefix &&
-        sameJson(page.blocks, source.blocks.slice(0, prefix))) {
-      const suffix = source.blocks.slice(prefix)
+    if (!page.trashed && prefix !== undefined && Number.isSafeInteger(prefix) && prefix >= 0 && source.blocks.length >= prefix &&
+        unchangedPrefix(page, source, prefix)) {
+      const suffix = identifyImportedBlocks(page.id, source.blocks).slice(prefix)
       if (suffix.length || source.buildinPartialPrefix !== prefix) {
-        next = { ...next, blocks: [...page.blocks, ...suffix], buildinPartialPrefix: source.buildinPartialPrefix }
+        next = { ...next, blocks: [...page.blocks, ...suffix], buildinPartialPrefix: source.buildinPartialPrefix,
+          databaseIds: [...new Set([...page.databaseIds, ...source.databaseIds])] }
       }
     }
+    next = restoreDirectBuildinFiles(archive, next)
     pagesUpdated ||= next !== page
     return next
   })
@@ -284,6 +330,8 @@ export function mergeBuildinWorkspace(current: Workspace, archive: BuildinArchiv
   const existing = current.databases.map(database => {
     const archiveDatabase = incoming.get(database.id)
     if (!archiveDatabase) return database
+    const repaired = restoreDirectBuildinFileCells(archive, database)
+    if (repaired !== database) { updated = true; database = repaired }
     const source = alignBuildinFieldKeys(archiveDatabase, database)
     const fields = new Set(database.fields.map(field => field.id))
     const extraFields = source.fields.filter(field => !fields.has(field.id))
@@ -291,10 +339,16 @@ export function mergeBuildinWorkspace(current: Workspace, archive: BuildinArchiv
     const rowsByPage = new Map(source.rows.map(row => [row.pageId, row]))
     const rowIds = new Set(database.rows.map(row => row.id))
     const rowPages = new Set(database.rows.map(row => row.pageId))
-    const additions = source.rows.filter(row => !rowIds.has(row.id) && !rowPages.has(row.pageId))
+    const additions = keepImportedBranchesVisible(database.rows, source.rows.filter(row => !rowIds.has(row.id) && !rowPages.has(row.pageId)),
+      row => row.parentRowId ?? null, row => ({ ...row, parentRowId: undefined }))
     const addedKeys = extraFields.flatMap(field => field.kind === 'relation'
       ? [field.id, partialBuildinRelationKey(field.id)] : [field.id])
     const sourceFields = new Map(source.fields.map(field => [field.id, field]))
+    const existingFields = database.fields.map(field => {
+      const match = sourceFields.get(field.id)
+      return field.kind === 'relation' && match?.kind === 'relation' && match.targetDatabaseId === field.targetDatabaseId &&
+        !field.pairedRelationId && match.pairedRelationId ? { ...field, pairedRelationId: match.pairedRelationId } : field
+    })
     const relations = database.fields.filter(field => {
       const match = sourceFields.get(field.id)
       return field.kind === 'relation' && match?.kind === 'relation' && match.targetDatabaseId === field.targetDatabaseId
@@ -325,15 +379,17 @@ export function mergeBuildinWorkspace(current: Workspace, archive: BuildinArchiv
       return { ...row, cells: updatedCells }
     }) : database.rows
     const views = database.views?.length ? database.views : source.views?.length ? source.views : database.views
-    if (extraFields.length || additions.length || views !== database.views || rows.some((row, i) => row !== database.rows[i])) {
+    if (extraFields.length || additions.length || views !== database.views || rows.some((row, i) => row !== database.rows[i]) ||
+        existingFields.some((field, i) => field !== database.fields[i])) {
       updated = true
-      return { ...database, fields: [...database.fields, ...extraFields], rows: [...rows, ...additions], ...(views ? { views } : {}) }
+      return { ...database, fields: [...existingFields, ...extraFields], rows: [...rows, ...additions], ...(views ? { views } : {}) }
     }
     return database
   })
   const databases = archive.databases.filter(database => !databaseIds.has(database.id))
   if (!pages.length && !databases.length && !updated && !pagesUpdated) return current
   return prepareWorkspaceBlocks(normalizeWorkspaceDates({
-    ...current, pages: [...retained, ...pages], databases: [...existing, ...databases],
+    ...current, pages: [...retained, ...reconcileImportedSyncCopies(retained, pages).map(page => ({ ...page,
+      blocks: identifyImportedBlocks(page.id, page.blocks) }))], databases: [...existing, ...databases],
   }))
 }

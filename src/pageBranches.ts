@@ -2,6 +2,7 @@ import { portableColumnProps } from './columnWidths'
 import { DEFAULT_TABLE_VIEW, titleOf, type Page, type Workspace } from './model'
 import { pruneDeletedRelations } from './relationCleanup'
 import { hasPageParentCycle } from './pageHierarchy'
+import { pruneDeletedPageLinks, pruneDeletedTemplateLinks } from './deletedPageLinks'
 
 const visibleCache = new WeakMap<Page[], Page[]>()
 
@@ -67,8 +68,14 @@ export function emptyWorkspaceTrash(workspace: Workspace, confirmedIds: string[]
   }
   for (const id of removed) for (const child of children.get(id) ?? []) removed.add(child)
 
-  return { ...workspace, pages: workspace.pages.filter(page => !removed.has(page.id)),
-    databases: workspace.databases.map(database => {
+  const removedTitles = new Map(workspace.pages.flatMap(page => removed.has(page.id) ? [[page.id, titleOf(page)] as const] : []))
+  return { ...workspace, pages: workspace.pages.flatMap(page => {
+    if (removed.has(page.id)) return []
+    const blocks = pruneDeletedPageLinks(page.blocks, removedTitles)
+    return [blocks === page.blocks ? page : { ...page, blocks }]
+  }),
+    databases: workspace.databases.map(original => {
+      const database = pruneDeletedTemplateLinks(original, removedTitles)
       const kept = database.rows.filter(row => !removed.has(row.pageId))
       if (kept.length === database.rows.length) return pruneDeletedRelations(database, removed)
       const byId = new Map(database.rows.map(row => [row.id, row]))

@@ -1,7 +1,7 @@
-import type { Cell, Database, Field, Workspace } from './model'
+import type { Cell, Database, Field, Row, Workspace } from './model'
 import { computedKinds } from './fieldValues'
 import { visibleWorkspacePages } from './pageBranches'
-import { applyRecordCellEdits } from './relationCleanup'
+import { applyRecordCellEdits, mirrorRecordRelations } from './relationCleanup'
 
 export type BatchMode = 'replace' | 'add' | 'remove' | 'clear'
 type FieldChange = { rowId: string; before?: Cell; after?: Cell }
@@ -47,6 +47,7 @@ export function changeRecordBatch(workspace: Workspace, databaseId: string, batc
   const visible = new Set(visibleWorkspacePages(workspace.pages).map(page => page.id))
   const changedPages = new Set<string>()
   const applied: FieldChange[] = []
+  const mirrored: { before: Row; after: Row }[] = []
   const rows = database.rows.map(row => {
     const difference = changes.get(row.id)
     if (!difference || !visible.has(row.pageId)) return row
@@ -55,12 +56,14 @@ export function changeRecordBatch(workspace: Workspace, databaseId: string, batc
     const cells = applyRecordCellEdits(database.fields, row.cells, { [field.id]: next })
     changedPages.add(row.pageId)
     applied.push(difference)
-    return { ...row, cells }
+    const edited = { ...row, cells }
+    if (field.kind === 'relation') mirrored.push({ before: row, after: edited })
+    return edited
   })
   if (!applied.length) return { workspace, applied }
   const editedAt = new Date().toISOString()
-  return { applied, workspace: { ...workspace,
+  return { applied, workspace: mirrorRecordRelations({ ...workspace,
     databases: workspace.databases.map(item => item.id === database.id ? { ...item, rows } : item),
     pages: workspace.pages.map(page => changedPages.has(page.id) ? { ...page, editedAt, editedBy: author } : page),
-  } }
+  }, databaseId, mirrored) }
 }

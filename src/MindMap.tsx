@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefCallback } from 'react'
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, GitFork, ListTree, Minus, Plus, Trash2 } from 'lucide-react'
 import type { EditorBlock, NoteEditor } from './useBlockRange'
 import { ResizeGrip } from './ResizeGrip'
+import { amendMindMapText, mindMapText } from './mindMapText'
 
 function nodeText(block: EditorBlock) {
   if (!Array.isArray(block.content)) return ''
@@ -69,13 +70,14 @@ export function MindMap({ block, editor, contentRef, readOnly }: {
   function render(node: EditorBlock, depth = 0, tone = 0) {
     const collapsed = folded.has(node.id)
     const label = depth ? 'Название ветви' : 'Название интеллект-карты'
-    const text = nodeText(node)
+    const content = Array.isArray(node.content) ? node.content : undefined
+    const text = content ? mindMapText(content) : ''
     return <li className="mind-branch" key={node.id} data-tone={depth === 1 ? tone : undefined}>
       <div className="mind-node" data-mind-node={node.id} data-root={depth === 0} data-active={active === node.id}>
-        {readOnly || !Array.isArray(node.content) ? <span>{text || (depth ? 'Ветвь' : 'Главная тема')}</span>
+        {readOnly || !content ? <span>{text || (depth ? 'Ветвь' : 'Главная тема')}</span>
           : <textarea key={node.id} aria-label={label} rows={1} value={text}
             placeholder={depth ? 'Название ветви' : 'Главная тема'} onFocus={() => setActive(node.id)}
-            onChange={event => editor.updateBlock(node.id, { content: event.currentTarget.value })}
+            onChange={event => editor.updateBlock(node.id, { content: amendMindMapText(content, event.currentTarget.value) })}
             onKeyDown={event => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault()

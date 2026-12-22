@@ -5,7 +5,8 @@ import { ATTACHMENT_PREFIX, attachmentParts, saveRestoredCopy } from './storage'
 import { editorSchema } from './editorSchema'
 import { hasPageParentCycle, hasRecordParentCycle } from './pageHierarchy'
 import { exportName } from './exportNames'
-import { validStoredBlocks, validStoredRecordTemplates } from './storedBlocks'
+import { validStoredBlocks, validStoredCells, validStoredRecordTemplates } from './storedBlocks'
+import { storedStringList, validStoredLinkedViews, validStoredViews } from './storedViews'
 
 type Entry = { reference: string; path: string; mime: string; size: number }
 type Manifest = { version: 1; createdAt: string; pages: number; databases: number; records: number; attachments: Entry[] }
@@ -224,16 +225,18 @@ function verifyDocument(value: unknown): asserts value is Workspace {
   for (const page of workspace.pages) {
     if (!page || typeof page.id !== 'string' || !page.id || ids.has(page.id) || typeof page.title !== 'string' ||
         (page.parentId !== null && typeof page.parentId !== 'string') || !validStoredBlocks(page.blocks, editorSchema.blockSchema) ||
-        !Array.isArray(page.databaseIds) || !page.databaseIds.every(id => typeof id === 'string')) invalid()
+        !validStoredLinkedViews(page.linkedViews) || !Array.isArray(page.databaseIds) || !page.databaseIds.every(id => typeof id === 'string')) invalid()
     ids.add(page.id)
   }
   verifyHierarchy(workspace)
   const dbIds = new Set<string>()
   for (const db of workspace.databases) {
     if (!db || typeof db.id !== 'string' || dbIds.has(db.id) || typeof db.name !== 'string' || !Array.isArray(db.fields) ||
-        !db.fields.every(field => field && typeof field.id === 'string' && typeof field.name === 'string' && typeof field.kind === 'string') ||
+        !db.fields.every(field => field && typeof field.id === 'string' && typeof field.name === 'string' && typeof field.kind === 'string' &&
+          (field.pairedRelationId === undefined || typeof field.pairedRelationId === 'string') &&
+          (field.options === undefined || storedStringList(field.options))) || !validStoredViews(db.views) ||
         !Array.isArray(db.rows) || !db.rows.every(row => row && typeof row.id === 'string' &&
-          typeof row.pageId === 'string' && record(row.cells))) invalid()
+          typeof row.pageId === 'string' && validStoredCells(row.cells))) invalid()
     if (new Set(db.fields.map(field => field.id)).size !== db.fields.length ||
         new Set(db.rows.map(row => row.id)).size !== db.rows.length) {
       throw new Error('В базе «' + db.name + '» повторяющиеся идентификаторы полей или записей.')

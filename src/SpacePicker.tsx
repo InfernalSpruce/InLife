@@ -48,6 +48,7 @@ export function SpacePicker({ local, scope, activeId, ready, switching, switchEr
   const dialog = useRef<HTMLDialogElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
+  const creation = useRef<{ id: string; kind: 'new' | 'device'; name: string; source?: Workspace; attached?: boolean } | undefined>(undefined)
   const cacheKey = scope + ':space-list'
 
   const edited = useRef(0)
@@ -94,6 +95,7 @@ export function SpacePicker({ local, scope, activeId, ready, switching, switchEr
   useEffect(() => { if (editing) input.current?.focus() }, [editing])
 
   function close() {
+    creation.current = undefined
     setOpen(false)
     setEditing(null)
     setError('')
@@ -101,6 +103,7 @@ export function SpacePicker({ local, scope, activeId, ready, switching, switchEr
   }
 
   function edit(space: Space | 'new' | 'device') {
+    creation.current = undefined
     setEditing(space)
     setName(space === 'new' ? '' : space === 'device' ? 'Заметки с устройства' : space.name)
     setError('')
@@ -113,18 +116,26 @@ export function SpacePicker({ local, scope, activeId, ready, switching, switchEr
     setError('')
     try {
       if (editing === 'new' || editing === 'device') {
-        const source = editing === 'device' ? deviceData : undefined
+        const previous = creation.current
+        const source = editing === 'device' ? previous?.source ?? deviceData : undefined
         if (editing === 'device' && !source) return
-        if (source) await transferLocalFiles(scope, source)
-        const created = await createSpace(local, title, source && { ownerId: scope, workspace: source })
-        const next = [...spaces, created]
+        const operation = previous?.kind === editing && previous.name === title
+          ? previous : { id: 'space-' + crypto.randomUUID(), kind: editing, name: title, source, attached: false }
+        creation.current = operation
+        if (operation.source && !operation.attached) {
+          await transferLocalFiles(scope, operation.source)
+          operation.attached = true
+        }
+        const { created: _created, ...space } = await createSpace(local, title, local && !operation.source ? undefined
+          : { ownerId: scope, workspace: operation.source ?? { schema: 1, pages: [], databases: [] } }, operation.id)
+        const next = spaces.some(item => item.id === space.id) ? spaces : [...spaces, space]
         edited.current++
         setSpaces(next)
         if (!local) {
           rememberSpaceList(scope, next)
           await writeLocal('workspaces', cacheKey, next).catch(() => undefined)
         }
-        await choose(created.id)
+        await choose(space.id)
       } else {
         await renameSpace(local, scope, editing.id, title)
         const next = spaces.map(space => space.id === editing.id ? { ...space, name: title } : space)
@@ -135,6 +146,7 @@ export function SpacePicker({ local, scope, activeId, ready, switching, switchEr
           await writeLocal('workspaces', cacheKey, next).catch(() => undefined)
         }
       }
+      creation.current = undefined
       setEditing(null)
     } catch (cause) {
       const message = cause && typeof cause === 'object' && 'message' in cause ? String(cause.message) : ''

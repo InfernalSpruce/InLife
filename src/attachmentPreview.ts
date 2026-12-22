@@ -44,3 +44,19 @@ export function watchAttachmentPreview(events: EventTarget, resolve: () => Promi
     },
   }
 }
+
+export function shareAttachmentRead(
+  pending: Map<string, Promise<string>>, key: string, load: () => Promise<string>, retain = false,
+) {
+  const cached = pending.get(key)
+  if (cached) return cached
+  const request = Promise.resolve().then(load).then(url => {
+    if (!retain) pending.delete(key)
+    return url
+  }, error => {
+    pending.delete(key)
+    throw error
+  })
+  pending.set(key, request)
+  return request
+}

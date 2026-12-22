@@ -1,6 +1,7 @@
 import type { Database, Page, Row, Workspace } from './model'
 import { sameJson } from './workspacePatch.ts'
 import { pruneDeletedRelations } from './relationCleanup.ts'
+import { pruneDeletedPageLinks, pruneDeletedTemplateLinks } from './deletedPageLinks.ts'
 
 const relationMarker = (id: string) => '!buildin-partial:' + id
 
@@ -42,7 +43,11 @@ function selectionFields(before: unknown, device: unknown, cloud: unknown) {
   }))
 }
 
-const stringList = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === 'string')
+const selectionItems = (value: unknown, relation: boolean) => {
+  if (value === undefined) return []
+  if (relation && typeof value === 'string') return value ? [value] : []
+  return Array.isArray(value) && value.every(item => typeof item === 'string') ? value as string[] : undefined
+}
 
 function mergeSelections(before: string[], device: string[], cloud: string[]) {
   const initial = new Set(before), left = new Set(device), right = new Set(cloud)
@@ -165,18 +170,88 @@ function repairRemovedParents(pages: Page[], base: Page[], local: Page[], remote
   })
 }
 
+function repairDuplicateBlocks(page: Page, cloud: Page, device: Page, base?: Page) {
+  type Block = Page['blocks'][number]
+  function placements(blocks: Block[]) {
+    const parents = new Map<string, Map<string | null, Block | undefined>>()
+    function visit(items: Block[], parent: string | null) {
+      for (const block of items) {
+        if (block.id) {
+          const locations = parents.get(block.id) ?? new Map()
+          locations.set(parent, locations.has(parent) ? undefined : block)
+          parents.set(block.id, locations)
+        }
+        if (block.children?.length) visit(block.children, block.id ?? null)
+      }
+    }
+    visit(blocks, null)
+    return parents
+  }
+  const parents = placements(page.blocks)
+  const duplicates = [...parents].filter(([, locations]) => locations.size > 1)
+  if (!duplicates.length) return page
+  const cloudParents = placements(cloud.blocks), deviceParents = placements(device.blocks)
+  const baseParents = base && placements(base.blocks)
+  const single = (tree: typeof parents | undefined, id: string) => {
+    const locations = tree?.get(id)
+    return locations?.size === 1 ? locations.entries().next().value : undefined
+  }
+  const preferred = new Map<string, { parent: string | null; content?: Block }>()
+  for (const [id, locations] of duplicates) {
+    const remote = single(cloudParents, id), local = single(deviceParents, id), old = single(baseParents, id)
+    if (!remote || !locations.has(remote[0])) continue
+    preferred.set(id, { parent: remote[0] })
+    if (!old?.[1] || !local?.[1] || !remote[1] || !locations.has(local[0]) ||
+      [old[1], local[1], remote[1]].some(block => block.children?.length)) continue
+    if (remote[0] === old[0] && local[0] !== old[0] && sameJson(local[1], old[1])) {
+      preferred.set(id, { parent: local[0], content: remote[1] })
+    } else if (local[0] === old[0] && remote[0] !== old[0] && sameJson(remote[1], old[1])) {
+      preferred.set(id, { parent: remote[0], content: local[1] })
+    }
+  }
+  if (!preferred.size) return page
+  function prune(items: Block[], parent: string | null): Block[] {
+    const kept = items.flatMap(block => {
+      const keep = block.id ? preferred.get(block.id) : undefined
+      if (keep && keep.parent !== parent) return []
+      if (keep?.content) return [keep.content]
+      const children = block.children?.length ? prune(block.children, block.id ?? null) : block.children
+      return [children === block.children ? block : { ...block, children }]
+    })
+    return kept.length === items.length && kept.every((block, i) => block === items[i]) ? items : kept
+  }
+  const blocks = prune(page.blocks, null)
+  return blocks === page.blocks ? page : { ...page, blocks }
+}
+
 function repairMergedHierarchy(pages: Page[], before: Page[], local: Page[], remote: Page[]) {
   const acyclic = repairParentCycles(pages, remote)
   const reachable = repairRemovedParents(acyclic, before, local, remote)
   return reachable === acyclic ? acyclic : repairParentCycles(reachable, remote)
 }
 
-function repairRecordCycles(database: Database, cloud?: Database) {
+function repairRecordHierarchy(database: Database, cloud?: Database, device?: Database, base?: Database) {
   if (!database.rows.some(row => row.parentRowId)) return database
   const getParent = (row: Row) => ({ id: row.id, row, parentId: row.parentRowId ?? null })
-  const indexed = database.rows.map(getParent)
+  const ids = new Set(database.rows.map(row => row.id))
+  let prior: Map<string, string | undefined> | undefined
+  let reparented = false
+  const indexed = database.rows.map(row => {
+    const entry = getParent(row)
+    if (!entry.parentId || ids.has(entry.parentId)) return entry
+    prior ??= new Map([...(base?.rows ?? []), ...(device?.rows ?? []), ...(cloud?.rows ?? [])]
+      .map(row => [row.id, row.parentRowId]))
+    const visited = new Set<string>()
+    let parent = entry.parentId
+    while (parent && !ids.has(parent) && !visited.has(parent)) {
+      visited.add(parent)
+      parent = prior.get(parent) ?? ''
+    }
+    reparented = true
+    return { ...entry, parentId: ids.has(parent) ? parent : null }
+  })
   const repaired = repairParentCycles(indexed, cloud?.rows.map(getParent) ?? [])
-  if (repaired === indexed) return database
+  if (!reparented && repaired === indexed) return database
   return { ...database, rows: repaired.map(({ row, parentId }) => {
     const parentRowId = parentId ?? undefined
     return parentRowId === row.parentRowId ? row : { ...row, parentRowId }
@@ -189,6 +264,8 @@ export function mergeWorkspace(base: Workspace | undefined, local: Workspace, re
   function merge(before: unknown, device: unknown, cloud: unknown, key?: string, fields?: ReturnType<typeof selectionFields>): unknown {
     if (sameJson(device, cloud) || sameJson(device, before)) return cloud
     if (sameJson(cloud, before)) return device
+    if (before === undefined && (key === 'templates' || key === 'views') && items(device) && items(cloud))
+      return merge([], device, cloud, key, fields)
     if ((key === 'text' || key === 'content' || key === 'title') &&
       typeof before === 'string' && typeof device === 'string' && typeof cloud === 'string') {
       const text = mergeText(before, device, cloud)
@@ -242,8 +319,10 @@ export function mergeWorkspace(base: Workspace | undefined, local: Workspace, re
           const kind = mergeKey === 'cells' ? fields?.get(key) : undefined
           const marker = relationMarker(key)
           const complete = kind !== 'relation' || ![before, device, cloud].some(value => value && Object.hasOwn(value, marker))
-          const result = kind && complete && (a === undefined || stringList(a)) && stringList(b) && stringList(c)
-            ? mergeSelections(a ?? [], b, c)
+          const left = kind && complete ? selectionItems(a, kind === 'relation') : undefined
+          const middle = left && selectionItems(b, kind === 'relation')
+          const right = middle && selectionItems(c, kind === 'relation')
+          const result = left && middle && right ? mergeSelections(left, middle, right)
             : merge(a, b, c, key, mergeKey === 'database' && key === 'rows' || mergeKey === 'row' && key === 'cells' ? fields : undefined)
           return result === undefined ? [] : [[key, result]]
         }))
@@ -254,16 +333,32 @@ export function mergeWorkspace(base: Workspace | undefined, local: Workspace, re
 
   if (base) {
     const document = merge(base, local, remote) as Workspace
-    const pages = repairMergedHierarchy(document.pages, base.pages, local.pages, remote.pages)
+    const cloudPages = new Map(remote.pages.map(page => [page.id, page]))
+    const devicePages = new Map(local.pages.map(page => [page.id, page]))
+    const basePages = new Map(base.pages.map(page => [page.id, page]))
+    const blockRepaired = document.pages.map(page => {
+      const cloud = cloudPages.get(page.id), device = devicePages.get(page.id)
+      return cloud && device && page.blocks !== cloud.blocks && page.blocks !== device.blocks ? repairDuplicateBlocks(page, cloud, device, basePages.get(page.id)) : page
+    })
+    const pages = repairMergedHierarchy(blockRepaired.some((page, i) => page !== document.pages[i]) ? blockRepaired : document.pages,
+      base.pages, local.pages, remote.pages)
     const pageIds = new Set(pages.map(page => page.id))
     const removed = new Set(base.pages.filter(page => !pageIds.has(page.id)).map(page => page.id))
+    const removedTitles = new Map(base.pages.flatMap(page => removed.has(page.id) ? [[page.id, page.title] as const] : []))
+    const unlinked = removed.size ? pages.map(page => {
+      const blocks = pruneDeletedPageLinks(page.blocks, removedTitles)
+      return blocks === page.blocks ? page : { ...page, blocks }
+    }) : pages
+    const repairedPages = unlinked.some((page, i) => page !== pages[i]) ? unlinked : pages
     const cloudDatabases = new Map(remote.databases.map(database => [database.id, database]))
+    const deviceDatabases = new Map(local.databases.map(database => [database.id, database]))
+    const baseDatabases = new Map(base.databases.map(database => [database.id, database]))
     const databases = document.databases.map(database => {
-      const reachable = repairRecordCycles(database, cloudDatabases.get(database.id))
-      return removed.size ? pruneDeletedRelations(reachable, removed) : reachable
+      const reachable = repairRecordHierarchy(database, cloudDatabases.get(database.id), deviceDatabases.get(database.id), baseDatabases.get(database.id))
+      return removed.size ? pruneDeletedTemplateLinks(pruneDeletedRelations(reachable, removed), removedTitles) : reachable
     })
-    const repaired = pages !== document.pages || databases.some((database, i) => database !== document.databases[i])
-    return repaired ? { document: { ...document, pages, databases }, conflict: true } : { document, conflict }
+    const repaired = repairedPages !== document.pages || databases.some((database, i) => database !== document.databases[i])
+    return repaired ? { document: { ...document, pages: repairedPages, databases }, conflict: true } : { document, conflict }
   }
 
   // Older caches have no ancestor. Keep cloud entities and add device-only entities, repairing inaccessible destinations.

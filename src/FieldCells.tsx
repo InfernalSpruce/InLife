@@ -1,8 +1,9 @@
 import { ArrowUpRight, Paperclip, Plus, X } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
-import { decodeFile, fieldDisplayValue, formattedNumber, type FieldContext } from './fieldValues'
-import { titleOf, type Cell, type Field, type Page } from './model'
+import { decodeFile, fieldDisplayValue, formattedNumber, visibleRelationPage, type FieldContext } from './fieldValues'
+import { relationPageIds, titleOf, type Cell, type Field, type Page } from './model'
 import { resolveFile, uploadFile } from './storage'
+import { normalizeSearch } from './workspaceSearch'
 import { Picker } from './CellPickers'
 
 function CellMenu({ name, caption, renderPanel }: { name: string; caption: string; renderPanel: () => ReactNode }) {
@@ -12,25 +13,33 @@ function CellMenu({ name, caption, renderPanel }: { name: string; caption: strin
 
 export function RelationCell({ field, value, context, update }: { field: Field; value?: Cell; context?: FieldContext; update: (value: Cell) => void }) {
   const [query, setQuery] = useState('')
-  const ids = Array.isArray(value) ? value : []
+  const ids = relationPageIds(value)
+  const selectedIds = new Set(ids)
   const target = context?.databases.find(item => item.id === field.targetDatabaseId)
-  if (!context || !target) return <span className="cell-placeholder">Выберите связанную базу в настройках поля</span>
-  return <CellMenu name={field.name} caption={ids.filter(id => context.pages.has(id)).map(id => titleOf(context.pages.get(id))).join(', ') || 'Добавить связь'} renderPanel={() => {
-    const needle = query.trim().toLocaleLowerCase('ru')
+  if (!context || !target) return <span className="cell-placeholder">{field.targetDatabaseId
+    ? 'Связанная база недоступна' : 'Выберите связанную базу в настройках поля'}</span>
+  const selected = [...selectedIds].flatMap(id => {
+    const page = visibleRelationPage(context, id)
+    return page ? [page] : []
+  })
+  return <CellMenu name={field.name} caption={selected.map(titleOf).join(', ') || 'Добавить связь'} renderPanel={() => {
+    const needle = normalizeSearch(query.trim())
+    const pinned = needle ? [] : selected
     const filtered: Page[] = []
-    const seen = new Set<string>()
+    const seen = new Set(pinned.map(page => page.id))
     for (const row of target.rows) {
-      const page = context.pages.get(row.pageId)
-      if (!page || page.trashed || seen.has(page.id) || !titleOf(page).toLocaleLowerCase('ru').includes(needle)) continue
+      const page = visibleRelationPage(context, row.pageId)
+      if (!page || seen.has(page.id) || !normalizeSearch(titleOf(page)).includes(needle)) continue
       seen.add(page.id)
       filtered.push(page)
       if (filtered.length === 61) break
     }
+    const results = [...pinned, ...filtered.slice(0, 60)]
     return <>
     <input type="search" aria-label="Найти запись" placeholder="Найти запись" value={query} onChange={event => setQuery(event.target.value)} />
-    {filtered.slice(0, 60).map(page => <button key={page.id} className="view-menu-item" type="button"
-      aria-pressed={ids.includes(page.id)} onClick={() => update(ids.includes(page.id) ? ids.filter(id => id !== page.id) : [...ids, page.id])}>{titleOf(page)}</button>)}
-    {!filtered.length && <p className="share-note">Записи не найдены.</p>}
+    {results.map(page => <button key={page.id} className="view-menu-item" type="button"
+      aria-pressed={selectedIds.has(page.id)} onClick={() => update(selectedIds.has(page.id) ? ids.filter(id => id !== page.id) : [...ids, page.id])}>{titleOf(page)}</button>)}
+    {!results.length && <p className="share-note">Записи не найдены.</p>}
     {filtered.length > 60 && <p className="share-note">Уточните запрос, чтобы увидеть остальные записи.</p>}
     </>
   }} />

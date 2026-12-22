@@ -3,17 +3,18 @@ import { boardGroups } from './boardGroups'
 import { liveServiceLink, providerVideo } from './embeddedSources'
 import { bookmarkUrl, previewImage } from './WebBookmark'
 import { localDateKey } from './calendarDates'
-import { DEFAULT_TABLE_VIEW, isChoice, migrateStatusFields, titleOf, type Database, type Page, type Workspace } from './model'
-import { filterPlan, filterRules, matchesFilter, matchesFilterPlan } from './databaseRules'
+import { DEFAULT_TABLE_VIEW, isChoice, migrateStatusFields, relationPageIds, titleOf, type Database, type Page, type Workspace } from './model'
+import { filterPlan, filterRules, matchesFilter, matchesFilterPlan, ruleFieldKind } from './databaseRules'
 import { computedKinds, decodeFile, fieldDisplayValue, recordFieldValue } from './fieldValues'
 import { visibleWorkspacePages } from './pageBranches'
+import { pageBranch } from './publicationTree'
 
-export const SHARE_VISIBILITY_VERSION = 5
+export const SHARE_VISIBILITY_VERSION = 6
 
-export type Presentation = { outline: boolean; path: boolean; download: boolean }
-export const defaultPresentation: Presentation = { outline: false, path: true, download: false }
+export type Presentation = { outline: boolean; path: boolean; download: boolean; tree?: boolean }
+export const defaultPresentation: Presentation = { outline: false, path: true, download: false, tree: false }
 export type PublishedDocument = {
-  version: 2; visibilityVersion?: number; revision: number; syncId: string; root: string; pages: Page[]
+  version: 2; selectionVersion?: 1; visibilityVersion?: number; revision: number; syncId: string; root: string; pages: Page[]
   databases: Database[]; presentation: Presentation
 }
 
@@ -39,20 +40,19 @@ export function publicMedia(value: unknown) {
 }
 
 export function publishedDocument(workspace: Workspace, root: string, includeChildren: boolean,
-  presentation: Presentation, revision: number): PublishedDocument {
+  presentation: Presentation, revision: number, selectedChildren?: readonly string[] | null): PublishedDocument {
   const { pages, databases } = migrateStatusFields(workspace)
   const today = localDateKey()
   const byId = new Map(visibleWorkspacePages(pages).map(page => [page.id, page]))
+  const hiddenPageIds = new Set(pages.filter(page => !byId.has(page.id)).map(page => page.id))
   const included = new Set<string>()
   if (byId.has(root)) included.add(root)
-  const children = new Map<string, string[]>()
-  if (includeChildren) {
-    for (const page of byId.values()) if (page.parentId) {
-      const siblings = children.get(page.parentId) ?? []
-      siblings.push(page.id)
-      children.set(page.parentId, siblings)
-    }
-    for (const id of included) for (const child of children.get(id) ?? []) included.add(child)
+  const branches = pageBranch(byId.values(), root)
+  const selected = selectedChildren == null ? null : new Set(selectedChildren)
+  const excluded = new Set<string>()
+  for (const { page, parentId } of branches) {
+    if (includeChildren && (!selected || selected.has(page.id)) && included.has(parentId)) included.add(page.id)
+    else if (selected) { excluded.add(page.id); hiddenPageIds.add(page.id) }
   }
   const databaseViews = new Map<string, NonNullable<Database['views']>>()
   for (const id of included) {
@@ -98,28 +98,28 @@ export function publishedDocument(workspace: Workspace, root: string, includeChi
         visible = new Set((groupedBy ? entries(rows, groupedBy, grouping) : rows).map(row => row.id))
       }
       const filters = view.filtersEnabled === false ? { rules: [], groups: [] }
-        : filterPlan(filterRules(view), view.filterGroups ?? [], id => id === 'title' ? 'text' : fieldMap.get(id)?.kind, today)
+        : filterPlan(filterRules(view), view.filterGroups ?? [], id => id === 'title' ? 'text' : ruleFieldKind(fieldMap.get(id)), today)
       return { view, filters, visible }
     })
     const rows = database.rows.flatMap(row => {
       const page = byId.get(row.pageId)
-      if (!page) return []
-      const context = { row, page, fields: database.fields, databases, pages: byId, scope: 'local', allowImportedSnapshot: false }
+      if (!page || excluded.has(page.id)) return []
+      const context = { row, page, fields: database.fields, databases, pages: byId, hiddenPageIds, scope: 'local', allowImportedSnapshot: false }
       if (!plans.some(({ view, filters, visible }) => {
         if (visible && !visible.has(row.id)) return false
         return matchesFilterPlan(filters, view.filterMode, rule => {
           if (rule.fieldId === 'title') return matchesFilter(rule, page.title, 'text')
           const field = fieldMap.get(rule.fieldId)!
           const value = computedKinds.has(field.kind) ? recordFieldValue(field, context) : fieldDisplayValue(field, context)
-          return matchesFilter(rule, value, field.kind)
+          return matchesFilter(rule, value, ruleFieldKind(field) ?? 'text')
         })
       })) return []
       related.set(row.pageId, database.id)
       return [{ ...row, cells: Object.fromEntries(fields.flatMap(field => {
         const value = row.cells[field.id]
         if (field.kind === 'relation' || computedKinds.has(field.kind)) {
-          const displayed = field.kind === 'relation' ? (Array.isArray(value) ? value.filter(id => included.has(id))
-            .map(id => titleOf(byId.get(id))).join(', ') : undefined)
+          const displayed = field.kind === 'relation' ? ([...new Set(relationPageIds(value))].filter(id => included.has(id))
+            .map(id => titleOf(byId.get(id))).join(', ') || undefined)
             : field.kind === 'rollup' ? undefined : recordFieldValue(field, context)
           return displayed == null ? [] : [[field.id, displayed]]
         }
@@ -135,7 +135,7 @@ export function publishedDocument(workspace: Workspace, root: string, includeChi
     const rowIds = new Set(rows.map(row => row.id))
     return [{
       id: database.id, name: database.name, titleFieldName: database.titleFieldName, titleIcon: publicIcon(database.titleIcon),
-      fields: fields.map(({ targetDatabaseId: _target, rollupFieldId: _rollup, relationId: _relation, expression: _expression,
+      fields: fields.map(({ targetDatabaseId: _target, pairedRelationId: _paired, rollupFieldId: _rollup, relationId: _relation, expression: _expression,
         importedRollup: _imported, rollupOperation: _operation, ...field }) => ({
         ...field, icon: publicIcon(field.icon), kind: field.kind === 'relation' || field.kind === 'id' ? 'text'
           : field.kind === 'formula' || field.kind === 'rollup' ? 'number' : field.kind,
@@ -151,9 +151,11 @@ export function publishedDocument(workspace: Workspace, root: string, includeChi
   function sanitizeInline(content: Inline) {
     return content.flatMap<Inline[number]>(part => {
       if (typeof part !== 'object' || part === null) return [part]
+      if (part.type === 'listvaPageLink' && part.props?.pageId && excluded.has(part.props.pageId)) return []
       if (part.type === 'listvaPageLink' && (!part.props?.pageId || !publicIds.has(part.props.pageId))) return part.content ?? []
       if (part.type === 'link') {
         if (privateExternalUrl(part.href)) return [{ type: 'text', text: 'Внешняя ссылка с ограниченным доступом', styles: {} }]
+        if (part.href.startsWith('#') && excluded.has(part.href.slice(1))) return []
         const target = byId.get(part.href.slice(1))
         if (!(part.href.startsWith('#') ? target && publicIds.has(target.id) : /^(https?:\/\/|mailto:|tel:)/i.test(part.href))) return part.content
       }
@@ -196,7 +198,7 @@ export function publishedDocument(workspace: Workspace, root: string, includeChi
     })
   }
   return {
-    version: 2, visibilityVersion: SHARE_VISIBILITY_VERSION, revision, syncId: crypto.randomUUID(), root, presentation, databases: publicDatabases,
+    version: 2, selectionVersion: selected ? 1 : undefined, visibilityVersion: SHARE_VISIBILITY_VERSION, revision, syncId: crypto.randomUUID(), root, presentation, databases: publicDatabases,
     pages: [...publicIds].map(id => {
       const page = byId.get(id)!
       const allowDatabases = included.has(id)

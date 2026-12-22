@@ -6,9 +6,9 @@ function isBackdrop(event: MouseEvent<HTMLDialogElement> | PointerEvent<HTMLDial
   return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom
 }
 
-export function DismissibleDialog({ onPointerDown, onClick, ...props }: ComponentProps<'dialog'>) {
+export function DismissibleDialog({ onPointerDown, onClick, onClose, ...props }: ComponentProps<'dialog'>) {
   const pressOnBackdrop = useRef(false)
-  return <dialog {...props} closedby="any" onPointerDown={event => {
+  return <dialog {...props} closedby="any" onClose={event => { if (event.target === event.currentTarget) onClose?.(event) }} onPointerDown={event => {
     pressOnBackdrop.current = isBackdrop(event)
     onPointerDown?.(event)
   }} onClick={event => {

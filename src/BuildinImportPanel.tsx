@@ -1,10 +1,10 @@
 import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useRef, useState } from 'react'
 import { FolderInput, Link2, X } from 'lucide-react'
-import { buildinSpaceId, mergeBuildinWorkspace, readBuildinArchive, uploadBuildinFiles, type BuildinArchive } from './buildinImport'
-import { buildinPageFromLink, connectBuildin, hasDirectBuildin, isBuildinTemporaryFailure, readBuildinSelection, watchBuildinCooldown, type BuildinProgress, type BuildinSource } from './buildinDirect'
+import { buildinSpaceId, canGroupBuildinArchive, mergeBuildinWorkspace, readBuildinArchive, uploadBuildinFiles, type BuildinArchive } from './buildinImport'
+import { buildinPageFromLink, connectBuildin, hasDirectBuildin, isBuildinTemporaryFailure, directBuildinFileCount, readBuildinSelection, saveDirectBuildinFiles, watchBuildinCooldown, type BuildinProgress, type BuildinSource } from './buildinDirect'
 import { createSpace, listSpaces, readCloudSpace, saveCloudSpace, workspaceKey, type Space } from './spaces'
-import { isLocalScope, readLocal, updateWorkspaceCache } from './storage'
+import { isLocalScope, readLocal, updateWorkspaceCache, uploadFile } from './storage'
 import type { CachedWorkspace, Workspace } from './model'
 
 const empty: Workspace = { schema: 1, pages: [], databases: [] }
@@ -13,7 +13,7 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
   scope: string
   spaceId: string
   ready: boolean
-  merge: (archives: BuildinArchive[], repairDates: boolean) => Promise<void>
+  merge: (archives: BuildinArchive[], repairDates: boolean) => Promise<'saved' | 'device'>
   open: boolean
   onOpenChange: (open: boolean) => void
   onBusyChange: (busy: boolean) => void
@@ -47,8 +47,11 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
   const [spaces, setSpaces] = useState<Space[]>([])
   const [spacesError, setSpacesError] = useState('')
   const [repairDates, setRepairDates] = useState(false)
+  const [keepDirectFiles, setKeepDirectFiles] = useState(true)
+  const selectedDirectCount = inputs.reduce((count, item, i) => count + (selected[i] && !item.file ? directBuildinFileCount(item.archive) : 0), 0)
   const local = isLocalScope(scope)
   const separate = destination === 'separate'
+  const canSeparate = inputs.every(({ archive }, index) => !selected[index] || canGroupBuildinArchive(archive))
   useEffect(() => {
     if (!open || !ready) return
     let active = true
@@ -136,13 +139,16 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
 
   async function importSelected() {
     const chosen = inputs.filter((_, index) => selected[index])
-    if (!chosen.length || busy) return
+    if (!chosen.length || busy || separate && !canSeparate) return
     setBusy(true)
     setMessage('')
     setError('')
     let saved = 0
     let filesDone = 0
-    const total = chosen.reduce((count, item) => count + (item.file ? item.archive.attachments.length : 0), 0)
+    let waitingForCloud = false
+    let filesMissing = 0
+    const readyArchives: BuildinArchive[] = []
+    const total = chosen.reduce((count, item) => count + (item.file ? item.archive.attachments.length : keepDirectFiles ? directBuildinFileCount(item.archive) : 0), 0)
     const steps = total + (separate ? chosen.length : 1)
     setProgress({ label: 'Импортируем выбранное', done: 0, total: steps })
     try {
@@ -150,13 +156,21 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
       const sources = await Promise.all(chosen.map(async item => ({
         ...item, targetId: separate ? await buildinSpaceId(item.archive) : undefined,
       })))
-      for (const { archive, file, name: sourceName, targetId: id } of sources) {
+      for (const { archive: incoming, file, name: sourceName, targetId: id } of sources) {
+        let archive = incoming
         if (file) {
           setMessage('Проверяем вложения: ' + sourceName)
           await uploadBuildinFiles(scope, { archive, file },
             done => setProgress({ label: 'Сохраняем файлы · ' + sourceName, done: saved + filesDone + done, total: steps }))
           filesDone += archive.attachments.length
+        } else if (keepDirectFiles && directBuildinFileCount(incoming)) {
+          const result = await saveDirectBuildinFiles(incoming, scope, file => uploadFile(scope, file),
+            done => setProgress({ label: 'Копируем файлы · ' + sourceName, done: saved + filesDone + done, total: steps }))
+          filesDone += directBuildinFileCount(incoming)
+          filesMissing += result.missed
+          archive = result.archive
         }
+        readyArchives.push(archive)
         if (!id) continue
         let mustMerge = targets.some(space => space.id === id)
         if (!mustMerge) {
@@ -167,19 +181,20 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
           mustMerge = !created
         }
         if (mustMerge) {
-          if (id === spaceId) await merge([archive], repairDates)
+          if (id === spaceId) waitingForCloud = (await merge([archive], repairDates)) === 'device' || waitingForCloud
           else await mergeInto(id, [archive])
         }
         saved++
         setProgress({ label: 'Сохраняем пространства', done: filesDone + saved, total: steps })
       }
       if (!separate) {
-        const archives = chosen.map(item => item.archive)
-        if (destination === spaceId) await merge(archives, repairDates)
-        else await mergeInto(destination, archives)
+        if (destination === spaceId) waitingForCloud = (await merge(readyArchives, repairDates)) === 'device'
+        else await mergeInto(destination, readyArchives)
       }
       const pages = chosen.reduce((count, item) => count + item.archive.pages.length, 0)
-      setMessage('Импорт завершён. Проверено страниц: ' + pages + (separate ? '. Пространств обработано: ' + saved : '') + '.')
+      setMessage('Импорт завершён. Проверено страниц: ' + pages + (separate ? '. Пространств обработано: ' + saved : '') + '.' +
+        (waitingForCloud ? ' Сохранено на устройстве. Облако синхронизируется автоматически.' : '') +
+        (filesMissing ? ' Не удалось скопировать вложений: ' + filesMissing + '. Оставлены ссылки на Buildin.' : ''))
     } catch (reason) {
       setError((saved ? 'Уже сохранено пространств: ' + saved + '. ' : '') +
         (reason && typeof reason === 'object' && 'message' in reason && typeof reason.message === 'string'
@@ -191,8 +206,8 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
   const bar = busy && <div className="buildin-progress">
     <span role="status">{readState === 'pausing' ? 'Пауза после текущих запросов…' : progress?.label || message || 'Импорт Buildin'}
       {progress?.total ? ' · ' + progress.done + ' из ' + progress.total + (progress.discovering ? ' найденных' : '') : ''}</span>
-    <progress aria-label="Прогресс импорта Buildin" max={progress?.total || undefined}
-      value={progress?.total ? progress.done : undefined} />
+    <progress aria-label="Прогресс импорта Buildin" max={!progress?.discovering && progress?.total || undefined}
+      value={!progress?.discovering && progress?.total ? progress.done : undefined} />
     {cooldown > 0 && <small>Лимит Buildin. Продолжим автоматически через {cooldown} сек.</small>}
   </div>
   return <>
@@ -250,7 +265,8 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
       </div>
         {source && <>
           <h3>{source.name}</h3>
-          {source.restricted && !source.roots.length && <p>Buildin подключён, но не раскрыл список выбранных страниц. Вставьте ссылку на страницу, к которой вы дали доступ.</p>}
+          {source.searchIncomplete ? <p role="status">Buildin не вернул полный список. Недостающую страницу можно добавить по ссылке.</p>
+            : source.restricted && !source.roots.length && <p>Buildin подключён, но не раскрыл список выбранных страниц. Вставьте ссылку на страницу, к которой вы дали доступ.</p>}
           {!source.restricted && !source.roots.length && <p>В каталоге нет доступных страниц. Можно добавить страницу Buildin по ссылке.</p>}
           <form onSubmit={async event => {
             event.preventDefault(); setError(''); setBusy(true)
@@ -284,23 +300,26 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
           {inputs.map(({ name, archive }, index) => <li key={index}><label>
             <input type="checkbox" checked={selected[index]} disabled={busy}
               onChange={event => setSelected(selected.map((value, i) => i === index ? event.target.checked : value))} />
-            <span>{archive.space?.name || name}<small>{archive.pages.length} стр. · {archive.databases.length} баз · {archive.attachments.length} вложений</small>
+            <span>{archive.space?.name || name}<small>{archive.pages.length} стр. · баз: {archive.databases.length} · вложений: {archive.attachments.length + directBuildinFileCount(archive)}</small>
               {!!archive.warnings?.length && <small>{archive.warnings.join(' ')}</small>}</span>
           </label></li>)}
         </ul>
       </section>}
       <section className="buildin-import-step" aria-labelledby="buildin-destination-title">
         <h3 id="buildin-destination-title">Пространство InLife</h3>
-        <select aria-label="Куда импортировать" value={destination} disabled={busy}
+        <select aria-label="Куда импортировать" aria-describedby={!canSeparate ? 'buildin-destination-note' : undefined} value={destination} disabled={busy}
           onChange={event => setDestination(event.target.value)}>
           <option value={spaceId}>{spaces.find(space => space.id === spaceId)?.name ?? 'Текущее пространство'}{spaces.some(space => space.id === spaceId) ? ' (текущее)' : ''}</option>
           {spaces.filter(space => space.id !== spaceId).map(space => <option key={space.id} value={space.id}>{space.name}</option>)}
-          <option value="separate">Раздельно по пространствам Buildin</option>
+          <option value="separate" disabled={!canSeparate}>Раздельно по пространствам Buildin</option>
         </select>
+        {!canSeparate && <p id="buildin-destination-note">Для выбранных страниц Buildin нужно указать конкретное пространство InLife.</p>}
         {spacesError && <p role="status">{spacesError}</p>}
+        {!!selectedDirectCount && <label className="buildin-import-option"><input type="checkbox" checked={keepDirectFiles} disabled={busy}
+          onChange={event => setKeepDirectFiles(event.target.checked)} /> Копировать вложения (до 8 МБ каждое): {selectedDirectCount}</label>}
         <label className="buildin-import-option"><input type="checkbox" checked={repairDates} disabled={busy}
           onChange={event => setRepairDates(event.target.checked)} /> Восстановить пустые даты в ранее импортированных записях</label>
-        <button type="button" className="button primary small" disabled={busy || !selected.some(Boolean)}
+        <button type="button" className="button primary small" disabled={busy || !selected.some(Boolean) || separate && !canSeparate}
           onClick={() => void importSelected()}>Импортировать выбранное</button>
       </section>
     </>}

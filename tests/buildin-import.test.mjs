@@ -17,7 +17,7 @@ const bundle = await rolldown({
 await bundle.write({ dir: directory, format: 'esm', intro: 'import.meta.env = {};', entryFileNames: '[name].mjs', chunkFileNames: '[name]-[hash].mjs' })
 await bundle.close()
 globalThis.window = globalThis; globalThis.IntersectionObserver = class {}; globalThis.ResizeObserver = class {};
-const { connectBuildin, readBuildinSelection, buildinPageFromLink } = await import(pathToFileURL(join(directory, 'direct.mjs')))
+const { connectBuildin, readBuildinSelection, buildinPageFromLink, directBuildinFileCount, saveDirectBuildinFiles } = await import(pathToFileURL(join(directory, 'direct.mjs')))
 const { buildinSpaceId, mergeBuildinWorkspace, readBuildinArchive } = await import(pathToFileURL(join(directory, 'archive.mjs')))
 test.after(() => rm(directory, { recursive: true, force: true }))
 
@@ -188,9 +188,10 @@ test('prepared ZIP validates record templates and attachment declarations before
   const base = { format: 'listva-buildin-1', pages: [], attachments: [attachment], databases: [database] }
   const inspect = input => readBuildinArchive(archiveFile(JSON.stringify(input)))
   assert.deepEqual((await inspect(base)).archive.databases[0].templates, [template])
-  for (const templates of [[null], [template, template], [{ ...template, blocks: [{ type: 'unknownExample' }] }]]) {
+  for (const templates of [[null], [template, template], [{ ...template, blocks: [{ type: 'unknownExample' }] }], [{ ...template, cells: { tags: ['один', 2] } }]]) {
     await assert.rejects(inspect({ ...base, databases: [{ ...database, templates }] }), /повреждён шаблон записи базы/)
   }
+  await assert.rejects(inspect({ ...base, databases: [{ ...database, rows: [{ id:'invalid', pageId:'fixture', cells:{ value:{ unexpected:true } } }] }] }), /повреждены поля или записи/)
   await assert.rejects(inspect({ ...base, attachments: [attachment, attachment] }), /повторяющиеся вложения/)
 })
 
@@ -281,7 +282,7 @@ test('maps rich text, code, formula, media, page links, layout and containers to
 })
 
 
-test('imports two related databases, paginates relation values and keeps rollup definitions', async () => {
+for (const relationList of ['results', 'relation']) test('imports related databases and paginates a relation list in ' + relationList, async () => {
   const peopleDb = id(200), tasksDb = id(201)
   const person = id(202), task1 = id(203), task2 = id(204)
   const people = { id: peopleDb, name: 'Люди', database: true }
@@ -300,8 +301,8 @@ test('imports two related databases, paginates relation values and keeps rollup 
     if (action === 'buildin_list_database_views') return { data: list([]) }
     if (action === 'buildin_get_page_property') {
       const row = value => ({ id: 'tasks', type: 'relation', relation: { id: value } })
-      return args.start_cursor ? { data: list([row(task2)]) }
-        : { data: { results: [row(task1)], has_more: true, next_cursor: 'relations-2' } }
+      return args.start_cursor ? { data: { [relationList]: [relationList === 'relation' ? task2 : row(task2)], has_more: false } }
+        : { data: { [relationList]: [row(task1)], has_more: true, next_cursor: 'relations-2' } }
     }
     assert.equal(action, 'buildin_query_database')
     const record = (id, value) => ({ id, has_children: false, properties: {
@@ -448,11 +449,11 @@ test('selected-page connection imports only the resources exposed by the granted
   assert.ok(!log.some(command => Object.values(command.args).includes(outside)))
 })
 
-test('selected-page connection can import by link if automatic search is unavailable', async () => {
+for (const status of [501, 503, 'malformed']) test('selected-page connection can import by link when search returns ' + status, async () => {
   const mock = { id: root, title: 'Разрешённая страница' }
   bridge((action, args) => {
     if (action === 'connect') return { data: { restricted: true } }
-    if (action === 'buildin_search') return { error: 'Unsupported tool', status: 501 }
+    if (action === 'buildin_search') return status === 'malformed' ? { data: { has_more: false } } : { error: 'Search unavailable', status }
     if (action === 'buildin_get_page' && args.page_id === root) return { data: mock }
     if (action === 'buildin_list_pages' && args.parent_id === root) return { error: 'Unsupported tool', status: 501 }
     if (action === 'buildin_get_block_children' && args.block_id === root) return { data: list([fragment(10, 'Разрешённый текст')]) }
@@ -461,6 +462,7 @@ test('selected-page connection can import by link if automatic search is unavail
   })
   const chosen = await connectBuildin()
   assert.equal(chosen.restricted, true)
+  assert.equal(chosen.searchIncomplete, status !== 501)
   assert.deepEqual(chosen.roots, [])
   const authorized = await buildinPageFromLink('https://buildin.ai/docs/' + root)
   const archive = await readBuildinSelection({ ...chosen, roots: [authorized] }, new Set([root]), () => {})
@@ -971,3 +973,674 @@ test('a cycle in Buildin catalog hints does not hide every page from selection',
   assert.equal(archive.pages.filter(page => !page.parentId).length, 1)
   assert.match(archive.warnings.join(' '), /циклическ/)
 })
+
+test('reimport resumes an untouched partial page containing a normalized emoji block', async () => {
+  let denied = true
+  bridge((action, args) => {
+    if (action === 'buildin_get_page') return { data: { id: root, title: 'Root' } }
+    if (!args.start_cursor) return { data: { results: [fragment(10, '\u{1f600}')], has_more: true, next_cursor: 'cursor-A' } }
+    return denied ? { error: 'Forbidden', status: 403 } : { data: list([fragment(11, 'second')]) }
+  })
+  const partial = await readBuildinSelection(source, new Set([root]), () => {})
+  const imported = mergeBuildinWorkspace({ schema: 1, pages: [], databases: [] }, partial)
+  assert.equal(imported.pages[0].blocks[0].type, 'listvaEmoji')
+  denied = false
+  const full = await readBuildinSelection(source, new Set([root]), () => {})
+  const updated = mergeBuildinWorkspace(imported, full)
+  assert.deepEqual(updated.pages[0].blocks.map(block => block.type), ['listvaEmoji', 'paragraph'])
+  assert.strictEqual(updated.pages[0].blocks[0], imported.pages[0].blocks[0])
+  assert.equal(updated.pages[0].buildinPartialPrefix, undefined)
+  const edited = { ...imported, pages: [{ ...imported.pages[0], blocks: [
+    { ...imported.pages[0].blocks[0], props: { emoji: '\u{1f601}' } },
+  ] }] }
+  assert.strictEqual(mergeBuildinWorkspace(edited, full), edited)
+})
+
+test('a selected-page import follows an explicit folder link without needing the workspace catalog', async () => {
+  const folder = id(71)
+  bridge((action, args) => {
+    if (action === 'buildin_list_pages') return { error: 'Forbidden', status: 403 }
+    if (action === 'buildin_get_page' && args.page_id === id(75)) return { error: 'Forbidden', status: 403 }
+    if (action === 'buildin_get_page') return { data: args.page_id === folder
+      ? { id: folder, title: 'Folder', page_type: 'folder', parent: { page_id: root } }
+      : { id: root, title: 'Root' } }
+    assert.equal(action, 'buildin_get_block_children')
+    return { data: list(args.block_id === root ? [
+      { id: id(72), type: 'folder', folder: { page_id: folder, title: 'Folder' } },
+      { id: id(73), type: 'folder', has_children: false, folder: { title: 'Inline grouping only' } },
+      { id: id(76), type: 'folder', folder: { page_id: id(75), title: 'Limited', children: [fragment(77, 'Visible content')] } },
+    ] : [fragment(74, 'Nested content')]) }
+  })
+  const archive = await readBuildinSelection({ ...source, restricted: true }, new Set([root]), () => {})
+  const parent = archive.pages.find(page => page.title === 'Root')
+  assert.equal(archive.pages.find(page => page.title === 'Folder')?.parentId, parent.id)
+  assert.deepEqual(parent.blocks.map(block => block.type), ['listvaSubpage', 'toggleListItem', 'toggleListItem'])
+  assert.equal(parent.blocks[2].children[0].content[0].text, 'Visible content')
+})
+
+test('the first Buildin view preserves manual record order without applying its filter to the import', async () => {
+  const dbId = id(201), viewId = id(202), a = id(203), b = id(204), outside = id(205)
+  const mock = { ...source, roots: [{ id: dbId, name: 'Records', database: true }] }
+  let orderError
+  bridge((action, args) => {
+    if (action === 'buildin_get_database') return { data: { title: 'Records', properties: {} } }
+    if (action === 'buildin_list_database_views') return { data: list([{ id: viewId, title: 'Primary', type: 'table' }]) }
+    if (action === 'buildin_get_database_view') {
+      assert.deepEqual(args, { database_id: dbId, view_id: viewId })
+      return orderError ? { error: 'Unavailable', status: orderError } : { data: { id: viewId, page_sort: [b.replaceAll('-', ''), a, b] } }
+    }
+    assert.equal(action, 'buildin_query_database')
+    assert.equal(args.view_id, undefined, 'the query must include records hidden by the view')
+    return { data: list([a, b, outside].map(id => ({ id, title: id, has_children: false, properties: {} }))) }
+  })
+  const archive = await readBuildinSelection(mock, new Set([dbId]), () => {})
+  assert.deepEqual(archive.databases[0].rows.map(row => row.id), [b, a, outside])
+  orderError = 501
+  const fallback = await readBuildinSelection(mock, new Set([dbId]), () => {})
+  assert.deepEqual(fallback.databases[0].rows.map(row => row.id), [a, b, outside])
+  assert.match(fallback.warnings.join(' '), /ручной порядок/)
+  orderError = 503
+  const duringTemporaryFailure = await readBuildinSelection(mock, new Set([dbId]), () => {})
+  assert.deepEqual(duringTemporaryFailure.databases[0].rows.map(row => row.id), [a, b, outside])
+  orderError = 401
+  await assert.rejects(readBuildinSelection(mock, new Set([dbId]), () => {}), { status: 401 })
+})
+
+test('readable Buildin descendants are not skipped when a catalog folder is inaccessible', async () => {
+  const hidden = id(210), leaf = id(211), trashed = id(213), trashedLeaf = id(214)
+  const mock = { ...source, catalog: [
+    { ...page, folder: true }, { id: hidden, name: 'Restricted folder', folder: true, parentId: root },
+    { id: leaf, name: 'Readable page', parentId: hidden },
+    { id: trashed, name: 'Archived folder', folder: true, parentId: root },
+    { id: trashedLeaf, name: 'Below archived folder', parentId: trashed },
+  ] }
+  const calls = bridge((action, args) => {
+    if (action === 'buildin_list_pages') return { data: list([]) }
+    if (action === 'buildin_get_page' && args.page_id === trashed) return { data: { id: trashed, archived: true } }
+    if (action === 'buildin_get_page') return args.page_id === hidden ? { error: 'Forbidden', status: 403 }
+      : { data: { id: args.page_id, title: args.page_id === root ? 'Root' : 'Readable page' } }
+    assert.equal(action, 'buildin_get_block_children')
+    return { data: list(args.block_id === leaf ? [fragment(212, 'Kept')] : []) }
+  })
+  const archive = await readBuildinSelection(mock, new Set([root]), () => {})
+  const parent = archive.pages.find(page => page.title === 'Root')
+  assert.equal(archive.pages.find(page => page.title === 'Readable page')?.parentId, parent.id)
+  assert.equal(archive.pages.some(page => page.title === 'Restricted folder'), false)
+  assert.equal(calls.some(call => call.args.page_id === trashedLeaf), false)
+  assert.match(archive.warnings.join(' '), /нет доступа/)
+})
+
+test('workspace authorization keeps its folder catalog when the combined listing is unavailable', async () => {
+  const calls = bridge((action) => {
+    if (action === 'connect') return { data: { id: source.id, credential: { resource_scope: 'workspace' } } }
+    if (action === 'buildin_list_workspace_directory') return { error: 'Helper unavailable', status: 501 }
+    if (action === 'buildin_list_team_pages') return { data: list([
+      { id: root, object: 'folder', title: 'Folder' },
+      { id: child, object: 'page', title: 'Child', parent: { page_id: root } },
+    ]) }
+    if (action === 'buildin_list_share_pages' || action === 'buildin_list_private_pages') return { error: 'Forbidden', status: 403 }
+    if (action === 'buildin_search') return { error: 'Search unavailable', status: 501 }
+    assert.fail(action)
+  })
+  const connected = await connectBuildin()
+  assert.equal(connected.restricted, false)
+  assert.deepEqual(connected.roots.map(item => item.id), [root])
+  assert.equal(connected.catalog.find(item => item.id === child).parentId, root)
+  assert.equal(calls.some(call => call.action === 'buildin_search'), false)
+})
+
+test('an omitted workspace catalog section is fetched through its own listing', async () => {
+  const calls = bridge((action) => {
+    if (action === 'connect') return { data: { id: source.id } }
+    if (action === 'buildin_list_workspace_directory') return { data: { team: list([]), private: list([]) } }
+    if (action === 'buildin_list_share_pages') return { data: list([{ id: root, object: 'page', title: 'Shared' }]) }
+    assert.fail(action)
+  })
+  assert.deepEqual((await connectBuildin()).roots.map(node => node.id), [root])
+  assert.deepEqual(calls.map(call => call.action), ['connect','buildin_list_workspace_directory','buildin_list_share_pages'])
+})
+
+test('a Buildin link with a readable title slug resolves to the same imported page', async () => {
+  const mock = { ...source, roots: [page, { id: child, name: 'Lesson', database: false }] }
+  bridge((action, args) => {
+    if (action === 'buildin_get_page') return { data: { id: args.page_id, title: args.page_id === child ? 'Lesson' : 'Root' } }
+    assert.equal(action, 'buildin_get_block_children')
+    return { data: list(args.block_id === child ? [] : [{
+      id: id(240), type: 'paragraph', paragraph: { rich_text: [{ plain_text: 'Lesson', annotations: { bold: true },
+        href: 'https://buildin.ai/docs/some-lesson-' + child + '?source=workspace' }] },
+    }]) }
+  })
+  const archive = await readBuildinSelection(mock, new Set([root, child]), () => {})
+  const inline = archive.pages.find(page => page.title === 'Root').blocks[0].content[0]
+  assert.equal(inline.type, 'listvaPageLink')
+  assert.equal(inline.props.pageId, archive.pages.find(page => page.title === 'Lesson').id)
+  assert.equal(inline.content[0].styles.bold, true)
+})
+
+test('merging Buildin pages keeps styling on standalone links while plain links become link rows', () => {
+  const hostId = 'buildin-' + 'a'.repeat(64)
+  const targetId = 'buildin-' + 'b'.repeat(64)
+  const link = (text, styles = {}) => ({ type: 'listvaPageLink', props: { pageId: targetId }, content: [{ type: 'text', text, styles }] })
+  const archive = {
+    format: 'listva-buildin-1', databases: [], attachments: [],
+    pages: [
+      { id: hostId, title: 'Folder', parentId: null, databaseIds: [], blocks: [
+        { type: 'paragraph', content: [link('Plain link')] },
+        { type: 'paragraph', content: [link('Styled link', { bold: true, backgroundColor: 'yellow' })] },
+        { type: 'paragraph', props: { textAlignment: 'center' }, content: [link('Centered link')] },
+      ] },
+      { id: targetId, title: 'Target', parentId: null, databaseIds: [], blocks: [] },
+    ],
+  }
+  const merged = mergeBuildinWorkspace({ schema: 1, pages: [], databases: [] }, archive)
+  const [plain, styled, centered] = merged.pages.find(page => page.id === hostId).blocks
+  assert.equal(plain.type, 'listvaSubpage')
+  assert.equal(plain.props.pageId, targetId)
+  assert.equal(styled.type, 'paragraph')
+  assert.deepEqual(styled.content, [link('Styled link', { bold: true, backgroundColor: 'yellow' })])
+  assert.equal(centered.type, 'paragraph')
+  assert.equal(centered.props.textAlignment, 'center')
+  assert.deepEqual(centered.content, [link('Centered link')])
+})
+
+test('a partial import from an old version can resume after the link formatting fix', () => {
+  const hostId = 'buildin-' + 'a'.repeat(64)
+  const targetId = 'buildin-' + 'b'.repeat(64)
+  const target = { id: targetId, title: 'Target', parentId: null, databaseIds: [], blocks: [] }
+  const link = { type: 'paragraph', id: 'existing', content: [
+    { type: 'listvaPageLink', props: { pageId: targetId }, content: [{ type: 'text', text: 'Old name', styles: { bold: true } }] },
+  ] }
+  const prefix = { type: 'listvaSubpage', id: 'existing', props: { pageId: targetId, appearance: 'row', label: 'Old name' } }
+  const host = { id: hostId, title: 'Folder', parentId: null, databaseIds: [] }
+  const saved = { ...host, buildinPartialPrefix: 1, blocks: [prefix] }
+  const suffix = { type: 'paragraph', id: 'suffix', content: 'Now available' }
+  const archive = { format: 'listva-buildin-1', databases: [], attachments: [],
+    pages: [{ ...host, blocks: [link, suffix] }, target] }
+  const original = { schema: 1, pages: [saved, target], databases: [] }
+  const complete = mergeBuildinWorkspace(original, archive)
+  assert.deepEqual(complete.pages[0].blocks, [prefix, suffix])
+  assert.equal(complete.pages[0].buildinPartialPrefix, undefined)
+  const edited = { ...saved, blocks: [{ ...prefix, props: { ...prefix.props, label: 'My custom label' } }] }
+  assert.strictEqual(mergeBuildinWorkspace({ ...original, pages: [edited, target] }, archive).pages[0], edited)
+})
+
+test('imported blocks get repeatable, unique IDs even inside two copies of a sync block', () => {
+  const pageId = 'buildin-' + 'e'.repeat(64)
+  const copy = () => ({ type: 'listvaSynced', props: { syncId: 'group' }, children: [{ type: 'paragraph', content: 'Shared text' }] })
+  const archive = {
+    format: 'listva-buildin-1', databases: [], attachments: [],
+    pages: [{ id: pageId, title: 'Imported', parentId: null, databaseIds: [], blocks: [
+      { type: 'paragraph', id: 'existing-id', content: 'Already identified' }, copy(), copy(),
+    ] }],
+  }
+  const base = { schema: 1, pages: [], databases: [] }
+  const merged = mergeBuildinWorkspace(base, archive)
+  const blocks = merged.pages[0].blocks
+  const ids = items => items.flatMap(block => [block.id, ...ids(block.children ?? [])])
+  assert.equal(ids(blocks).every(Boolean), true)
+  assert.equal(new Set(ids(blocks)).size, 5)
+  assert.equal(blocks[0].id, 'existing-id')
+  assert.deepEqual(ids(mergeBuildinWorkspace(base, archive).pages[0].blocks), ids(blocks))
+  assert.strictEqual(mergeBuildinWorkspace(merged, archive), merged)
+})
+
+test('rejects malformed imported view settings and choices before saving pages', async () => {
+  const pageId = 'buildin-' + 'd'.repeat(64), dbId = 'buildin-' + 'e'.repeat(64)
+  const view = { id: 'list', name: 'Задачи', layout: 'table', fieldOrder: ['state'] }
+  const database = { id: dbId, name: 'База', fields: [{ id: 'state', name: 'Статус', kind: 'select', options: ['Готово'] }], rows: [], views: [view] }
+  const note = { id: pageId, title: 'План', parentId: null, databaseIds: [dbId], blocks: [], linkedViews: { [dbId]: [view] } }
+  const data = { format: 'listva-buildin-1', databases: [database], pages: [note], attachments: [] }
+  const inspect = input => readBuildinArchive(archiveFile(JSON.stringify(input)))
+  assert.deepEqual((await inspect(data)).archive.pages[0].linkedViews, note.linkedViews)
+  await assert.rejects(inspect({ ...data, databases: [{ ...database, views: [{ ...view, fieldOrder: {} }] }] }), /повреждено представление/)
+  await assert.rejects(inspect({ ...data, databases: [{ ...database, fields: [{ ...database.fields[0], options: {} }] }] }), /повреждены поля/)
+  await assert.rejects(inspect({ ...data, pages: [{ ...note, linkedViews: { [dbId]: [{ ...view, filterGroups: [{ id: 'g', rules: [null] }] }] } }] }), /повреждено представление/)
+})
+
+test('a malformed Buildin block list cannot create a falsely complete empty page', async () => {
+  let serviceHealthy = false
+  const calls = bridge((action) => {
+    if (action === 'buildin_get_page') return { data: { id: root, title: 'Root' } }
+    assert.equal(action, 'buildin_get_block_children')
+    return { data: serviceHealthy ? list([fragment(10, 'Source text')]) : { has_more: false, results: null } }
+  })
+  await assert.rejects(readBuildinSelection(source, new Set([root]), () => {}), /Buildin вернул неполный список/)
+  serviceHealthy = true
+  const archive = await readBuildinSelection(source, new Set([root]), () => {})
+  assert.equal(archive.pages[0].blocks[0].content[0].text, 'Source text')
+  assert.deepEqual(calls.map(call => call.action), ['buildin_get_page', 'buildin_get_block_children', 'buildin_get_block_children'])
+})
+
+test('links to archived or deleted Buildin pages and databases are not offered for import', async () => {
+  bridge(action => action === 'buildin_get_page' ? { data: { id: root, archived: true } } : {})
+  await assert.rejects(buildinPageFromLink(root), /в архиве или корзине/)
+  bridge(action => action === 'buildin_get_page' ? { error: 'Not found', status: 404 }
+    : { data: { id: root, in_trash: true } })
+  await assert.rejects(buildinPageFromLink(root), /в архиве или корзине/)
+})
+
+test('prepared Buildin ZIP rejects malformed text runs or table cells before opening or merging', async () => {
+  const pageId = 'buildin-' + 'e'.repeat(64)
+  const wrapped = blocks => ({
+    format: 'listva-buildin-1', databases: [], attachments: [],
+    pages: [{ id: pageId, title: 'Nested table', parentId: null, databaseIds: [], blocks }],
+  })
+  const inspect = blocks => readBuildinArchive(archiveFile(JSON.stringify(wrapped(blocks))))
+  const table = cells => ({ type: 'table', content: { type: 'tableContent', rows: [{ cells }] } })
+  const textRun = { type: 'text', text: 'Ready', styles: { bold: true } }
+  await inspect([table(['legacy plain', [textRun], { type: 'tableCell', content: [textRun] }])])
+  for (const bad of [table(null), table([null]), table([{ type: 'tableCell', content: [null] }]),
+    { type: 'paragraph', content: [null] }, { type: 'paragraph', content: [{ type: 'link', content: [textRun] }] }]) {
+    await assert.rejects(inspect([{ type: 'paragraph', children: [bad] }]), /повреждён блок страницы/)
+  }
+})
+
+test('Buildin person columns read all pages or retain the visible names with a warning', async () => {
+  const dbId = id(300), row = id(301), first = id(302), second = id(303), third = id(304)
+  const selected = { ...source, roots: [{ id: dbId, name: 'Team', database: true }] }
+  let denied = false
+  bridge((action, args) => {
+    if (action === 'buildin_get_database') return { data: { title: 'Team', properties: {
+      People: { name: 'People', type: 'people', id: 'people' },
+    } } }
+    if (action === 'buildin_list_database_views') return { data: list([]) }
+    if (action === 'buildin_query_database') return { data: list([{ id: row, title: 'Record', has_children: false, properties: {
+      People: { id: 'people', type: 'people', has_more: true, people: [{ id: first, name: 'Ada' }] },
+    } }]) }
+    assert.equal(action, 'buildin_get_page_property')
+    assert.equal(args.property_id, 'people')
+    if (!args.start_cursor) return { data: { results: [{ id: first, name: 'Ada' }, { id: second, name: 'Max' }], has_more: true, next_cursor: 'more-people' } }
+    assert.equal(args.start_cursor, 'more-people')
+    return denied ? { error: 'Forbidden', status: 403 } : { data: list([{ id: third, name: 'Vi' }]) }
+  })
+  const archive = await readBuildinSelection(selected, new Set([dbId]), () => {})
+  assert.equal(archive.databases[0].rows[0].cells.people, 'Ada, Max, Vi')
+  denied = true
+  const restricted = await readBuildinSelection(selected, new Set([dbId]), () => {})
+  assert.equal(restricted.databases[0].rows[0].cells.people, 'Ada, Max')
+  assert.match(restricted.warnings.join(' '), /неполный список людей/)
+})
+
+test('a later Buildin import cannot make a database row disappear into a cycle', () => {
+  const pageA = { id: 'a', title: 'A', parentId: 'b', databaseIds: [], blocks: [] }
+  const pageB = { ...pageA, id: 'b', parentId: 'a', title: 'B' }
+  const rowA = { id: 'row-a', pageId: 'a', parentRowId: 'row-b', cells: {} }
+  const rowB = { id: 'row-b', pageId: 'b', parentRowId: 'row-a', cells: {} }
+  const db = { id: 'database', name: 'Records', fields: [], rows: [rowA] }
+  const workspace = { schema: 1, pages: [pageA], databases: [db] }
+  const input = {
+    format: 'listva-buildin-1', pages: [{ ...pageA, parentId: null }, pageB], attachments: [],
+    databases: [{ ...db, rows: [{ ...rowA, parentRowId: undefined }, rowB] }],
+  }
+  const result = mergeBuildinWorkspace(workspace, input)
+  assert.deepEqual(result.databases[0].rows, [rowA, { ...rowB, parentRowId: undefined }])
+  assert.deepEqual(result.pages.map(page => [page.id, page.parentId]), [['a', 'b'], ['b', null]])
+  assert.strictEqual(mergeBuildinWorkspace(result, input), result)
+})
+
+test('an imported legacy callout gives its quoted text a stable editable block ID', () => {
+  const pageId = 'buildin-' + 'e'.repeat(64)
+  const archive = {
+    format: 'listva-buildin-1', databases: [], attachments: [],
+    pages: [{ id: pageId, title: 'Callout', icon: 'file', parentId: null, databaseIds: [],
+      blocks: [{ type: 'quote', content: [
+        { type: 'text', text: '💡 ', styles: {} },
+        { type: 'text', text: 'Note', styles: { bold: true } },
+      ] }],
+    }],
+  }
+  const empty = { schema: 1, pages: [], databases: [] }
+  const block = mergeBuildinWorkspace(empty, archive).pages[0].blocks[0]
+  assert.equal(block.type, 'listvaCallout')
+  assert.equal(block.children[0].content[0].text, 'Note')
+  assert.ok(block.children[0].id)
+  assert.equal(mergeBuildinWorkspace(empty, archive).pages[0].blocks[0].children[0].id, block.children[0].id)
+})
+
+test('deep Buildin mind map branches retain their source link when the editor depth limit is reached', async () => {
+  const tree = { text: 'Root', children: [] }
+  let node = tree
+  for (let depth = 1; depth <= 103; depth++) {
+    const next = { text: 'Level ' + depth, children: [] }
+    node.children = [next]
+    node = next
+  }
+  bridge(action => {
+    if (action === 'buildin_get_page') return { data: { id: root, title: 'Source' } }
+    assert.equal(action, 'buildin_get_block_children')
+    return { data: list([{ id: id(47), type: 'mind_map', mind_map: { root: tree } }]) }
+  })
+  const archive = await readBuildinSelection(source, new Set([root]), () => {})
+  let current = archive.pages[0].blocks[0], layers = 0
+  while (current.children?.length) { layers++; current = current.children[0] }
+  assert.equal(layers, 100)
+  assert.equal(current.content[0].href, 'https://buildin.ai/docs/' + root)
+  assert.match(archive.warnings.join(' '), /слишком глубокой интеллект-карты/)
+})
+
+test('Buildin retains link and media address from the alternate field when the primary field is empty', async () => {
+  bridge(action => {
+    if (action === 'buildin_get_page') return { data: { id: root, title: 'Source' } }
+    assert.equal(action, 'buildin_get_block_children')
+    return { data: list([
+      { id: id(90), type: 'paragraph', paragraph: { rich_text: [{ plain_text: 'Handout', href: '',
+        annotations: { bold: true }, text: { content: 'Handout', link: { url: 'https://example.test/handout' } },
+      }] } },
+      { id: id(91), type: 'image', image: { type: 'external', external: { url: '' }, url: 'https://example.test/media.png', name: 'Preview' } },
+      { id: id(92), type: 'image', image: { type: 'file', external: { url: '' }, url: 'https://example.test/temporary-file', name: 'Private' } },
+    ]) }
+  })
+  const archive = await readBuildinSelection(source, new Set([root]), () => {})
+  const [paragraph, external, privateFile] = archive.pages[0].blocks
+  assert.equal(paragraph.content[0].href, 'https://example.test/handout')
+  assert.equal(paragraph.content[0].content[0].styles.bold, true)
+  assert.equal(external.props.url, 'https://example.test/media.png')
+  assert.equal(privateFile.type, 'paragraph')
+  assert.equal(privateFile.content[0].href, 'https://buildin.ai/docs/' + root)
+})
+
+test('Buildin choice cells resolve IDs using the current database choice names', async () => {
+  const dbId = id(401), rowId = id(402), current = id(403), other = id(404)
+  const schema = {
+    Stage: { id: 'stage', name: 'Stage', type: 'select', select: { options: [{ id: current, name: 'Ready', color: 'green' }] } },
+    Tags: { id: 'tags', name: 'Tags', type: 'multi_select', multi_select: { options: [
+      { id: current, name: 'Urgent', color: 'red' }, { id: other, name: 'School', color: 'blue' },
+    ] } },
+  }
+  bridge(action => {
+    if (action === 'buildin_get_database') return { data: { id: dbId, title: 'Board', properties: schema } }
+    if (action === 'buildin_list_database_views') return { data: list([]) }
+    assert.equal(action, 'buildin_query_database')
+    return { data: list([{ id: rowId, has_children: false, properties: {
+      Stage: { type: 'select', id: 'stage', select: { id: current.replaceAll('-', ''), name: 'Old name' } },
+      Tags: { type: 'multi_select', id: 'tags', multi_select: [{ id: current }, { id: other }, { id: other }] },
+    } }]) }
+  })
+  const archive = await readBuildinSelection({ ...source, roots: [{ id: dbId, name: 'Board', database: true }] }, new Set([dbId]), () => {})
+  assert.deepEqual({ ...archive.databases[0].rows[0].cells }, { stage: 'Ready', tags: ['Urgent','School'] })
+})
+
+test('a newly imported synced copy adopts the locally edited shared text without overwriting existing pages', () => {
+  const block = value => ({ type: 'listvaSynced', props: { syncId: 'original-shared-group' },
+    children: [{ type: 'paragraph', content: value }] })
+  const note = (letter, title, value) => ({ id: 'buildin-' + letter.repeat(64), title, icon: 'file', parentId: null,
+    databaseIds: [], blocks: [block(value)],
+  })
+  const first = note('a', 'First', 'Source text')
+  const second = note('b', 'Second', 'Source text')
+  const base = { format: 'listva-buildin-1', databases: [], attachments: [] }
+  const workspace = mergeBuildinWorkspace({ schema: 1, pages: [], databases: [] }, { ...base, pages: [first] })
+  const old = workspace.pages[0]
+  workspace.pages[0] = { ...old, blocks: [{ ...old.blocks[0], children: [{ ...old.blocks[0].children[0], content: 'Local edit' }] }] }
+  const merged = mergeBuildinWorkspace(workspace, { ...base, pages: [first, second] })
+  assert.strictEqual(merged.pages[0], workspace.pages[0])
+  assert.equal(merged.pages[1].blocks[0].children[0].content, 'Local edit')
+  assert.notEqual(merged.pages[1].blocks[0].children[0].id, merged.pages[0].blocks[0].children[0].id)
+  assert.strictEqual(mergeBuildinWorkspace(merged, { ...base, pages: [first, second] }), merged)
+})
+
+test('non-HTTPS Buildin media and bookmarks retain their external link without embedding it', async () => {
+  bridge(action => {
+    if (action === 'buildin_get_page') return { data: { id: root, title: 'Source' } }
+    assert.equal(action, 'buildin_get_block_children')
+    return { data: list([
+      { id: id(90), type: 'image', image: { type: 'external', external: { url: 'http://example.test/legacy.png' }, name: 'Image' } },
+      { id: id(91), type: 'bookmark', bookmark: { url: 'http://example.test/legacy', title: 'Bookmark' } },
+      { id: id(92), type: 'image', image: { type: 'file', url: 'http://example.test/temporary-file', name: 'Private' } },
+    ]) }
+  })
+  const archive = await readBuildinSelection(source, new Set([root]), () => {})
+  const [image, bookmark, privateFile] = archive.pages[0].blocks
+  assert.deepEqual([image.type, bookmark.type, privateFile.type], ['paragraph','paragraph','paragraph'])
+  assert.deepEqual([image.content[0].href, bookmark.content[0].href, privateFile.content[0].href],
+    ['http://example.test/legacy.png','http://example.test/legacy','https://buildin.ai/docs/' + root])
+})
+
+test('cyclic source metadata yields to the real Buildin child-page placement', async () => {
+  const section = id(731), folder = id(732);
+  const scope = { ...source, roots: [{ id: folder, name: 'Папка', database: false }, { id: section, name: 'Раздел', database: false }] };
+  bridge((action, args) => {
+    if (action === 'buildin_get_page') return { data: args.page_id === section
+      ? { id: section, title: 'Раздел', parent: { type: 'page_id', page_id: folder } }
+      : { id: folder, title: 'Папка' } };
+    if (action === 'buildin_get_block_children') return { data: list(args.block_id === section
+      ? [{ id: id(733), type: 'child_page', child_page: { page_id: folder } }] : []) };
+    assert.fail('Unexpected Buildin action: ' + action);
+  });
+  const result = await readBuildinSelection(scope, new Set([section, folder]), () => {});
+  const parent = result.pages.find(page => page.title === 'Раздел');
+  const nested = result.pages.find(page => page.title === 'Папка');
+  assert.equal(parent.parentId, null);
+  assert.equal(nested.parentId, parent.id);
+  assert.ok(result.warnings.some(warning => warning.includes('циклическая вложенность')));
+});
+
+test('direct Buildin import keeps an empty table and preserves a link to an inaccessible table', async () => {
+  const emptyTable = id(736), closedTable = id(737)
+  bridge((action, args) => {
+    if (action === 'buildin_get_page') return { data: { id: root, title: 'Таблицы' } }
+    assert.equal(action, 'buildin_get_block_children')
+    if (args.block_id === root) return { data: list([emptyTable, closedTable].map(id => ({
+      id, type: 'table', table: { table_width: 2, has_column_header: true },
+    }))) }
+    if (args.block_id === closedTable) return { ok: false, status: 403, error: 'closed' }
+    return { data: list([]) }
+  })
+  const archive = await readBuildinSelection(source, new Set([root]), () => {})
+  const [empty, closed] = archive.pages[0].blocks
+  assert.equal(empty.type, 'table')
+  assert.equal(empty.content.rows[0].cells.length, 2)
+  assert.equal(empty.content.headerRows, 1)
+  assert.equal(closed.content[0].href, 'https://buildin.ai/docs/' + root)
+  assert.ok(archive.warnings.some(warning => warning.includes('Строки обычной таблицы')))
+});
+
+test('repeat import adds a reciprocal field ID to a matching relation without resetting local cells', () => {
+  const record = { id: 'a', title: 'Source', parentId: null, databaseIds: [], blocks: [] }
+  const field = { id: 'forward', name: 'Edited locally', kind: 'relation', targetDatabaseId: 'target' }
+  const row = { id: 'record', pageId: record.id, cells: { forward: ['local'] } }
+  const previous = { id: 'source', name: 'Source', fields: [field], rows: [row] }
+  const base = { schema: 1, pages: [record], databases: [previous] }
+  const incoming = { ...previous, fields: [{ ...field, name: 'Buildin name', pairedRelationId: 'inverse' }],
+    rows: [{ ...row, cells: { forward: ['in-buildin'] } }] }
+  const merged = mergeBuildinWorkspace(base, { pages: [record], databases: [incoming], attachments: [], format: 'listva-buildin-1' })
+  assert.equal(merged.databases[0].fields[0].pairedRelationId, 'inverse')
+  assert.equal(merged.databases[0].fields[0].name, 'Edited locally')
+  assert.deepEqual(merged.databases[0].rows[0].cells.forward, ['local'])
+});
+
+test('a separately selected record still opens under its real standalone Buildin database', async () => {
+  const dbId = id(741), recordId = id(742), foreignId = id(743), foreignDb = id(744)
+  const record = { id: recordId, title: 'Отдельно выбранная запись', has_children: false, parent: { database_id: dbId } }
+  const foreign = { id: foreignId, title: 'Чужая запись', has_children: false, parent: { database_id: foreignDb } }
+  const roots = [{ id: recordId, name: record.title, database: false }, { id: dbId, name: 'Моя база', database: true }]
+  bridge((action) => {
+    if (action === 'buildin_get_page') return { data: record }
+    if (action === 'buildin_get_database') return { data: { id: dbId, title: 'Моя база', is_inline: false, properties: {} } }
+    if (action === 'buildin_query_database') return { data: list([record, record, foreign]) }
+    return { data: list([]) }
+  })
+  const archive = await readBuildinSelection({ ...source, roots }, new Set([recordId, dbId]), () => {})
+  const host = archive.pages.find(page => page.title === 'Моя база')
+  const imported = archive.pages.find(page => page.title === record.title)
+  assert.equal(archive.pages.length, 2)
+  assert.equal(imported.parentId, host.id)
+  assert.deepEqual(archive.databases[0].rows.map(row => row.pageId), [imported.id])
+  assert.ok(archive.warnings.some(warning => warning.includes('другую базу')))
+});
+
+test('a Buildin grant with readable page metadata but no block reader imports an incomplete page safely', async () => {
+  let blocks = false
+  bridge((action) => {
+    if (action === 'buildin_get_page') return { data: { id: root, title: 'Выбранная заметка' } }
+    assert.equal(action, 'buildin_get_block_children')
+    return blocks ? { data: list([{ id: id(745), type: 'paragraph', paragraph: { rich_text: 'Дочитанный текст' } }]) }
+      : { error: 'method unavailable for this grant', status: 501 }
+  })
+  const limited = await readBuildinSelection(source, new Set([root]), () => {})
+  assert.equal(limited.pages[0].buildinPartialPrefix, 0)
+  assert.ok(limited.warnings.some(warning => warning.includes('не предоставил этот способ чтения')))
+  const current = mergeBuildinWorkspace({ schema: 1, pages: [], databases: [] }, limited)
+  blocks = true
+  const full = await readBuildinSelection(source, new Set([root]), () => {})
+  const restored = mergeBuildinWorkspace(current, full)
+  assert.equal(restored.pages.length, 1)
+  assert.equal(restored.pages[0].blocks[0].content[0].text, 'Дочитанный текст')
+  assert.equal(restored.pages[0].buildinPartialPrefix, undefined)
+});
+
+test('direct Buildin private file uses scoped block request and upgrades only an untouched source link', async () => {
+  const blockId = id(747)
+  let allow = false, downloaded = 0, uploaded = 0
+  bridge((action, args) => {
+    if (action === 'buildin_get_page') return { data: { id: root, title: 'Private attachment' } }
+    if (action === 'buildin_get_block_children') return { data: list([{
+      id: blockId, type: 'file', file: { type:'file', name:'План.pdf', caption:[{ plain_text:'План' }],
+        file:{ oss_name:'s3/folder/plan.pdf', url:'https://cdn2.buildin.ai/s3/folder/plan.pdf?token=fixture-only', size:12 } },
+    }]) }
+    assert.equal(action, 'inlife_read_buildin_attachment')
+    assert.deepEqual(args, { block_id: blockId, oss_name: 's3/folder/plan.pdf' })
+    downloaded++
+    return allow ? { data:{ base64: Buffer.from('%PDF fixture').toString('base64'), mime:'application/pdf' } }
+      : { error:'different grant', status:403 }
+  })
+  const archive = await readBuildinSelection(source, new Set([root]), () => {})
+  assert.equal(directBuildinFileCount(archive), 1)
+  assert.ok(!JSON.stringify(archive).includes('fixture-only'))
+  const save = async file => {
+    uploaded++
+    assert.equal(file.name,'План.pdf')
+    assert.equal(file.type,'application/pdf')
+    assert.equal(await file.text(),'%PDF fixture')
+    return 'listva-file:fixture'
+  }
+  assert.equal((await saveDirectBuildinFiles(archive,'local',save,() => {})).missed,1)
+  const before = mergeBuildinWorkspace({ schema:1,pages:[],databases:[] },archive)
+  const edited = structuredClone(before)
+  edited.pages[0].blocks[0].content = 'оставить мой текст'
+  allow = true
+  const ready = await saveDirectBuildinFiles(archive,'local',save,() => {})
+  assert.equal(ready.missed,0)
+  assert.deepEqual(ready.archive.pages[0].blocks[0].props,{ url:'listva-file:fixture',name:'План.pdf',caption:'План' })
+  assert.equal(mergeBuildinWorkspace(before,ready.archive).pages[0].blocks[0].type,'file')
+  assert.equal(mergeBuildinWorkspace(edited,ready.archive).pages[0].blocks[0].content,'оставить мой текст')
+  await saveDirectBuildinFiles(archive,'local',save,() => {})
+  assert.equal(downloaded,2)
+  assert.equal(uploaded,1)
+});
+
+test('direct Buildin database file uses authorized record property and preserves local replacements on reimport', async () => {
+  const dbId = id(751), recordId = id(752);
+  const external = { type:'external', name:'Открытая ссылка', external:{ url:'https://example.test/open.pdf' }};
+  const attached = { type:'file', name:'Отчёт.pdf', file:{ oss_name:'s3/synthetic/report.pdf',
+    url:'https://cdn2.buildin.ai/s3/synthetic/report.pdf?token=ephemeral-case' }};
+  const roots = [{ id:dbId, name:'Документы', database:true }];
+  let downloads = 0;
+  bridge((action, args) => {
+    if (action === 'buildin_get_database') return { data:{ id:dbId, title:'Документы', is_inline:false,
+      properties:{ files:{ id:'files', name:'Файлы', type:'files' }}}};
+    if (action === 'buildin_list_database_views') return { data:list([]) };
+    if (action === 'buildin_query_database') return { data:list([{
+      id:recordId, parent:{ database_id:dbId }, title:'Строка', has_children:false,
+      properties:{ files:{ id:'files', type:'files', files:[external, attached] }},
+    }]) };
+    assert.equal(action, 'inlife_read_buildin_attachment');
+    assert.deepEqual(args,{ page_id:recordId, property_id:'files', oss_name:'s3/synthetic/report.pdf' });
+    downloads++;
+    return { data:{base64:Buffer.from('%PDF reported').toString('base64'),mime:'application/pdf'} };
+  });
+  const archived = await readBuildinSelection({ ...source, roots }, new Set([dbId]), () => {});
+  assert.equal(directBuildinFileCount(archived), 1);
+  assert.ok(!JSON.stringify(archived).includes('ephemeral-case'));
+  const current = mergeBuildinWorkspace({ schema:1,pages:[],databases:[] }, archived);
+  assert.equal(JSON.parse(current.databases[0].rows[0].cells.files[1]).referenceOnly, true);
+  const edited = structuredClone(current);
+  edited.databases[0].rows[0].cells.files[1] = JSON.stringify({name:'Оставить мой файл',source:'listva-file:mine'});
+  const ready = await saveDirectBuildinFiles(archived,'local',async file => {
+    assert.equal(await file.text(),'%PDF reported');
+    return 'listva-file:report';
+  },() => {});
+  assert.equal(ready.missed,0);
+  assert.equal(downloads,1);
+  const merged = mergeBuildinWorkspace(current,ready.archive);
+  assert.deepEqual(merged.databases[0].rows[0].cells.files.map(v => JSON.parse(v).source),
+    ['https://example.test/open.pdf','listva-file:report']);
+  assert.strictEqual(mergeBuildinWorkspace(edited,ready.archive),edited);
+});
+
+test('workspace connection retains visible roots when one optional catalog section fails temporarily', async () => {
+  const section = id(772);
+  bridge((action, args) => {
+    if (action === 'connect') return { data: { id: id(770), name: 'Школа' } };
+    if (action === 'buildin_list_workspace_directory') return { error: 'temporary', status: 503 };
+    if (action === 'buildin_list_team_pages' && !args.start_cursor) return { data: {
+      results: [{ id: section, title: 'Уже видимая папка', page_type: 'folder' }],
+      has_more: true, next_cursor: 'continue',
+    } };
+    if (action === 'buildin_list_team_pages') return { data: { unexpected: [] } };
+    if (action === 'buildin_list_share_pages' || action === 'buildin_list_private_pages') return { data: list([]) };
+    assert.fail('Unexpected Buildin action: ' + action);
+  });
+  const result = await connectBuildin();
+  assert.equal(result.restricted, false);
+  assert.equal(result.searchIncomplete, true);
+  assert.deepEqual(result.roots.map(node => node.id), [section]);
+});
+
+test('a repeating search cursor keeps authorized roots and available direct links', async () => {
+  const section = id(783);
+  let queries = 0;
+  bridge((action) => {
+    if (action === 'connect') return { data: { restricted:true } };
+    if (action === 'buildin_search') {
+      queries++;
+      return { data: { results:[{ id:section, title:'Доступная страница' }], has_more:true, next_cursor:'repeats' } };
+    }
+    assert.fail('Unexpected Buildin action: ' + action);
+  });
+  const result = await connectBuildin();
+  assert.equal(queries,2);
+  assert.equal(result.searchIncomplete,true);
+  assert.deepEqual(result.roots.map(node => node.id),[section]);
+});
+
+test('direct import paginates file properties and keeps the readable prefix if a later page is denied', async () => {
+  const dbId = id(791), recordId = id(792), propertyId = 'docs';
+  const file = (name, filename) => ({name, type:'file', file:{oss_name:'s3/synthetic/' + filename}});
+  const a = file('Первый.pdf','a.pdf'), b = file('Второй.pdf','b.pdf');
+  const roots = [{ id:dbId, name:'Документы', database:true }];
+  for (const blocked of [false,true]) {
+    const nativeCalls = [];
+    let reads = 0;
+    bridge((action, args) => {
+      if (action === 'buildin_get_database') return { data:{ id:dbId, title:'Документы', is_inline:false,
+        properties:{ docs:{ id:propertyId, name:'Файлы', type:'files' }}}};
+      if (action === 'buildin_list_database_views') return { data:list([]) };
+      if (action === 'buildin_query_database') return { data:list([{
+        id:recordId,parent:{database_id:dbId},title:'Строка',has_children:false,
+        properties:{docs:{id:propertyId,type:'files',files:[a],has_more:true}},
+      }]) };
+      if (action === 'buildin_get_page_property') {
+        reads++;
+        assert.equal(args.page_id,recordId); assert.equal(args.property_id,propertyId);
+        if (!args.start_cursor) return { data:{ object:'list',property_item:{id:propertyId,type:'files'},
+          results:[a],next_cursor:'page-2',has_more:true } };
+        assert.equal(args.start_cursor,'page-2');
+        return blocked ? { error:'no permission',status:403 } : { data:list([b]) };
+      }
+      assert.equal(action,'inlife_read_buildin_attachment');
+      assert.equal(args.page_id,recordId); assert.equal(args.property_id,propertyId);
+      nativeCalls.push(args.oss_name);
+      return { data:{base64:Buffer.from('%PDF fixture').toString('base64'),mime:'application/pdf'} };
+    });
+    const archive=await readBuildinSelection({ ...source,roots },new Set([dbId]),()=>{});
+    assert.equal(reads,2);
+    assert.equal(directBuildinFileCount(archive), blocked ? 1 : 2);
+    assert.equal((archive.warnings ?? []).some(w=>w.includes('неполный список файлов')),blocked);
+    const ready=await saveDirectBuildinFiles(archive,'local',async file=>'listva-file:' + file.name,()=>{});
+    assert.equal(ready.missed,0);
+    const names=ready.archive.databases[0].rows[0].cells.docs.map(value=>JSON.parse(value).name);
+    assert.deepEqual(names,blocked ? ['Первый.pdf'] : ['Первый.pdf','Второй.pdf']);
+    assert.deepEqual(nativeCalls,blocked ? ['s3/synthetic/a.pdf'] : ['s3/synthetic/a.pdf','s3/synthetic/b.pdf']);
+  }
+});

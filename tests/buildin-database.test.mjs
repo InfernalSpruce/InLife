@@ -9,14 +9,15 @@ import { rolldown } from 'rolldown'
 const directory = await mkdtemp(join(tmpdir(), 'inlife-buildin-db-'))
 test.after(() => rm(directory, { recursive: true, force: true }))
 const bundled = await rolldown({
-  input: { schema: './src/buildinDatabase.ts', views: './src/buildinDatabaseView.ts', values: './src/fieldValues.ts' },
+  input: { schema: './src/buildinDatabase.ts', views: './src/buildinDatabaseView.ts', values: './src/fieldValues.ts', rules: './src/databaseRules.ts' },
   platform: 'node',
 })
 await bundled.write({ dir: directory, format: 'esm', entryFileNames: '[name].mjs', chunkFileNames: '[name]-[hash].mjs' })
 await bundled.close()
 const { buildinDatabaseFields, buildinRecordCells, checkBuildinDatabaseLinks } = await import(pathToFileURL(join(directory, 'schema.mjs')))
 const { buildinDatabaseView } = await import(pathToFileURL(join(directory, 'views.mjs')))
-const { recordFieldValue } = await import(pathToFileURL(join(directory, 'values.mjs')))
+const { recordFieldValue, fieldDisplayValue } = await import(pathToFileURL(join(directory, 'values.mjs')))
+const { compareCells, filterPlan, matchesFilter, matchesFilterPlan, ruleFieldKind } = await import(pathToFileURL(join(directory, 'rules.mjs')))
 
 const id = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0')
 const mapId = async value => 'local:' + value
@@ -270,4 +271,228 @@ test('compact and dashed Buildin IDs identify the same database and related reco
   ] } }, mapId, () => {})
   assert.equal(fields[0].targetDatabaseId, await mapId(id(2)))
   assert.deepEqual(cells.projects, [await mapId(id(3))])
+})
+
+test('trashed linked records are excluded from imported rollups until restored', () => {
+  const active = page('active', 'Active')
+  const trashed = { ...page('trash', 'Trash'), trashed: true }
+  const link = { id: 'projects', kind: 'relation', targetDatabaseId: 'target' }
+  const value = { id: 'total', kind: 'rollup', importedRollup: true, relationId: link.id, rollupFieldId: 'cost', rollupOperation: 'sum' }
+  const target = { id: 'target', fields: [{ id: 'cost', kind: 'number' }], rows: [row(active.id, { cost: 8 }), row(trashed.id, { cost: 16 })] }
+  const cells = { [link.id]: [active.id, trashed.id], [value.id]: 999 }
+  const context = { row: row('task', cells), fields: [link, value], databases: [target], pages: new Map([[active.id, active], [trashed.id, trashed]]) }
+  assert.equal(recordFieldValue(value, context), 8)
+  const partialKey = '!buildin-partial:projects'
+  cells[partialKey] = JSON.stringify(cells.projects)
+  assert.equal(recordFieldValue(value, context), undefined, 'cannot use an old source total or guess a partial total')
+  context.pages.set(trashed.id, { ...trashed, trashed: false })
+  assert.equal(recordFieldValue(value, context), 999, 'the source snapshot is usable again after restoring all known links')
+  delete cells[partialKey]
+  assert.equal(recordFieldValue(value, context), 24)
+  context.pages.delete(trashed.id)
+  assert.equal(recordFieldValue(value, context), 999, 'a page missing from the import is not known to be deleted')
+  context.hiddenPageIds = new Set([trashed.id])
+  assert.equal(recordFieldValue(value, context), 8, 'the real table passes visible pages and IDs known to be hidden')
+})
+
+test('a nested rollup skips a genuinely empty inner average, not a missing or unresolved calculation', () => {
+  const links = { id: 'projects', kind: 'relation', targetDatabaseId: 'projects' }
+  const total = { id: 'total', kind: 'rollup', relationId: links.id, rollupFieldId: 'average', rollupOperation: 'sum' }
+  const tasks = { id: 'tasks', kind: 'relation', targetDatabaseId: 'tasks' }
+  const average = { id: 'average', kind: 'rollup', relationId: tasks.id, rollupFieldId: 'cost', rollupOperation: 'average' }
+  const projects = { id: 'projects', fields: [tasks, average], rows: [
+    row('a', { tasks: ['task'] }), row('b', { tasks: [] }),
+  ] }
+  const tasksDb = { id: 'tasks', fields: [{ id: 'cost', kind: 'number' }], rows: [row('task', { cost: 8 })] }
+  const pages = new Map(['a', 'b', 'task'].map(id => [id, page(id, id)]))
+  const context = { row: row('owner', { projects: ['b', 'a'] }), fields: [links, total], pages, databases: [projects, tasksDb] }
+  assert.equal(recordFieldValue(total, context), 8)
+  assert.equal(recordFieldValue(total, { ...context, databases: [projects] }), undefined)
+})
+
+test('date sorting orders events by their displayed start time within the same day', () => {
+  const early = '2026-04-04T09:30:00+03:00|2026-04-04T16:00:00+03:00'
+  const late = '2026/04/04 10:00'
+  assert.ok(compareCells(early, late, 'date', 'asc') < 0)
+  assert.ok(compareCells(early, late, 'date', 'desc') > 0)
+  assert.ok(compareCells('2026-04-04', early, 'date', 'asc') < 0)
+  assert.ok(compareCells(early, undefined, 'date', 'desc') < 0)
+  assert.ok(compareCells('2026-04-05T05:30:00Z', late, 'date', 'asc') > 0)
+})
+
+test('Buildin schemas deduplicate two UUID spellings and do not read a different field by its reused label', async () => {
+  const propId = id(401)
+  const { fields } = await buildinDatabaseFields({
+    first: { id: propId, type: 'number', name: 'Amount' },
+    repeated: { id: propId.replaceAll('-', ''), type: 'number', name: 'Old amount' },
+    second: { id: id(403), type: 'number', name: 'Quantity' },
+  }, mapId, () => {})
+  assert.deepEqual(fields.map(field => field.id), [propId, id(403)])
+  const cells = await buildinRecordCells(fields, {
+    Amount: { id: id(402), type: 'number', number: 30 },
+    Quantity: { type: 'number', number: 12 },
+  }, mapId, assert.fail)
+  assert.equal(Object.hasOwn(cells, propId), false)
+  assert.equal(cells[id(403)], 12)
+})
+
+test('text equality filters preserve significant leading zeroes while sorting stays natural', () => {
+  const rule = { id: 'filter', fieldId: 'identifier', operator: 'eq', value: 'PR-001' }
+  assert.equal(matchesFilter(rule, 'pr-001', 'text'), true)
+  assert.equal(matchesFilter(rule, 'PR-1', 'text'), false)
+  assert.equal(matchesFilter({ ...rule, operator: 'neq' }, 'PR-1', 'text'), true)
+  assert.ok(compareCells('PR-2', 'PR-10', 'text', 'asc') < 0)
+})
+
+test('Buildin views retain typed numeric, checkbox and date rollup filters', () => {
+  const fields = [
+    { id: 'budget', kind: 'number' }, { id: 'delivered', kind: 'checkbox' },
+    { id: 'deadline', kind: 'rollup', rollupOperation: 'latest' },
+    { id: 'sum', kind: 'rollup', rollupOperation: 'sum' },
+  ]
+  const view = buildinDatabaseView({ type: 'table', filter: { type: 'group', operator: 'and', filters: [
+    { property: 'budget', operator: 'gte', value: 0 },
+    { property: 'delivered', operator: 'eq', value: false },
+    { property: 'deadline', operator: 'lt', value: '2026/04/12' },
+    { property: 'sum', operator: 'gt', value: 2 },
+  ] } }, 1, fields, {}, undefined, assert.fail)
+  assert.deepEqual(view.filters.map(rule => [rule.fieldId, rule.operator, rule.value]), [
+    ['budget', 'gte', '0'], ['delivered', 'eq', 'false'], ['deadline', 'lt', '2026-04-12'], ['sum', 'gt', '2'],
+  ])
+  assert.equal(matchesFilter(view.filters[2], '2026-04-10T12:00:00Z', ruleFieldKind(fields[2])), true)
+  assert.equal(matchesFilter(view.filters[2], '2026-04-13T12:00:00Z', ruleFieldKind(fields[2])), false)
+})
+
+test('a view resolves both spellings of a deduplicated Buildin field UUID to one local column', () => {
+  const propId = id(401), compact = propId.replaceAll('-', '')
+  const fields = [{ id: propId, name: 'Amount', kind: 'number' }]
+  const schema = { first: { id: propId, type: 'number' }, repeated: { id: compact, type: 'number' } }
+  const view = buildinDatabaseView({ type: 'table', property_layout: [
+    { property_id: compact, width: 150 },
+  ], sorts: [{ property: compact, direction: 'ascending' }],
+  filter: { property: compact, operator: 'gte', value: 0 } }, 1, fields, schema, undefined, assert.fail)
+  assert.deepEqual(view.fieldOrder, [propId])
+  assert.equal(view.columnWidths[propId], 150)
+  assert.equal(view.sorts[0].fieldId, propId)
+  assert.equal(view.filters[0].fieldId, propId)
+})
+
+test('nested groups with the same operator do not make a Buildin filter disappear', () => {
+  const title = value => ({ property: 'title', operator: 'startsWith', value })
+  const group = (operator, filters) => ({ type: 'group', operator, filters })
+  const filter = group('and', [
+    title('A'), group('and', [title('B'), group('or', [title('C'), group('or', [title('D'), title('E')])])]),
+  ])
+  const view = buildinDatabaseView({ type: 'table', filter }, 1, [], {}, undefined, assert.fail)
+  assert.equal(view.filterMode, 'all')
+  assert.deepEqual(view.filters.map(rule => rule.value), ['A', 'B'])
+  assert.deepEqual(view.filterGroups.map(item => [item.mode, item.rules.map(rule => rule.value)]), [['any', ['C', 'D', 'E']]])
+  const invalid = { type: 'table', filter: group('and', [title('A'), group('or', [title('B'), group('and', [title('C'), title('D')])])]) }
+  const warnings = []
+  assert.equal(buildinDatabaseView(invalid, 1, [], {}, undefined, warning => warnings.push(warning)).filters, undefined)
+  assert.equal(warnings.length, 1)
+})
+
+test('Buildin select membership filters keep any-of and none-of rules by option ID', () => {
+  const key = id(10), a = id(21), b = id(22)
+  const fields = [{ id: key, name: 'Status', kind: 'select', options: ['A', 'B', 'C'] }]
+  const schema = { status: { id: key, type: 'select', select: { options: [{ id: a, name: 'A' }, { id: b, name: 'B' }] } } }
+  const parse = operator => buildinDatabaseView({ type: 'table', filter: {
+    type: 'filter', property: key, operator, value: a + ',' + b,
+  } }, 1, fields, schema, undefined, assert.fail)
+  assert.equal(parse('in').filterMode, 'any')
+  assert.deepEqual(parse('in').filters.map(rule => [rule.operator, rule.value]), [['eq', 'A'], ['eq', 'B']])
+  assert.deepEqual(parse('nin').filters.map(rule => [rule.operator, rule.value]), [['neq', 'A'], ['neq', 'B']])
+})
+
+test('Buildin normalizes both ends of a date range without changing the source clock or offset', async () => {
+  const fields = [{ id: 'when', kind: 'date' }, { id: 'result', kind: 'rollup', importedRollup: true, rollupOperation: 'snapshot' }]
+  const props = {
+    when: { id: 'when', type: 'date', date: { start: '2026/04/04T10:00:00+03:00', end: '2026/04/04T12:00:00+03:00' } },
+    result: { id: 'result', type: 'rollup', rollup: { type: 'date', date: { start: '2026/05/07T18:15:00-03:00' } } },
+  }
+  const cells = await buildinRecordCells(fields, props, mapId, assert.fail)
+  assert.equal(cells.when, '2026-04-04T10:00:00+03:00|2026-04-04T12:00:00+03:00')
+  assert.equal(cells.result, '2026-05-07T18:15:00-03:00')
+})
+
+test('date rollups display readable dates without changing the value used in filters', () => {
+  const links = { id: 'links', kind: 'relation', targetDatabaseId: 'schedule' }
+  const earliest = { id: 'earliest', kind: 'rollup', relationId: links.id, rollupOperation: 'earliest', rollupFieldId: 'when' }
+  const target = { id: 'schedule', fields: [{ id: 'when', kind: 'date' }],
+    rows: [row('date', { when: '2026-04-04T10:00:00+03:00|2026-04-05' })] }
+  const context = { row: row('owner', { links: ['date'] }), fields: [links, earliest], databases: [target], pages: new Map([['date', page('date', 'Date')]]) }
+  assert.equal(recordFieldValue(earliest, context), '2026-04-04T10:00:00+03:00|2026-04-05')
+  assert.equal(fieldDisplayValue(earliest, context), '04.04.2026 10:00 – 05.04.2026')
+})
+
+test('Buildin multi-select filters retain membership by option IDs and relative dates remain relative', () => {
+  const a = id(50), b = id(51)
+  const fields = [{ id: 'tags', name: 'Tags', kind: 'multi-select', options: ['A', 'B', 'C'] },
+    { id: 'meeting', name: 'Meeting', kind: 'date' }]
+  const raw = { tags: { id: 'tags', type: 'multi_select', multi_select: { options: [{ id: a, name: 'A' }, { id: b, name: 'B' }] } } }
+  function parse(property, operator, value) {
+    return buildinDatabaseView({ type: 'table', filter: { type: 'filter', property, operator, value } }, 1, fields, raw, undefined, assert.fail)
+  }
+  function accepted(view, kind, value) {
+    const plan = filterPlan(view.filters, view.filterGroups, () => kind, '2026-12-20')
+    return matchesFilterPlan(plan, view.filterMode, rule => matchesFilter(rule, value, kind))
+  }
+  const include = parse('tags', 'in', a + ',' + b), exclude = parse('tags', 'nin', a + ',' + b)
+  assert.equal(accepted(include, 'multi-select', ['A', 'C']), true)
+  assert.equal(accepted(include, 'multi-select', ['C']), false)
+  assert.equal(accepted(exclude, 'multi-select', ['A', 'C']), false)
+  assert.equal(accepted(exclude, 'multi-select', ['C']), true)
+  const recent = parse('meeting', 'eq', 'last_7_days')
+  assert.equal(accepted(recent, 'date', '2026-12-14|2026-12-16'), true)
+  assert.equal(accepted(recent, 'date', '2026-12-12'), false)
+})
+
+test('Buildin preserves supported board and gallery card sizes instead of using the default', () => {
+  const convert = (type, size) => buildinDatabaseView({ type, config: { card_size: size } }, 1, [], {}, undefined, assert.fail)
+  assert.equal(convert('gallery', 'small').galleryCardSize, 'small')
+  assert.equal(convert('gallery', 'large').galleryCardSize, 'large')
+  assert.equal(convert('board', 'small').boardCardSize, 'compact')
+  assert.equal(convert('board', 'large').boardCardSize, 'wide')
+  assert.equal(convert('table', 'large').boardCardSize, undefined)
+  assert.equal(convert('board', 'unknown').boardCardSize, undefined)
+})
+
+test('legacy single links count as one record and do not display a trashed relation', () => {
+  const relation = { id: 'to', kind: 'relation', targetDatabaseId: 'target' }
+  const count = { id: 'count', kind: 'rollup', relationId: 'to', rollupOperation: 'count', importedRollup: true }
+  const linked = page('record', 'Запись')
+  const target = { id: 'target', fields: [], rows: [row(linked.id, {})] }
+  const context = { row: row('source', { to: linked.id, count: 15 }), fields: [relation, count],
+    databases: [target], pages: new Map([[linked.id, linked]]) }
+  assert.deepEqual(fieldDisplayValue(relation, context), ['Запись'])
+  assert.equal(recordFieldValue(count, context), 1)
+  context.hiddenPageIds = new Set([linked.id])
+  assert.deepEqual(fieldDisplayValue(relation, context), [])
+  assert.equal(recordFieldValue(count, context), 0)
+});
+
+test('Buildin zoned date ranges keep the original wall time and add the correct offset', async () => {
+  const fields = [{ id: 'when', kind: 'date' }, { id: 'other', kind: 'date' }, { id: 'fixed', kind: 'date' }]
+  const warnings = []
+  const result = await buildinRecordCells(fields, {
+    when: { id: 'when', type: 'date', date: { start:'2026/03/28T09:00:10', end:'2026/03/30T09:00:20', time_zone:'Europe/Berlin' } },
+    other: { id: 'other', type: 'date', date: { start:'2026-10-25T02:30:00', end:'2026-10-26', time_zone:'Europe/Berlin' } },
+    fixed: { id: 'fixed', type: 'date', date: { start:'2026-03-29T02:30+03:00', end:'2026-03-29T02:30', time_zone:'Europe/Berlin' } },
+  }, async id => id, warning => warnings.push(warning))
+  assert.equal(result.when, '2026-03-28T09:00:10+01:00|2026-03-30T09:00:20+02:00')
+  assert.equal(result.other, '2026-10-25T02:30:00|2026-10-26')
+  assert.equal(result.fixed, '2026-03-29T02:30+03:00|2026-03-29T02:30')
+  assert.equal(warnings.length, 2)
+});
+
+test('Buildin preserves explicitly ordered numeric select labels', async () => {
+  const values = ['10', '2', '1', 'Следующий']
+  const choices = values.map((name,index)=>({id:'opt-'+index,name,color:index===1?'orange':'blue'}))
+  const options = {rank:{id:'rank',name:'Очередь',type:'select',select:{options:choices}}}
+  const parsed = await buildinDatabaseFields(options, mapId, () => {})
+  assert.deepEqual(parsed.fields[0].options,values)
+  assert.equal(parsed.fields[0].optionColors['2'],'orange')
+  const cells = await buildinRecordCells(parsed.fields,{rank:{id:'rank',type:'select',select:{id:'opt-0'}}},mapId,()=>{},undefined,undefined,parsed.optionNames)
+  assert.equal(cells.rank,'10')
 })

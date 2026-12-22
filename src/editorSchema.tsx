@@ -1,3 +1,4 @@
+import { visitBlockPageLinks } from './backlinks'
 import { bindAnchoredPopover } from './useAnchoredPopover'
 import { bookmarkUrl, previewImage, WebBookmark } from './WebBookmark'
 import { AttachmentPlayback, LiveEmbed, LinkedVideo } from './EmbeddedMedia'
@@ -445,10 +446,16 @@ codeBlockSpec.implementation.render = (block, editor) => {
   trigger.className = 'code-language-trigger'
   trigger.textContent = currentName
   trigger.setAttribute('aria-haspopup', 'listbox')
-  trigger.setAttribute('aria-expanded', 'false')
+  trigger.setAttribute('aria-controls', menu.id)
   trigger.setAttribute('aria-label', 'Язык программирования: ' + currentName)
   trigger.popoverTargetElement = menu
-  trigger.addEventListener('click', event => { if (!editor.isEditable) event.preventDefault() })
+  trigger.addEventListener('mousedown', event => event.preventDefault())
+  trigger.addEventListener('click', event => {
+    event.preventDefault()
+    if (!editor.isEditable) return
+    if (menu.matches(':popover-open')) menu.hidePopover()
+    else menu.showPopover({ source: trigger })
+  })
   const choices = [['text', { name: 'Обычный текст' }] as const, ...codeLanguages]
   const buttons = choices.map(([id, language]) => {
     const option = document.createElement('button')
@@ -468,7 +475,6 @@ codeBlockSpec.implementation.render = (block, editor) => {
     menu.append(option)
     return option
   })
-  menu.addEventListener('toggle', () => trigger.setAttribute('aria-expanded', String(menu.matches(':popover-open'))))
   trigger.addEventListener('keydown', event => {
     if (!editor.isEditable || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
     event.preventDefault()
@@ -485,12 +491,16 @@ codeBlockSpec.implementation.render = (block, editor) => {
     buttons[next]?.focus()
   })
   for (const event of ['pointerdown', 'mousedown', 'keydown', 'click']) header.addEventListener(event, input => input.stopPropagation())
-  header.append(trigger, label, menu)
+  header.append(trigger, label)
+  // Position changes on the popup must not be observed as edits to the code block.
+  document.body.append(menu)
+  editor.registerPortalElement(menu)
   const frame = document.createElement('div')
   frame.className = 'inlife-code-block'
+  frame.dataset.contentType = 'codeBlock'
   frame.append(header, rendered.dom)
   const unbind = bindAnchoredPopover(trigger, menu)
-  return { ...rendered, dom: frame, destroy: () => { unbind(); rendered.destroy() } }
+  return { ...rendered, dom: frame, destroy: () => { unbind(); editor.unregisterPortalElement(menu); menu.remove(); rendered.destroy() } }
 }
 
 export const editorSchema = BlockNoteSchema.create().extend({ blockSpecs: {
@@ -522,11 +532,7 @@ export function blockPlacements(blocks: NoteBlock[]) {
   const visit = (items: NoteBlock[]) => {
     for (const block of items) {
       if (block.type === 'listvaDatabase' && block.props?.databaseId) databases.add(block.props.databaseId)
-      if (block.type === 'listvaSubpage' && block.props?.pageId) pages.add(block.props.pageId)
-      if (Array.isArray(block.content)) for (const part of block.content) {
-        if (typeof part === 'object' && part !== null && part.type === 'listvaPageLink' && part.props?.pageId) pages.add(part.props.pageId)
-        if (typeof part === 'object' && part !== null && part.type === 'link' && part.href.startsWith('#')) pages.add(part.href.slice(1))
-      }
+      visitBlockPageLinks(block, id => pages.add(id))
       if (block.children?.length) visit(block.children)
     }
   }

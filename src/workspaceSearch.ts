@@ -1,5 +1,5 @@
-import { titleOf, type Database, type Page } from './model'
-import { computedKinds, fieldDisplayValue } from './fieldValues'
+import { dateCellText, titleOf, type Database, type Page } from './model'
+import { computedKinds, fieldDisplayValue, formattedNumber } from './fieldValues'
 
 type BlockPath = number[]
 type Passage = { text: string; normalized: string; block?: BlockPath }
@@ -78,15 +78,16 @@ function passagesFor(blocks: Page['blocks']): Passage[] {
 }
 
 type RecordIndex = Map<string, { databases: Set<string>; passages: Passage[] }>
-const indexes = new WeakMap<Database[], WeakMap<Page[], RecordIndex>>()
-const titleIndexes = new WeakMap<Database[], WeakMap<Page[], RecordIndex>>()
+type RecordCache = { hiddenPageIds?: ReadonlySet<string>; index: RecordIndex }
+const indexes = new WeakMap<Database[], WeakMap<Page[], RecordCache>>()
+const titleIndexes = new WeakMap<Database[], WeakMap<Page[], RecordCache>>()
 
-function recordsFor(pages: Page[], databases: Database[], includeProperties: boolean) {
+function recordsFor(pages: Page[], databases: Database[], includeProperties: boolean, hiddenPageIds?: ReadonlySet<string>) {
   const index = includeProperties ? indexes : titleIndexes
   let byPages = index.get(databases)
   if (!byPages) index.set(databases, byPages = new WeakMap())
   const cached = byPages.get(pages)
-  if (cached) return cached
+  if (cached && cached.hiddenPageIds === hiddenPageIds) return cached.index
   const byPage = new Map(pages.map(page => [page.id, page]))
   const records = new Map<string, { databases: Set<string>; passages: Passage[] }>()
   for (const database of databases) {
@@ -97,24 +98,28 @@ function recordsFor(pages: Page[], databases: Database[], includeProperties: boo
       if (!record) records.set(row.pageId, record = { databases: new Set(), passages: [] })
       record.databases.add(database.name)
       if (!includeProperties) continue
-      const context = { row, page, fields: database.fields, databases, pages: byPage, scope: '' }
+      const context = { row, page, fields: database.fields, databases, pages: byPage, hiddenPageIds, scope: '' }
       for (const field of database.fields) {
         const cell = field.kind === 'relation' || field.kind === 'files' || computedKinds.has(field.kind)
           ? fieldDisplayValue(field, context) : row.cells[field.id]
-        if (typeof cell === 'boolean' || cell == null || cell === '' || Array.isArray(cell) && !cell.length) continue
-        record.passages.push(passage(field.name + ' · ' + (Array.isArray(cell) ? cell.join(', ') : cell)))
+        if (cell == null || cell === '' || Array.isArray(cell) && !cell.length) continue
+        const text = Array.isArray(cell) ? cell.join(', ') : cell === true ? 'Да' : cell === false ? 'Нет' : cell
+        const displayed = field.kind === 'date' ? dateCellText(cell, field.showTime, field.dateFormat)
+          : field.kind === 'number' ? formattedNumber(cell, field) : ''
+        if (displayed && displayed !== String(text)) record.passages.push(passage(field.name + ' · ' + displayed))
+        record.passages.push(passage(field.name + ' · ' + text))
       }
     }
   }
-  byPages.set(pages, records)
+  byPages.set(pages, { index: records, hiddenPageIds })
   return records
 }
 
-export function searchWorkspace(pages: Page[], databases: Database[], query: string, mode: SearchMode = 'all'): SearchHit[] {
+export function searchWorkspace(pages: Page[], databases: Database[], query: string, mode: SearchMode = 'all', hiddenPageIds?: ReadonlySet<string>): SearchHit[] {
   const phrase = normalizeSearch(query.trim().replace(/\s+/gu, ' '))
   if (!phrase) return []
   const terms = [...new Set(phrase.split(' '))]
-  const records = recordsFor(pages, databases, mode !== 'titles')
+  const records = recordsFor(pages, databases, mode !== 'titles', hiddenPageIds)
   const results: SearchHit[] = []
   for (const page of pages) {
     const title = normalizeSearch(titleOf(page))

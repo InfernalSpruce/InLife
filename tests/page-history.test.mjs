@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { rolldown } from 'rolldown'
+import { createPage } from '../src/model.ts'
 import { addPageHistory, hasPageHistoryEdit, pageHistoryChanges, pageHistorySnapshot, restorePageHistory } from '../src/pageHistory.ts'
 
 const block = (id, content = id, children) => ({ id, type: 'paragraph', content, children })
@@ -161,4 +162,68 @@ test('a late history write does not hide the chronologically newest version', ()
   assert.deepEqual(history.entries.map(item => item.at), [10000, 5000])
   assert.equal(history.lastAt, 10000)
   assert.equal(history.lastKind, 'restore')
+})
+
+test('selective history identifies a changed child inside a synced block', () => {
+  const sync = content => ({ id: 'sync', type: 'listvaSynced', props: { syncId: 'group' }, children: [block('child', content)] })
+  const before = entry(page([sync('old'), block('regular', 'old')]))
+  const live = page([sync('new'), block('regular', 'new')])
+  const changes = pageHistoryChanges(live, before).blocks
+  assert.equal(changes.find(change => change.id === 'child')?.insideSyncedBlock, true)
+  assert.equal(changes.find(change => change.id === 'regular')?.insideSyncedBlock, false)
+})
+
+test('editor defaults and equivalent inline representations do not create false history edits', () => {
+  const schema = {
+    paragraph: { content: 'inline', propSchema: { textColor: { default: 'default' }, textAlignment: { default: 'left' } } },
+  }
+  const old = page([{ id: 'plain', type: 'paragraph', content: 'Same' },
+    { id: 'changed', type: 'paragraph', content: 'Text' }])
+  const textRun = value => [{ type: 'text', text: value, styles: {} }]
+  const current = page([{ id: 'plain', type: 'paragraph', content: textRun('Same'), props: { textColor: 'default', textAlignment: 'left' }, children: [] },
+    { id: 'changed', type: 'paragraph', content: textRun('Text'), props: { textColor: 'red', textAlignment: 'left' }, children: [] }])
+  const entryBefore = entry(old)
+  assert.deepEqual(pageHistoryChanges(current, entryBefore, schema).blocks.map(change => change.id), ['changed'])
+  const restored = restorePageHistory(current, entryBefore, ['changed'], [], schema).page
+  assert.strictEqual(restored.blocks[0], current.blocks[0])
+  assert.equal(hasPageHistoryEdit(old, restored, schema), false)
+  assert.strictEqual(restorePageHistory(restored, entryBefore, undefined, [], schema).page, restored)
+})
+
+test('the first editor serialization does not count default table and code settings as edits', async () => {
+  const { BlockNoteEditor, BlockNoteSchema, createCodeBlockSpec, defaultBlockSpecs } = await import('@blocknote/core')
+  const schema = BlockNoteSchema.create({ blockSpecs: { ...defaultBlockSpecs, codeBlock: createCodeBlockSpec({ defaultLanguage: 'text' }) } })
+  const original = page([
+    { id: 'code', type: 'codeBlock', props: { language: 'javascript' }, content: 'const x = 1;\nconst y = 2;' },
+    { id: 'table', type: 'table', content: { type: 'tableContent', rows: [{ cells: ['a', 'b'] }] } },
+  ])
+  const rendered = page(BlockNoteEditor.create({ schema, initialContent: original.blocks }).document)
+  assert.deepEqual(pageHistoryChanges(rendered, entry(original), schema.blockSchema).blocks, [])
+  const table = rendered.blocks[1]
+  const resized = page([rendered.blocks[0], { ...table, content: { ...table.content, columnWidths: [120, undefined] } }])
+  assert.deepEqual(pageHistoryChanges(resized, entry(original), schema.blockSchema).blocks.map(change => change.id), ['table'])
+})
+
+test('history distinguishes text beyond the preview from an actual formatting-only edit', () => {
+  const long = 'a'.repeat(450)
+  const before = page([block('body', long + 'old'), { ...block('formatted', 'text'), props: { textColor: 'blue' } }])
+  const after = page([block('body', long + 'new'), { ...block('formatted', 'text'), props: { textColor: 'red' } }])
+  assert.deepEqual(pageHistoryChanges(after, entry(before)).blocks.map(change => [change.id, change.contentChanged]), [
+    ['body', true], ['formatted', false],
+  ])
+})
+
+test('the first edit of a new note can be restored without replacing the whole page', async () => {
+  const { BlockNoteEditor, BlockNoteSchema, defaultBlockSpecs } = await import('@blocknote/core')
+  const schema = BlockNoteSchema.create({ blockSpecs: defaultBlockSpecs })
+  const created = createPage(null, 'Untitled note')
+  const editor = BlockNoteEditor.create({ schema, initialContent: created.blocks })
+  editor.updateBlock(editor.document[0], { content: 'First note' })
+  const current = { ...created, blocks: editor.document }
+  const previous = entry(created)
+  const diff = pageHistoryChanges(current, previous, schema.blockSchema)
+  assert.equal(diff.requiresFullRestore, false)
+  assert.deepEqual(diff.blocks.map(item => [item.kind, item.selectable]), [['changed', true]])
+  const restored = restorePageHistory(current, previous, [diff.blocks[0].id], [], schema.blockSchema)
+  assert.equal(hasPageHistoryEdit(created, restored.page, schema.blockSchema), false)
 })

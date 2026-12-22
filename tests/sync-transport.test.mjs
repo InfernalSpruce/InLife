@@ -30,7 +30,7 @@ test('the v2 client retries with the original mutation ID after a simulated lost
   const page = { id: 'notes', parentId: null, databaseIds: [], title: 'Before', blocks: [] }
   const base = { schema: 1, pages: [page], databases: [] }
   const edited = { ...base, pages: [{ ...page, title: 'After' }] }
-  let document = base, revision = 41, count = 0, lastMutation
+  let document = base, revision = 41, count = 0, lastMutation, savedRevision
   const requests = []
   globalThis.inlifeTestCloud = {
     rpc(name, payload) {
@@ -39,13 +39,14 @@ test('the v2 client retries with the original mutation ID after a simulated lost
       return { abortSignal: async () => {
         if (payload.expected_revision === revision) {
           revision++
+          savedRevision = revision
           count++
           lastMutation = payload.mutation_id
           document = { ...document, mainRevision: payload.changes.mainRevision, pages: Object.values(payload.changes.pages.changed) }
           throw new Error('Synthetic loss after commit')
         }
         assert.equal(payload.mutation_id, lastMutation)
-        return { data: revision, error: null }
+        return { data: savedRevision, error: null }
       } }
     },
   }
@@ -53,11 +54,43 @@ test('the v2 client retries with the original mutation ID after a simulated lost
   const { saveCloudSpace, readCloudSpace } = await import(pathToFileURL(join(dir, 'spaces.mjs')))
   const attempt = { id: '6e44d950-32e1-4e16-9fe1-57132534aa94', baseline: base }
   await assert.rejects(saveCloudSpace('main', edited, 12, 41, attempt), /after commit/)
+  const another = { ...page, id: 'later', title: 'Edited by another client' }
+  document = { ...document, mainRevision: 14, pages: [...document.pages, another] }
+  revision++
   const confirmed = await saveCloudSpace('main', structuredClone(edited), 12, 41,
     { ...structuredClone(attempt), compareValues: true })
   assert.deepEqual(confirmed, { revision: 13, storageRevision: 42 })
   assert.deepEqual(requests[0], requests[1])
   assert.equal(count, 1)
-  assert.deepEqual((await readCloudSpace('main', 12, 41)).document, edited)
-  assert.equal(await readCloudSpace('main', 13, 42), null)
+  assert.deepEqual(await readCloudSpace('main', 13, 42), { revision: 14, storageRevision: 43,
+    document: { ...edited, pages: [...edited.pages, another] } })
+  assert.equal(await readCloudSpace('main', 14, 43), null)
 })
+
+test('retrying a created space with the same operation ID cannot overwrite the first saved copy', async () => {
+  const calls = []
+  const saved = new Map()
+  globalThis.inlifeTestCloud = {
+    from(table) {
+      assert.equal(table, 'listva_spaces')
+      return { upsert(payload, options) {
+        assert.deepEqual(options, { onConflict: 'owner_id,id', ignoreDuplicates: true })
+        calls.push(payload)
+        return { select: () => ({ abortSignal: () => ({ maybeSingle: async () => {
+          if (saved.has(payload.id)) return { data: null, error: null }
+          saved.set(payload.id, payload.document)
+          throw new Error('test response lost')
+        } }) }) }
+      } }
+    },
+  }
+  const { createSpace } = await import(pathToFileURL(join(dir, 'spaces.mjs')).href + '?copy')
+  const id = 'space-10000000-0000-4000-8000-000000000001'
+  const first = { schema: 1, pages: [{ id: 'keep-this' }], databases: [] }
+  await assert.rejects(createSpace(false, 'Copy', { ownerId: 'owner', workspace: first }, id), /response lost/)
+  assert.deepEqual(await createSpace(false, 'Copy', { ownerId: 'owner', workspace: { schema: 1, pages: [], databases: [] } }, id),
+    { id, name: 'Copy', created: false })
+  assert.equal(saved.size, 1)
+  assert.strictEqual(saved.get(id), first)
+  assert.deepEqual(calls.map(call => call.id), [id, id])
+});

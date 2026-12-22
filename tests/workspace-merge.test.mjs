@@ -1,7 +1,8 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import { mergeWorkspace } from '../src/workspaceMerge.ts'
-import { keepRecoveryCopy, rebaseLocalWorkspace } from '../src/workspaceRecovery.ts'
+import { mirrorRecordRelations } from '../src/relationCleanup.ts'
+import { keepRecoveryCopy, rebaseLocalWorkspace, reconcileQueuedDrafts, settleQueuedDrafts } from '../src/workspaceRecovery.ts'
 
 const block = (id, text) => ({ id, type: 'paragraph', content: text })
 const page = (id, blocks = []) => ({ id, title: id, blocks, parentId: null, databaseIds: [] })
@@ -14,6 +15,22 @@ test('retrying the same merge preserves one recovery copy and retains later dist
   assert.strictEqual(retry, one)
   const later = { at: '2026-12-19T17:02:00Z', data: workspace(page('x', [block('one', 'Second')])) }
   assert.deepEqual(keepRecoveryCopy(retry, later), [first, later])
+})
+
+test('identical queued snapshots still preserve changes made against different ancestors', () => {
+  const kept = page('home')
+  const deleted = page('remove')
+  const base = workspace(kept, deleted)
+  const draft = workspace(kept)
+  const live = workspace(kept, deleted, page('added-elsewhere'))
+  const first = { at: 'first', data: draft, queued: { id: 'tab-deleted', base } }
+  const second = { at: 'second', data: structuredClone(draft), queued: { id: 'tab-no-deletion', base: draft } }
+  const history = keepRecoveryCopy(keepRecoveryCopy(undefined, first), second)
+  const result = reconcileQueuedDrafts(live, history)
+  assert.deepEqual(result.data.pages.map(p => p.id), ['home', 'added-elsewhere'])
+  assert.deepEqual(result.conflicts, [])
+  assert.deepEqual(result.handled, new Set(['tab-deleted', 'tab-no-deletion']))
+  assert.strictEqual(keepRecoveryCopy(history, second), history)
 })
 
 test('a stale local tab cannot overwrite another tab’s page, even after several queued writes', () => {
@@ -241,4 +258,158 @@ test('a concurrent offline link to a permanently deleted page does not keep a st
   const result = mergeWorkspace(before, local, remote)
   assert.equal(result.conflict, true)
   assert.deepEqual(result.document.databases[0].rows[0].cells, { links: ['unavailable-in-this-space'], name: 'Cloud rename' })
+})
+
+test('clearing a relation or multi-select on one device keeps only new items from the other', () => {
+  const withCells = cells => ({ ...workspace(page('page')), databases: [{ id: 'database', name: 'Test',
+    fields: [{ id: 'links', kind: 'relation' }, { id: 'tags', kind: 'multi-select' }],
+    rows: [{ id: 'record', pageId: 'page', cells }],
+  }] })
+  const before = withCells({ links: ['old-project'], tags: ['old-tag'] })
+  const cleared = withCells({})
+  const added = withCells({ links: ['old-project', 'new-project'], tags: ['old-tag', 'new-tag'] })
+  for (const [local, remote] of [[cleared, added], [added, cleared]]) {
+    const result = mergeWorkspace(before, local, remote)
+    assert.equal(result.conflict, false)
+    assert.deepEqual(result.document.databases[0].rows[0].cells, { links: ['new-project'], tags: ['new-tag'] })
+  }
+})
+
+test('concurrent moves of a single block keep the cloud position without duplicate IDs', () => {
+  const moved = block('moved', 'Original')
+  const section = (id, children = []) => ({ ...block(id, id), children })
+  const before = workspace(page('home', [section('start', [moved]), section('left'), section('right'), block('intro', 'Before')]))
+  const device = workspace(page('home', [section('start'), section('left', [moved]), section('right'), block('intro', 'Offline edit')]))
+  const cloud = workspace(page('home', [section('start'), section('left'), section('right', [moved]), block('intro', 'Before')]))
+  const result = mergeWorkspace(before, device, cloud)
+  assert.equal(result.conflict, true)
+  assert.deepEqual(result.document, workspace(page('home', [
+    section('start'), section('left'), section('right', [moved]), block('intro', 'Offline edit'),
+  ])))
+})
+
+test('a new nested record is reattached to its surviving ancestor when its parent is deleted during sync', () => {
+  const withRows = (pages, rows) => ({ schema: 1, pages, databases: [{ id: 'database', name: 'Test', fields: [], rows }] })
+  const ancestor = { id: 'grand', pageId: 'grand-page', cells: {} }
+  const parent = { id: 'parent', pageId: 'parent-page', parentRowId: ancestor.id, cells: {} }
+  const newRow = { id: 'new', pageId: 'new-page', parentRowId: parent.id, cells: { draft: 'new value' } }
+  const before = withRows([page(ancestor.pageId), page(parent.pageId)], [ancestor, parent])
+  const local = withRows([...before.pages, page(newRow.pageId)], [ancestor, parent, newRow])
+  const cloud = withRows([page(ancestor.pageId)], [ancestor])
+  const result = mergeWorkspace(before, local, cloud)
+  assert.equal(result.conflict, true)
+  assert.deepEqual(result.document.databases[0].rows, [ancestor, { ...newRow, parentRowId: ancestor.id }])
+  assert.deepEqual(result.document.pages.map(page => page.id), [ancestor.pageId, newRow.pageId])
+})
+
+test('moving an unchanged paragraph to another section keeps a concurrent text edit', () => {
+  const section = (id, children = []) => ({ ...block(id, id), children })
+  const original = block('sentence', 'Original')
+  const edited = block('sentence', 'Changed on the other device')
+  const home = (left, right) => workspace(page('home', [section('left', left), section('right', right)]))
+  const base = home([original], [])
+  const moved = home([], [original])
+  const editedInPlace = home([edited], [])
+  const expected = home([], [edited])
+  assert.deepEqual(mergeWorkspace(base, moved, editedInPlace).document, expected)
+  assert.deepEqual(mergeWorkspace(base, editedInPlace, moved).document, expected)
+})
+
+test('cloud merge keeps independent edits to both sides of paired database relations', () => {
+  const aRows = ['p1', 'p2'].map(id => ({ id, pageId: id, cells: { tasks: [] } }))
+  const bRows = [{ id: 't', pageId: 't', cells: { projects: [] } }]
+  const base = { ...workspace(page('p1'), page('p2'), page('t')), databases: [
+    { id: 'a', name: 'Projects', fields: [{ id: 'tasks', kind: 'relation', targetDatabaseId: 'b', pairedRelationId: 'projects' }], rows: aRows },
+    { id: 'b', name: 'Tasks', fields: [{ id: 'projects', kind: 'relation', targetDatabaseId: 'a', pairedRelationId: 'tasks' }], rows: bRows },
+  ] }
+  const link = i => {
+    const row = { ...aRows[i], cells: { tasks: ['t'] } }
+    const projects = { ...base.databases[0], rows: aRows.map((entry, pos) => pos === i ? row : entry) }
+    return mirrorRecordRelations({ ...base, databases: [projects, base.databases[1]] }, 'a', [{ before: aRows[i], after: row }])
+  }
+  const result = mergeWorkspace(base, link(0), link(1))
+  assert.equal(result.conflict, false)
+  assert.deepEqual(result.document.databases[0].rows.map(row => row.cells.tasks), [['t'], ['t']])
+  assert.deepEqual(new Set(result.document.databases[1].rows[0].cells.projects), new Set(['p1', 'p2']))
+});
+
+test('cloud merge can combine new links from an older single-link record', () => {
+  const withValue = value => ({ ...workspace(page('a')), databases: [{ id: 'db', fields: [{ id: 'to', kind: 'relation' }],
+    rows: [{ id: 'a', pageId: 'a', cells: { to: value } }] }] })
+  const merged = mergeWorkspace(withValue('original'), withValue(['original','local']), withValue(['original','remote']))
+  assert.equal(merged.conflict, false)
+  assert.deepEqual(merged.document.databases[0].rows[0].cells.to, ['original','remote','local'])
+});
+
+test('closed cloud tabs merge independent drafts automatically but preserve competing drafts for recovery', () => {
+  const base = workspace(page('x', [block('one', 'original')]))
+  const live = workspace(page('x', [block('one', 'changed elsewhere')]), page('b'))
+  const pending = [
+    { at: 'first', data: workspace(base.pages[0], page('a')), queued: { id: 'tab-a', base } },
+    { at: 'second', data: workspace(page('x', [block('one', 'different edit')])), queued: { id: 'tab-c', base } },
+    { at: 'manual-only', data: workspace(page('manual')) },
+  ]
+  const result = reconcileQueuedDrafts(live, pending)
+  assert.deepEqual(result.data.pages.map(page => page.id), ['x', 'b', 'a'])
+  assert.deepEqual(result.conflicts, [pending[1].data])
+  assert.deepEqual(result.handled, new Set(['tab-a', 'tab-c']))
+  const later = { at: 'later', data: workspace(page('late')), queued: { id: 'tab-d', base } }
+  const settled = settleQueuedDrafts([...pending, later], result.handled)
+  assert.deepEqual(settled.slice(0, 3), pending.map(({ at, data }) => ({ at, data })))
+  assert.strictEqual(settled[3], later)
+  assert.strictEqual(reconcileQueuedDrafts(result.data, settled.slice(0,3)).data, result.data)
+});
+
+test('cloud deletion removes a dangling link created offline without losing its label', () => {
+  const absent = page('removed')
+  const host = page('host')
+  const localLink = { id:'linked', type:'paragraph', content:[{ type:'listvaPageLink', props:{pageId:'removed'}, content:[{type:'text',text:'важная подпись',styles:{italic:true}}] }] }
+  const outcome = mergeWorkspace(workspace(host, absent), workspace(page('host',[localLink]), absent), workspace(host))
+  assert.equal(outcome.conflict, true)
+  assert.deepEqual(outcome.document.pages, [page('host',[{...localLink, children:undefined,content:localLink.content[0].content}])])
+});
+
+test('sync strips a deleted page target from an independently added database template', () => {
+  const title = { type: 'text', text: 'keep bold', styles: { bold: true } }
+  const link = { type: 'listvaPageLink', props: { pageId: 'old' }, content: [title] }
+  const db = { id: 'db', fields: [], rows: [], templates: [] }
+  const base = { ...workspace(page('home'), page('old')), databases: [db] }
+  const template = { id: 'new-template', blocks: [{ ...block('b', ''), content: [link] }], cells: {} }
+  const local = { ...base, databases: [{ ...db, templates: [template] }] }
+  const remote = { ...base, pages: [base.pages[0]] }
+  const merged = mergeWorkspace(base, local, remote)
+  assert.deepEqual(merged.document.pages.map(page => page.id), ['home'])
+  assert.deepEqual(merged.document.databases[0].templates[0].blocks[0].content, [title])
+  assert.deepEqual(template.blocks[0].content, [link])
+})
+
+test('sync keeps first-time templates and views created independently on two devices', () => {
+  const db = { id: 'database', fields: [], rows: [] }
+  const base = { ...workspace(page('home')), databases: [db] }
+  const additions = id => ({ ...base, databases: [{ ...db,
+    templates: [{ id: 'template-' + id, blocks: [], cells: {} }],
+    views: [{ id: 'view-' + id, name: id }],
+  }] })
+  const merged = mergeWorkspace(base, additions('local'), additions('cloud'))
+  assert.equal(merged.conflict, false)
+  assert.deepEqual(merged.document.databases[0].templates.map(t => t.id), ['template-cloud','template-local'])
+  assert.deepEqual(merged.document.databases[0].views.map(v => v.id), ['view-cloud','view-local'])
+})
+
+test('a queued draft with a conflict still syncs its independent additions', () => {
+  const base = workspace(page('x',[block('b','before')]))
+  const current = workspace(page('x',[block('b','committed')]),page('another'))
+  const draft = workspace(page('x',[block('b','alternative')]),page('sibling-only'))
+  const result = reconcileQueuedDrafts(current,[{ at:'first',data:draft,queued:{id:'sibling',base} }])
+  assert.deepEqual(result.data.pages.map(p=>p.id),['x','another','sibling-only'])
+  assert.equal(result.data.pages[0].blocks[0].content,'committed')
+  assert.deepEqual(result.conflicts,[draft])
+})
+test('queued drafts without a known ancestor merge only their separate pages and keep their recovery copy', () => {
+  const current = workspace(page('x',[block('b','committed')]))
+  const draft = workspace(page('x',[block('b','cannot prove older')]),page('separate'))
+  const result = reconcileQueuedDrafts(current,[{ at:'first',data:draft,queued:{id:'sibling-legacy'} }])
+  assert.deepEqual(result.data.pages.map(p=>p.id),['x','separate'])
+  assert.equal(result.data.pages[0].blocks[0].content,'committed')
+  assert.deepEqual(result.conflicts,[draft])
 })

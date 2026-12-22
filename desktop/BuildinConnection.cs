@@ -17,11 +17,13 @@ internal sealed class BuildinConnection
 {
     private const string Server = "https://mcp.buildin.ai/message";
     private const string Origin = "https://api.buildin.ai";
+    private const int AttachmentLimit = 8 * 1024 * 1024;
+    private static readonly HttpClient mediaHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
     private static readonly HashSet<string> ReadTools = new HashSet<string> {
         "buildin_get_space", "buildin_list_workspace_directory", "buildin_list_pages",
         "buildin_list_team_pages", "buildin_list_share_pages", "buildin_list_private_pages", "buildin_search",
         "buildin_get_page", "buildin_get_page_property", "buildin_get_block_children", "buildin_get_database",
-        "buildin_query_database", "buildin_list_database_views", "buildin_get_download_url",
+        "buildin_query_database", "buildin_list_database_views", "buildin_get_database_view", "buildin_get_download_url",
         "buildin_get_mind_map"
     };
     private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
@@ -55,9 +57,111 @@ internal sealed class BuildinConnection
                 await Rpc("notifications/initialized", new {}, true);
                 return await DiscoverSource();
             }
+            if (action == "inlife_read_buildin_attachment") return await ReadAttachment(args ?? new Dictionary<string, object>());
             return await Tool(action, args ?? new Dictionary<string, object>());
         }
         finally { gate.Release(); }
+    }
+
+    private async Task<object> ReadAttachment(Dictionary<string, object> args)
+    {
+        Guid id;
+        var blockId = Text(args, "block_id");
+        var pageId = Text(args, "page_id");
+        var propertyId = Text(args, "property_id");
+        var key = Text(args, "oss_name");
+        if (String.IsNullOrEmpty(key) || key.Length > 1024 ||
+            !key.StartsWith("s3/", StringComparison.Ordinal) || key.Contains("://"))
+            throw new InvalidDataException("Некорректная ссылка на вложение Buildin.");
+
+        object file;
+        if (pageId == null && propertyId == null && Guid.TryParseExact(blockId, "D", out id))
+        {
+            var data = AsObject(await Tool("buildin_get_download_url", new Dictionary<string, object>
+            {
+                { "block_id", id.ToString("D") }, { "oss_name", key }
+            }));
+            if (!data.TryGetValue("file", out file)) throw new BuildinReadException("buildin_get_download_url", 404);
+        }
+        else if (blockId == null && Guid.TryParseExact(pageId, "D", out id) &&
+            !String.IsNullOrEmpty(propertyId) && propertyId.Length <= 256 && !propertyId.Any(Char.IsControl))
+        {
+            file = await ReadRecordAttachment(id, propertyId, key);
+            if (file == null) throw new BuildinReadException("buildin_get_page_property", 404);
+        }
+        else throw new InvalidDataException("Некорректная ссылка на вложение Buildin.");
+
+        Uri address;
+        if (!Uri.TryCreate(Text(AsObject(file), "url"), UriKind.Absolute, out address) ||
+            address.Scheme != Uri.UriSchemeHttps || !address.IsDefaultPort || address.UserInfo.Length != 0 ||
+            !String.Equals(address.IdnHost, "cdn2.buildin.ai", StringComparison.OrdinalIgnoreCase) ||
+            !address.AbsolutePath.StartsWith("/s3/", StringComparison.Ordinal))
+            throw new BuildinReadException("Buildin не предоставил безопасный адрес вложения.", 404);
+
+        try
+        {
+            using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25)))
+            using (var response = await mediaHttp.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, deadline.Token))
+            {
+                if (!response.IsSuccessStatusCode)
+                    throw new BuildinReadException("buildin_get_download_url", response.StatusCode == HttpStatusCode.Unauthorized ? 403 : (int)response.StatusCode);
+                if (response.Content.Headers.ContentLength > AttachmentLimit)
+                    throw new BuildinReadException("Вложение Buildin больше 8 МБ.", 413);
+                using (var input = await response.Content.ReadAsStreamAsync())
+                using (var bytes = new MemoryStream())
+                {
+                    var buffer = new byte[64 * 1024];
+                    int read;
+                    while ((read = await input.ReadAsync(buffer, 0, buffer.Length, deadline.Token)) != 0)
+                    {
+                        if (bytes.Length + read > AttachmentLimit)
+                            throw new BuildinReadException("Вложение Buildin больше 8 МБ.", 413);
+                        bytes.Write(buffer, 0, read);
+                    }
+                    var contentType = response.Content.Headers.ContentType;
+                    return new { base64 = Convert.ToBase64String(bytes.ToArray()), mime = contentType == null
+                        ? "application/octet-stream" : contentType.MediaType };
+                }
+            }
+        }
+        catch (HttpRequestException) { throw new BuildinReadException("Не удалось загрузить вложение Buildin.", 503); }
+        catch (OperationCanceledException) { throw new BuildinReadException("Buildin не успел отдать вложение.", 408); }
+    }
+
+    private async Task<object> ReadRecordAttachment(Guid pageId, string propertyId, string key)
+    {
+        var parameters = new Dictionary<string, object> { { "page_id", pageId.ToString("D") },
+            { "property_id", propertyId }, { "page_size", 100 } };
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        for (var page = 0; page < 8; page++)
+        {
+            var response = AsObject(await Tool("buildin_get_page_property", parameters));
+            string next;
+            var file = FindPropertyAttachment(response, key, out next);
+            if (file != null) return file;
+            if (String.IsNullOrEmpty(next) || !used.Add(next)) break;
+            parameters["start_cursor"] = next;
+        }
+        return null;
+    }
+
+    internal static object FindPropertyAttachment(Dictionary<string, object> response, string key, out string cursor)
+    {
+        cursor = null;
+        object items;
+        var type = Text(response, "type");
+        if (!String.IsNullOrEmpty(type) && type != "files") return null;
+        if (!response.TryGetValue("files", out items))
+        {
+            object property, more;
+            if (Text(response, "object") != "list" || !response.TryGetValue("property_item", out property) ||
+                !(property is Dictionary<string, object>) || Text((Dictionary<string, object>)property, "type") != "files" || !response.TryGetValue("results", out items)) return null;
+            if (response.TryGetValue("has_more", out more) && more is bool && (bool)more)
+                cursor = Text(response, "next_cursor");
+        }
+        return (items as System.Collections.IEnumerable ?? new object[0]).OfType<Dictionary<string, object>>().Where(item => Text(item, "type") == "file")
+            .Select(item => { object value; return item.TryGetValue("file", out value) ? value as Dictionary<string, object> : null; })
+            .FirstOrDefault(candidate => candidate != null && Text(candidate, "oss_name") == key);
     }
 
     internal async Task<object> DiscoverSource()

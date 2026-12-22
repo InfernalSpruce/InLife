@@ -23,9 +23,27 @@ internal sealed class InLifeWindow : Form
 #else
     private static readonly bool Preview = false;
 #endif
+    private static readonly string ProfileRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InLife");
+    private static readonly bool UseMainProfile = Preview && Offline &&
+        String.Equals(Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar),
+            Path.Combine(ProfileRoot, "Updates", "Current Vesrion"), StringComparison.OrdinalIgnoreCase) &&
+        File.Exists(Path.Combine(ProfileRoot, "PreviewUseMainProfile.enabled"));
+
+    private static bool AnotherInLifeIsRunning()
+    {
+        using (var own = Process.GetCurrentProcess())
+        {
+            foreach (var other in Process.GetProcessesByName(own.ProcessName))
+                using (other)
+                    try { if (other.Id != own.Id && other.SessionId == own.SessionId && !other.HasExited) return true; }
+                    catch (InvalidOperationException) { }
+        }
+        return false;
+    }
     private static readonly HttpClient updates = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
     private static readonly Regex EntryAsset = new Regex("/assets/index-[A-Za-z0-9_-]+[.]js");
     private readonly Timer timer = new Timer { Interval = 120000 };
+    private readonly Timer smokeDeadline = new Timer { Interval = 18000 };
     private readonly Button refresh = new Button { Dock = DockStyle.Top, Height = 39, Visible = false,
         FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(224, 238, 255), ForeColor = Color.FromArgb(19, 61, 110),
         Text = "↓  Доступно обновление InLife  ·  Перезагрузить" };
@@ -60,7 +78,15 @@ internal sealed class InLifeWindow : Form
         if (args.Length == 1 && args[0] == "--check-preview") return Preview && Offline ? 0 : 2;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        if (args.Length == 2 && args[0] == "--check-preview-profile")
+            return Preview && args[1] == (UseMainProfile ? "main" : "isolated") ? 0 : 2;
         var smoke = args.Length == 1 && args[0] == "--smoke";
+        if (!smoke && UseMainProfile && AnotherInLifeIsRunning())
+        {
+            MessageBox.Show("Закройте обычный InLife, затем снова запустите тестовую сборку. Они используют один профиль.",
+                "InLife", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return 5;
+        }
         if (!smoke && Offline && !Preview && PortableUpdate.LaunchCurrent()) return 0;
         using (var app = new InLifeWindow(smoke))
             Application.Run(app);
@@ -82,6 +108,8 @@ internal sealed class InLifeWindow : Form
             Opacity = 0;
             ShowInTaskbar = false;
             Environment.ExitCode = 3;
+            smokeDeadline.Tick += delegate { Close(); };
+            smokeDeadline.Start();
         }
         Text = Preview ? "InLife (Local Preview)" : "InLife";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -106,13 +134,15 @@ internal sealed class InLifeWindow : Form
         startup.BringToFront();
         refresh.Click += delegate { web.CoreWebView2.Reload(); };
         timer.Tick += async delegate { await CheckForUpdates(); };
-        FormClosed += delegate { timer.Dispose(); startupMotion.Dispose(); };
+        FormClosed += delegate { timer.Dispose(); startupMotion.Dispose(); smokeDeadline.Dispose(); };
         Shown += async delegate
         {
             try
             {
-                var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InLife", smoke ? "SmokeWebView2" : Preview ? "AuditPreviewWebView2" : "WebView2");
-                var environment = await CoreWebView2Environment.CreateAsync(null, profile);
+                var shared = !smoke && UseMainProfile;
+                var profile = Path.Combine(ProfileRoot, smoke ? "SmokeWebView2" : Preview && !shared ? "AuditPreviewWebView2" : "WebView2");
+                var options = shared ? new CoreWebView2EnvironmentOptions { ExclusiveUserDataFolderAccess = true } : null;
+                var environment = await CoreWebView2Environment.CreateAsync(null, profile, options);
                 if (IsDisposed) return;
                 await web.EnsureCoreWebView2Async(environment);
                 if (IsDisposed) return;
@@ -164,24 +194,28 @@ internal sealed class InLifeWindow : Form
                     }
                     if (smoke)
                     {
-                        Console.Error.WriteLine("WebView navigation: " + e.IsSuccess + " " + e.WebErrorStatus);
-                        for (var attempt = 0; e.IsSuccess && attempt < 50 && !IsDisposed; attempt++)
+                        try
                         {
-                            var ready = await web.CoreWebView2.ExecuteScriptAsync("!!document.querySelector('.sync-button')");
-                            if (ready == "true")
+                            Console.Error.WriteLine("WebView navigation: " + e.IsSuccess + " " + e.WebErrorStatus);
+                            for (var attempt = 0; e.IsSuccess && attempt < 50 && !IsDisposed; attempt++)
                             {
-                                if (Offline)
+                                var ready = await web.CoreWebView2.ExecuteScriptAsync("!!document.querySelector('.sync-button')");
+                                if (ready == "true")
                                 {
-                                    await web.CoreWebView2.ExecuteScriptAsync("document.querySelector('.sync-button').click()");
-                                    await System.Threading.Tasks.Task.Delay(300);
-                                    ready = await web.CoreWebView2.ExecuteScriptAsync("!!document.querySelector('dialog[open]')");
+                                    if (Offline)
+                                    {
+                                        await web.CoreWebView2.ExecuteScriptAsync("document.querySelector('.sync-button').click()");
+                                        await System.Threading.Tasks.Task.Delay(300);
+                                        ready = await web.CoreWebView2.ExecuteScriptAsync("!!document.querySelector('dialog[open]')");
+                                    }
+                                    if (ready == "true") Environment.ExitCode = 0;
+                                    break;
                                 }
-                                if (ready == "true") Environment.ExitCode = 0;
-                                break;
+                                await System.Threading.Tasks.Task.Delay(160);
                             }
-                            await System.Threading.Tasks.Task.Delay(160);
                         }
-                        Close();
+                        catch (Exception error) { Console.Error.WriteLine(error); }
+                        finally { if (!IsDisposed) Close(); }
                     }
                 };
                 web.CoreWebView2.Navigate(Offline ? new Uri(Home, "index.html").AbsoluteUri : Home.AbsoluteUri);

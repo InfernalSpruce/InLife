@@ -1,8 +1,40 @@
 import { standaloneEmoji } from './emoji'
 import { HOME_ID, type Page, type Workspace } from './model'
-import { blockPlacements, type NoteBlock } from './editorSchema'
+import { blockPlacements, editorSchema, type NoteBlock } from './editorSchema'
 
-function preparePage(page: Page, databaseIds: Set<string>, pagesById: ReadonlyMap<string, Page>): Page {
+export function identifyImportedBlocks(pageId: string, blocks: NoteBlock[]) {
+  const used = new Set<string>()
+  let missing = false
+  function scan(items: NoteBlock[]) {
+    for (const block of items) {
+      if (block.id) used.add(block.id)
+      else missing = true
+      if (block.children?.length) scan(block.children)
+    }
+  }
+  scan(blocks)
+  if (!missing) return blocks
+  function identify(items: NoteBlock[], path: string): NoteBlock[] {
+    let modified = false
+    const next = items.map((block, index) => {
+      const prefix = path + '-' + index
+      const children = block.children?.length ? identify(block.children, prefix) : block.children
+      let id = block.id
+      if (!id) {
+        id = prefix
+        for (let suffix = 2; used.has(id); suffix++) id = prefix + '-' + suffix
+        used.add(id)
+      }
+      if (id === block.id && children === block.children) return block
+      modified = true
+      return { ...block, id, children }
+    })
+    return modified ? next : items
+  }
+  return identify(blocks, 'block-' + pageId)
+}
+
+export function prepareWorkspacePage(page: Page, databaseIds: Set<string>, pagesById: ReadonlyMap<string, Page>, legacyLinkRows = false): Page {
   const imported = page.id.startsWith('buildin-')
   let icon = page.icon
   let cover = page.cover
@@ -67,7 +99,10 @@ function preparePage(page: Page, databaseIds: Set<string>, pagesById: ReadonlyMa
         const only = parts.length === 1 ? parts[0] : undefined
         if (typeof only === 'object' && only?.type === 'listvaPageLink' && only.props?.pageId && Array.isArray(only.content)) {
           const destination = pagesById.get(only.props.pageId)
-          if (destination) {
+          const styled = only.content.some(part => Object.keys(part.styles ?? {}).length)
+            || Object.entries(block.props ?? {}).some(([key, value]) => value !== undefined
+              && value !== (editorSchema.blockSchema.paragraph.propSchema as Record<string, { default: unknown }>)[key]?.default)
+          if (destination && (legacyLinkRows || !styled)) {
             const text = only.content.map(part => part.text).join('').trim()
             changed = true
             return { id: block.id, type: 'listvaSubpage' as const,
@@ -94,7 +129,7 @@ function preparePage(page: Page, databaseIds: Set<string>, pagesById: ReadonlyMa
   }
   const normalized = visit(blocks)
   modified ||= normalized !== blocks
-  blocks = normalized
+  blocks = imported && normalized !== blocks ? identifyImportedBlocks(page.id, normalized) : normalized
   const existing = blockPlacements(blocks).databases
   const missing = page.databaseIds.filter(id => databaseIds.has(id) && !existing.has(id))
   if (missing.length) {
@@ -115,7 +150,7 @@ export function prepareWorkspaceBlocks(workspace: Workspace): Workspace {
   const pages = workspace.pages.map(page => {
     const existing = retireHome && page.id === HOME_ID ? { ...page, trashed: true, favorite: false }
       : retireHome && page.parentId === HOME_ID ? { ...page, parentId: null } : page
-    const prepared = preparePage(existing, databaseIds, pagesById)
+    const prepared = prepareWorkspacePage(existing, databaseIds, pagesById)
     changed ||= page !== prepared
     return prepared
   })

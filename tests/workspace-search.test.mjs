@@ -20,6 +20,11 @@ test('search finds the live rollup in record fields instead of its outdated Buil
   assert.deepEqual(searchWorkspace(pages, [reports, expenses], '99777', 'records'), [])
   assert.deepEqual(searchWorkspace(pages, [reports, expenses], '48123', 'titles'), [])
   assert.deepEqual(searchWorkspace(pages, [reports, expenses], '2026-04-09', 'records').map(hit => hit.page.id), ['report'])
+  const reportsOnly = [pages[0]]
+  const databases = [reports, expenses]
+  assert.deepEqual(searchWorkspace(reportsOnly, databases, '99777', 'records').map(hit => hit.page.id), ['report'])
+  assert.deepEqual(searchWorkspace(reportsOnly, databases, '99777', 'records', new Set(['expense'])), [])
+  assert.deepEqual(searchWorkspace(reportsOnly, databases, '0', 'records', new Set(['expense'])).map(hit => hit.page.id), ['report'])
 })
 
 test('search highlights original Unicode text at the correct offset', async () => {
@@ -73,4 +78,38 @@ test('title-only search keeps the database breadcrumb without reading record pro
   assert.equal(reads, 0)
   assert.equal(searchWorkspace(pages, databases, 'Дизайн', 'records').length, 1)
   assert.ok(reads > 0)
+})
+
+test('record search includes explicit checkbox values but does not index absent cells', async () => {
+  const bundle = await rolldown({ input: './src/workspaceSearch.ts' })
+  const { output } = await bundle.generate({ format: 'es' })
+  await bundle.close()
+  const { searchWorkspace } = await import('data:text/javascript;base64,' + Buffer.from(output[0].code).toString('base64'))
+  const pages = ['checked', 'unchecked', 'unset'].map(id => ({ id, title: id, blocks: [], parentId: null, databaseIds: [] }))
+  const db = { id: 'notes', name: 'Задачи', fields: [{ id: 'confirmed', name: 'Подтверждено', kind: 'checkbox' }],
+    rows: [
+      { id: 'yes', pageId: 'checked', cells: { confirmed: true } },
+      { id: 'no', pageId: 'unchecked', cells: { confirmed: false } },
+      { id: 'empty', pageId: 'unset', cells: {} },
+    ] }
+  assert.deepEqual(searchWorkspace(pages, [db], 'Подтверждено да', 'records').map(hit => hit.page.id), ['checked'])
+  assert.deepEqual(searchWorkspace(pages, [db], 'Подтверждено нет', 'records').map(hit => hit.page.id), ['unchecked'])
+  assert.deepEqual(searchWorkspace(pages, [db], 'Подтверждено', 'records').map(hit => hit.page.id), ['checked', 'unchecked'])
+})
+
+test('workspace record search recognizes displayed dates and numbers as well as storage values', async () => {
+  const bundle = await rolldown({ input: './src/workspaceSearch.ts' })
+  const { output } = await bundle.generate({ format: 'es' })
+  await bundle.close()
+  const { searchWorkspace } = await import('data:text/javascript;base64,' + Buffer.from(output[0].code).toString('base64'))
+  const page = { id: 'notes', title: 'Покупка', parentId: null, databaseIds: [], blocks: [] }
+  const database = { id: 'db', name: 'Покупки', fields: [
+    { id: 'period', name: 'Период', kind: 'date', showTime: false },
+    { id: 'amount', name: 'Сумма', kind: 'number', numberFormat: 'RUB' },
+  ], rows: [{ id: 'row', pageId: page.id, cells: { period: '2026-04-09T12:30:00+03:00|2026-04-11', amount: 48123.5 } }] }
+  for (const [query, match] of [['09.04.2026', '09.04.2026'], ['11.04.2026', '11.04.2026'], ['48 123,5', '48 123,5'], ['2026-04-09', '2026-04-09']]) {
+    const [hit] = searchWorkspace([page], [database], query, 'records')
+    assert.equal(hit?.page.id, 'notes', query)
+    assert.equal(hit.snippet.match, match)
+  }
 })

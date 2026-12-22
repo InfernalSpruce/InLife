@@ -1,3 +1,5 @@
+export const SELECTED_BUILDIN_PAGES = 'buildin-selected-pages'
+
 export function buildinId(value: unknown) {
   if (typeof value !== 'string') return
   const id = value.toLowerCase()

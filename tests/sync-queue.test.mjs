@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { workspaceUnloadGuard } from '../src/workspaceUnload.ts'
 import { rolldown } from 'rolldown'
 import { changeSyncQueue, readSyncQueue } from '../src/syncQueue.ts'
 import { afterRejectedSyncWrite, backgroundPollMs, nextSyncAt } from '../src/syncSchedule.ts'
@@ -20,9 +21,10 @@ test('draft queue persists independently for each account and clears only comple
   assert.deepEqual(readSyncQueue(storage, 'other-owner'), ['main'])
 })
 
-test('a saved draft is discoverable after restart without a localStorage notification', async t => {
+test('the durable draft queue preserves distinct windows and does not depend on localStorage', async t => {
   const values = new Map()
   let failNextMarker = false
+  let failRecovery = false
   globalThis.IDBKeyRange = { bound: (lo, hi) => ({ lo, hi }) }
   globalThis.indexedDB = { open: () => {
     const request = { result: { transaction(_store, mode) {
@@ -35,9 +37,18 @@ test('a saved draft is discoverable after restart without a localStorage notific
               failNextMarker = false
               throw new Error('test disk failure')
             }
+            if (failRecovery && key.endsWith(':history')) {
+              failRecovery = false
+              throw new Error('test recovery failure')
+            }
             writes.push(() => values.set(key, structuredClone(value)))
           },
           delete(key) { writes.push(() => values.delete(key)) },
+          get(key) {
+            const query = { result: undefined }
+            reads.push(() => { query.result = values.get(key); query.onsuccess() })
+            return query
+          },
           getAllKeys({ lo, hi }) {
             const query = { result: [] }
             reads.push(() => {
@@ -49,9 +60,12 @@ test('a saved draft is discoverable after restart without a localStorage notific
         }),
       }
       queueMicrotask(() => {
+        for (const read of reads) {
+          if (transaction.aborted) break
+          read()
+        }
         if (transaction.aborted) { transaction.onabort?.(); return }
         if (mode === 'readwrite') for (const apply of writes) apply()
-        for (const read of reads) read()
         transaction.oncomplete?.()
       })
       return transaction
@@ -86,6 +100,41 @@ test('a saved draft is discoverable after restart without a localStorage notific
   await writeWorkspaceSnapshot('owner:' + first, { ...snapshot, dirty: false }, { scope: 'owner', spaceId: first })
   assert.deepEqual(await readPendingSyncSpaces('owner'), [])
   assert.deepEqual(await readPendingSyncSpaces('other'), ['main'])
+
+  const recoveryKey = 'owner:conflict-backup:history'
+  const write = (title, writer, knownWriteId) => writeWorkspaceSnapshot('owner', {
+    ...snapshot, cloudBase: snapshot.data, data: { ...snapshot.data, pages: [{ id: 'one', title }] },
+  }, { scope: 'owner', spaceId: 'main', recovery: { writer, knownWriteId, key: recoveryKey } })
+  await write('First offline edit', 'tab-a')
+  await write('Second offline edit', 'tab-a')
+  assert.equal(values.has(recoveryKey), false, 'a tab does not preserve every keystroke as a conflict')
+  const beforeReadOnly = values.get('owner')
+  await writeWorkspaceSnapshot('owner', { ...snapshot, dirty: false }, { scope: 'owner', spaceId: 'main',
+    recovery: { writer: 'read-only-tab', key: recoveryKey } })
+  assert.equal(values.get('owner'), beforeReadOnly, 'another tab refreshing its clean copy cannot remove the newest offline draft')
+  assert.deepEqual(await readPendingSyncSpaces('owner'), ['main'])
+  assert.equal(values.has(recoveryKey), false, 'the draft still belongs in the automatic upload queue, not in manual recovery')
+  await write('Continues after reopening', 'tab-b', values.get('owner').localWriteId)
+  assert.equal(values.has(recoveryKey), false, 'reopening a known draft is not a conflicting change')
+  const collidingDraftId = values.get('owner').localWriteId
+  failRecovery = true
+  await assert.rejects(write('Write from a separate tab', 'tab-a'), /test recovery failure/)
+  assert.equal(values.get('owner').data.pages[0].title, 'Continues after reopening', 'the other unfinished draft cannot be overwritten if recovery fails')
+  await write('Write from a separate tab', 'tab-a')
+  assert.equal(values.get('owner').data.pages[0].title, 'Write from a separate tab')
+  assert.equal(values.get(recoveryKey)[0].data.pages[0].title, 'Continues after reopening')
+  assert.deepEqual(values.get(recoveryKey)[0].queued, { id: collidingDraftId, base: snapshot.data })
+  assert.deepEqual(await readPendingSyncSpaces('owner'), ['main'])
+  const noBaseKey = 'legacy:conflict-backup:history'
+  const legacyWrite = (title, writer) => writeWorkspaceSnapshot('legacy', {
+    ...snapshot, cloudBase: undefined, data: { ...snapshot.data, pages: [{ id:'one',title }] },
+  }, { scope:'legacy',spaceId:'main',recovery:{ writer,key:noBaseKey } })
+  await legacyWrite('First unknown baseline','older-tab')
+  const legacyDraftId = values.get('legacy').localWriteId
+  await legacyWrite('Second unknown baseline','newer-tab')
+  assert.equal(values.get(noBaseKey)[0].queued.id,legacyDraftId)
+  assert.equal(values.get(noBaseKey)[0].queued.base,undefined)
+  assert.deepEqual(await readPendingSyncSpaces('legacy'),['main'])
 })
 
 test('background checks continue, reconnect can flush dirty changes, and retries respect backoff', () => {
@@ -115,4 +164,29 @@ test('a refused write does not immediately retry an unchanged or older cloud rev
   assert.equal(afterRejectedSyncWrite(attempted, { revision: 6 }, false), 'retry')
   assert.equal(afterRejectedSyncWrite(attempted, { revision: 7 }, false), 'merge')
   assert.equal(afterRejectedSyncWrite({ revision: null }, { revision: 1 }, true), 'merge')
+})
+
+test('leaving is guarded only while the newest local write is pending or failed', async () => {
+  const events = new EventTarget()
+  const guard = workspaceUnloadGuard(events)
+  const canLeave = () => events.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+  assert.equal(canLeave(), true)
+  const first = Promise.withResolvers()
+  const latest = Promise.withResolvers()
+  guard.watch(first.promise)
+  guard.watch(latest.promise)
+  assert.equal(canLeave(), false)
+  first.resolve(true)
+  await first.promise
+  assert.equal(canLeave(), false, 'a successful older write does not clear a newer draft')
+  latest.resolve(false)
+  await latest.promise
+  assert.equal(canLeave(), false, 'a failed write must remain guarded')
+  const retry = Promise.resolve(true)
+  guard.watch(retry)
+  await retry
+  assert.equal(canLeave(), true)
+  guard.watch(Promise.resolve(false))
+  guard.clear()
+  assert.equal(canLeave(), true)
 })

@@ -8,20 +8,21 @@ import { BulkRecordEditor } from './BulkRecordEditor'
 import { canBatchEdit, makeRecordBatch, type RecordBatch } from './recordBatch'
 import { RecordActions, type RecordAction } from './RecordActions'
 import { ComputedCell, FilesCell, NumberCell, RelationCell } from './FieldCells'
-import { computedKinds, fieldDisplayValue, recordFieldValue, type FieldContext } from './fieldValues'
+import { computedKinds, fieldDisplayValue, formattedNumber, recordFieldValue, type FieldContext } from './fieldValues'
+import { normalizeSearch } from './workspaceSearch'
 import { NewField, type FieldAction } from './NewField'
 import { GroupLabel } from './GroupLabel'
 import { boardGroups } from './boardGroups'
 import { ChoiceCell, DateCell, type OptionActions } from './CellPickers'
 import { BoardGroupSettings } from './BoardGroupSettings'
 import { DatabaseFields } from './DatabaseFields'
-import { operatorsFor, compareCells, filterPlan, filterRules, matchesFilter, matchesFilterPlan, sortRules } from './databaseRules'
+import { operatorsFor, compareCells, filterPlan, filterRules, matchesFilter, matchesFilterPlan, ruleFieldKind, sortRules } from './databaseRules'
 import { FilterRules, SortRules } from './ViewRules'
 import { ResizeGrip } from './ResizeGrip'
 import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ChevronRight, ExternalLink, SlidersHorizontal, Plus, Search, Table2, X } from 'lucide-react'
 import { DateCalendar, RecordList, StatusBoard } from './DatabaseLayouts'
-import { DEFAULT_TABLE_VIEW, fieldFallback, isChoice, dateEndValue, dateInputValue, optionColor, statusOptions, titleOf, type Cell, type ColumnCalculation, type Database, type Field, type FieldKind, type Page, type Row, type TableView, type ViewLayout, type RecordTemplate } from './model'
+import { DEFAULT_TABLE_VIEW, fieldFallback, isChoice, dateCellText, dateEndValue, dateInputValue, optionColor, statusOptions, titleOf, type Cell, type ColumnCalculation, type Database, type Field, type FieldKind, type Page, type Row, type TableView, type ViewLayout, type RecordTemplate } from './model'
 
 import { itemIcon } from './IconPicker'
 import { ViewTabs } from './ViewTabs'
@@ -60,6 +61,7 @@ type Props = {
   exportMode?: 'current' | 'full'
   databases: Database[]
   pages: Map<string, Page>
+  hiddenPageIds?: ReadonlySet<string>
   openPage: (id: string, mode: TableView['openMode'], hiddenFields: string[]) => void
   rename: (name: string) => void
   updateViews: (update: (views?: TableView[]) => TableView[]) => void
@@ -89,7 +91,7 @@ type Props = {
   commitBatch?: (batch: RecordBatch, undo?: boolean) => RecordBatch['changes']
 }
 
-export function DatabaseTable({ database, exportMode, databases, pages, openPage: navigate, rename, updateViews, viewId, selectView, copyView, canCopyView, allowCsv = true, changeTemplates, templateTheme = 'light', scope, addRow, renameRow, updateTitleIcon, updateTitleName, addField, deleteField, recordAction, trashRecords, duplicateRecords, allowsRecordAction, updateField, removeOption, optionActions, updateCell, moveRow, commitBatch }: Props) {
+export function DatabaseTable({ database, exportMode, databases, pages, hiddenPageIds, openPage: navigate, rename, updateViews, viewId, selectView, copyView, canCopyView, allowCsv = true, changeTemplates, templateTheme = 'light', scope, addRow, renameRow, updateTitleIcon, updateTitleName, addField, deleteField, recordAction, trashRecords, duplicateRecords, allowsRecordAction, updateField, removeOption, optionActions, updateCell, moveRow, commitBatch }: Props) {
   const [settings, setSettings] = useState(false)
   const [settingsTab, setSettingsTab] = useState<'view' | 'filter' | 'fields'>('view')
   const [settingsField, setSettingsField] = useState<string>()
@@ -133,9 +135,11 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
     boardSubgroup: savedView.boardSubgroup && { ...savedView.boardSubgroup, hiddenKeys: [] },
   } : savedView
   const defaultTemplate = changeTemplates ? database.templates?.find(template => template.id === database.defaultTemplateId) : undefined
+  const [calendarReveal, setCalendarReveal] = useState<{view: string; page: string}>()
   function createRow(cells?: Record<string, Cell>, template = defaultTemplate, parentRowId?: string, afterRowId?: string) {
     const id = addRow(cells, undefined, template, parentRowId, afterRowId)
     if (view.layout === 'table' || !view.layout) setDraftPage(id)
+    if (view.layout === 'calendar') setCalendarReveal({ view: view.id, page: id })
     return id
   }
 
@@ -259,7 +263,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
       updateView({ sort: undefined, sortsEnabled: true, sorts: [{ id: crypto.randomUUID(), fieldId: id, direction: action }, ...sorts.filter(rule => rule.fieldId !== id)] })
     } else if (action === 'filter') {
       if (!filters.some(rule => rule.fieldId === id)) updateView({ filter: undefined, filtersEnabled: true,
-        filters: [...filters, { id: crypto.randomUUID(), fieldId: id, operator: operatorsFor(draft.kind)[0], value: '' }] })
+        filters: [...filters, { id: crypto.randomUUID(), fieldId: id, operator: operatorsFor(ruleFieldKind(database.fields.find(field => field.id === id)) ?? draft.kind)[0], value: '' }] })
       setNewView(false); setSettingsTab('filter'); setSettings(true)
     } else if (action === 'hide') updateView({ hiddenFieldIds: [...new Set([...(view.hiddenFieldIds ?? []), id])] })
     else if (action === 'pin') updateView({ pinnedFieldIds: pinned.includes(id) ? pinned.filter(fieldId => fieldId !== id) : [...pinned, id] })
@@ -275,7 +279,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
   const filters = useMemo(() => filterRules(view), [view.filters, view.filter])
   const sorts = useMemo(() => sortRules(view), [view.sorts, view.sort])
   const fieldsById = useMemo(() => new Map(database.fields.map(field => [field.id, field])), [database.fields])
-  const kindOf = (id: string) => id === 'title' ? 'text' as const : fieldsById.get(id)?.kind
+  const kindOf = (id: string) => id === 'title' ? 'text' as const : ruleFieldKind(fieldsById.get(id))
   const groups = view.filterGroups
   const containsRelativeDate = useMemo(() => {
     const relative = (rule: { operator: string }) => rule.operator === 'relative-date'
@@ -283,17 +287,17 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
   }, [filters, groups])
   const today = useLocalDay(layout === 'calendar' || containsRelativeDate)
   const activeFilters = useMemo(() => exportMode === 'full' || view.filtersEnabled === false ? { rules: [], groups: [] }
-    : filterPlan(filters, groups ?? [], id => id === 'title' ? 'text' : fieldsById.get(id)?.kind, today),
+    : filterPlan(filters, groups ?? [], id => id === 'title' ? 'text' : ruleFieldKind(fieldsById.get(id)), today),
   [exportMode, view.filtersEnabled, filters, groups, fieldsById, today])
   const filterCount = activeFilters.rules.length + activeFilters.groups.reduce((count, group) => count + group.rules.length, 0)
   const activeSorts = useMemo(() => view.sortsEnabled === false ? []
     : sorts.filter(rule => rule.fieldId === 'title' || fieldsById.has(rule.fieldId)), [view.sortsEnabled, sorts, fieldsById])
   const sortByField = new Map(activeSorts.map((rule, index) => [rule.fieldId, { direction: rule.direction, priority: index + 1 }]))
   const context = (row: Row): FieldContext => ({
-    row, page: pages.get(row.pageId), fields: database.fields, databases, pages, scope, open: () => openPage(row.pageId),
+    row, page: pages.get(row.pageId), fields: database.fields, databases, pages, hiddenPageIds, scope, open: () => openPage(row.pageId),
   })
   const availableRows = useMemo(() => database.rows.filter(row => pages.has(row.pageId)), [database.rows, pages])
-  const needle = query.trim() ? deferredQuery.trim().toLocaleLowerCase('ru') : ''
+  const needle = query.trim() ? normalizeSearch(deferredQuery).trim().replace(/\s+/gu, ' ') : ''
   const rows = useMemo(() => {
     if (!needle && !filterCount && !activeSorts.length) return availableRows
     const title = (row: Row) => titleOf(pages.get(row.pageId))
@@ -302,13 +306,24 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
       const field = fieldsById.get(key)
       if (!field) return
       if (!computedKinds.has(field.kind) && !['files','relation'].includes(field.kind)) return row.cells[key]
-      const context = { row, page: pages.get(row.pageId), fields: database.fields, databases, pages, scope }
+      const context = { row, page: pages.get(row.pageId), fields: database.fields, databases, pages, hiddenPageIds, scope }
       return computedKinds.has(field.kind) ? recordFieldValue(field, context) : fieldDisplayValue(field, context)
     }
-    const includes = (value?: Cell) => value != null && String(value).toLocaleLowerCase('ru').includes(needle)
+    const includes = (value?: Cell) => value != null && normalizeSearch(String(value)).replace(/\s+/gu, ' ').includes(needle)
+    const matchesField = (row: Row, field: Field) => {
+      const value = cell(row, field.id)
+      if (includes(value)) return true
+      if (typeof value === 'boolean') return includes(value ? 'Да' : 'Нет')
+      if (field.kind === 'date' || field.kind === 'rollup' && (field.rollupOperation === 'earliest' || field.rollupOperation === 'latest'))
+        return includes(dateCellText(value, field.showTime, field.dateFormat))
+      if (field.kind === 'number') return includes(formattedNumber(value, field))
+      if (field.kind === 'created-at' || field.kind === 'edited-at')
+        return includes(fieldDisplayValue(field, { row, page: pages.get(row.pageId), fields: database.fields, databases, pages, hiddenPageIds, scope }))
+      return false
+    }
     const result = availableRows.filter(row => {
       if (row.pageId === draftPage) return true
-      if (needle && !includes(title(row)) && !database.fields.some(field => includes(cell(row, field.id)))) return false
+      if (needle && !includes(title(row)) && !database.fields.some(field => matchesField(row, field))) return false
       return matchesFilterPlan(activeFilters, view.filterMode,
         rule => matchesFilter(rule, cell(row, rule.fieldId), kindOf(rule.fieldId) ?? 'text'))
     })
@@ -325,7 +340,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
       }
       return 0
     })
-  }, [availableRows, database.fields, databases, pages, scope, fieldsById, activeFilters, activeSorts, filterCount, draftPage, view.filterMode, needle])
+  }, [availableRows, database.fields, databases, pages, hiddenPageIds, scope, fieldsById, activeFilters, activeSorts, filterCount, draftPage, view.filterMode, needle])
 
   const limit = exportMode === 'full' ? undefined : view.limit
   const limitedRows = useMemo(() => limit ? rows.slice(0, limit) : rows, [limit, rows])
@@ -370,6 +385,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
 
   function selectCalendarDay(day: string) {
     if (exportMode || !dateInputValue(day)) return
+    setCalendarReveal(undefined)
     setCalendarDays(previous => ({ ...previous, [calendarKey]: day }))
     try { localStorage.setItem(calendarKey, day) } catch { /* The current session still keeps the selected day. */ }
   }
@@ -416,16 +432,25 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
       const choice = calculationChoices(field?.kind ?? 'text').find(([key]) => key === mode)
       if (!choice) continue
       const value = calculateColumn(mode, records, row => field
-        ? recordFieldValue(field, { row, page: pages.get(row.pageId), fields: database.fields, databases, pages, scope })
+        ? recordFieldValue(field, { row, page: pages.get(row.pageId), fields: database.fields, databases, pages, hiddenPageIds, scope })
         : pages.get(row.pageId)?.title)
       totals.set(id, { mode, label: choice[1], value })
     }
     return totals
-  }, [layout, calculationSettings, tableGroup, hiddenGroups, limitedRows, allGroups, fieldsById, pages, database.fields, databases, scope])
+  }, [layout, calculationSettings, tableGroup, hiddenGroups, limitedRows, allGroups, fieldsById, pages, hiddenPageIds, database.fields, databases, scope])
   const hasVisibleTotals = columns.some(column => columnTotals.has(column.id))
   const visibleIds = new Set(layout === 'table' ? tableGroups.flatMap(group => group.rows
     .filter(row => !collapsed.has(group.key) || row.pageId === draftPage).map(row => row.pageId)) : [])
-  const selectedIds = [...picked].filter(id => layout === 'table' ? visibleIds.has(id) : pages.has(id))
+  const displayedIds = layout === 'table' ? visibleIds : new Set(displayedRows.map(row => row.pageId))
+  const selectedIds = [...picked].filter(id => displayedIds.has(id))
+  function shownSelection() {
+    if (layout === 'table') return selectedIds
+    const section = selection.section.current
+    const shownIds = new Set([...section?.querySelectorAll<HTMLElement>('[data-export-record]') ?? []]
+      .filter(node => node.getClientRects().length && node.closest('.database') === section)
+      .map(node => node.dataset.exportRecord))
+    return selectedIds.filter(id => shownIds.has(id))
+  }
   const [csvStatus, setCsvStatus] = useState('')
   const [csvBusy, setCsvBusy] = useState(false)
   async function exportRecordPages() {
@@ -582,7 +607,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
         <div className="database-search"><Search size={16} aria-hidden="true" />
           <input ref={searchInput} type="search" aria-label="Поиск по базе" placeholder="Поиск по базе" value={query}
             onChange={event => setQuery(event.target.value)} onKeyDown={event => {
-              if (event.key === 'Escape' && query) { event.preventDefault(); event.stopPropagation(); setQuery('') }
+              if (event.key === 'Escape' && !event.nativeEvent.isComposing && query) { event.preventDefault(); event.stopPropagation(); setQuery('') }
             }} />
           {query && <button className="icon-button database-search-clear" type="button" aria-label="Очистить поиск по базе"
             onClick={() => { setQuery(''); searchInput.current?.focus({ preventScroll: true }) }}><X size={14}/></button>}
@@ -593,10 +618,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
         <div className="record-create">
           <button className="button primary small create-record" aria-label="Новая запись" onClick={() => createRow(calendarCells)}><Plus size={16} aria-hidden="true" /><span><span className="record-prefix">Новая </span>запись</span></button>
           {changeTemplates && !exportMode && <RecordTemplates database={database} pages={pages} scope={scope} theme={templateTheme}
-            change={changeTemplates} create={template => {
-              const id = addRow(calendarCells, undefined, template)
-              if (layout === 'table') setDraftPage(id)
-            }} renderCell={(field, draft, update) => <EditableCell field={field} value={draft.cells[field.id]} update={update}
+            change={changeTemplates} create={template => createRow(calendarCells, template)} renderCell={(field, draft, update) => <EditableCell field={field} value={draft.cells[field.id]} update={update}
               context={context({ id: draft.id, pageId: draft.id, cells: draft.cells })}/>} />}
         </div>
       </div>
@@ -627,7 +649,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
     {layout === 'calendar' && displayField && <DateCalendar key={view.id + displayField.id} rows={displayedRows} pages={pages} showIcons={view.showIcons !== false}
       field={displayField} endFieldId={endFieldId} week={view.calendarSpan === 'week'} hideWeekends={view.calendarHideWeekends} points={view.calendarPoints}
       colorField={view.calendarColorFieldId === '' ? undefined : database.fields.find(field => field.id === view.calendarColorFieldId) ?? database.fields.find(field => isChoice(field.kind))}
-      selectedKey={calendarDay} selectDay={selectCalendarDay} today={today} readOnly={!!exportMode}
+      selectedKey={calendarDay} revealPageId={calendarReveal?.view === view.id && availableRows.some(row => row.pageId === calendarReveal.page) ? calendarReveal.page : undefined} selectDay={selectCalendarDay} today={today} readOnly={!!exportMode}
       setWeek={week => updateView({ calendarSpan: week ? 'week' : 'month' })}
       openPage={openPage} addRow={cells => createRow(cells)} moveRow={moveRow} recordActions={renderRecordActions} />}
     {layout === 'list' && <RecordList rows={displayedRows} pages={pages} showIcons={view.showIcons !== false} openPage={openPage} recordActions={renderRecordActions} />}
@@ -642,20 +664,22 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
       <span role="status">Выбрано: {selectedIds.length}</span>
       {commitBatch && bulkFields.length > 0 && <button ref={bulkButton} className="button secondary small" type="button"
         disabled={!selectedIds.length} onClick={() => {
-          const shownIds = layout === 'table' ? visibleIds : new Set([...selection.section.current?.querySelectorAll<HTMLElement>('[data-export-record]') ?? []]
-            .filter(node => node.getClientRects().length && node.closest('.database') === selection.section.current)
-            .map(node => node.dataset.exportRecord))
-          const targets = selectedIds.filter(id => shownIds.has(id))
+          const targets = shownSelection()
           if (targets.length) setBulkTargets(targets)
           else setPicked(new Set())
         }}>Изменить свойство</button>}
       {allowCsv && layout === 'table' && <button className="button ghost small" type="button" disabled={csvBusy} onClick={() => void exportRows(true)}>Скачать CSV</button>}
       <button className="button ghost small" type="button" disabled={!selectedIds.length} onClick={() => {
-        duplicateRecords(selectedIds)
+        const targets = shownSelection()
+        if (targets.length) duplicateRecords(targets)
         setPicked(new Set())
       }}>Создать копии</button>
       <button className="button ghost small" type="button" onClick={() => { rangeStart.current = undefined; setPicked(new Set()) }}>Снять выделение</button>
-      <button className="button ghost small danger-text" type="button" onClick={() => { trashRecords(selectedIds); setPicked(new Set()) }}>В корзину</button>
+      <button className="button ghost small danger-text" type="button" onClick={() => {
+        const targets = shownSelection()
+        if (targets.length) trashRecords(targets)
+        setPicked(new Set())
+      }}>В корзину</button>
     </div>}
     {bulkTargets && commitBatch && <BulkRecordEditor fields={bulkFields} count={bulkTargets.length} close={closeBulk}
       save={(field, mode, value) => {
@@ -749,7 +773,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, openPage
               onChange={event => renameRow(row.pageId, event.target.value)}
               onBlur={() => setDraftPage('')}
               onKeyDown={event => {
-                if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur()
+                if (!event.nativeEvent.isComposing && (event.key === 'Enter' || event.key === 'Escape')) event.currentTarget.blur()
               }} />
               : <button className="row-link" onClick={event => {
                 window.clearTimeout(rowOpenTimer.current)

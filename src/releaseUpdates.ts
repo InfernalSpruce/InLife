@@ -16,8 +16,10 @@ export async function fetchNewRelease(signal: AbortSignal) {
   if (!remote || !local || release.draft || release.prerelease) return null
   const difference = remote.findIndex((part, index) => part !== local[index])
   if (difference < 0 || remote[difference] < local[difference]) return null
-  const windows = location.hostname === 'inlife.example' && Array.isArray(release.assets) &&
-    release.assets.some((asset: { name?: string }) => asset?.name === 'InLife-Windows-x64.zip')
+  const desktop = !androidVersion && location.hostname === 'inlife.example'
+  const windows = desktop && tag.startsWith('v') && Array.isArray(release.assets) &&
+    release.assets.some((asset: { name?: string; state?: string }) => asset?.name === 'InLife-Windows-x64.zip' && asset.state === 'uploaded')
+  if (desktop && !windows) return null
   const apk = Array.isArray(release.assets) ? release.assets.find((asset: { name?: string; state?: string }) =>
     asset?.name === 'InLife-Android.apk' && asset.state === 'uploaded') : undefined
   const androidDigest = typeof apk?.digest === 'string' ? /^sha256:([a-f0-9]{64})$/.exec(apk.digest)?.[1] : undefined

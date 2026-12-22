@@ -3,7 +3,7 @@ import { useId, useRef, useState, type KeyboardEvent } from 'react'
 import { itemIcon } from './IconPicker'
 import { SettingsSelect } from './SettingsSelect'
 import { ArrowDown, ArrowUp, Check, ChevronDown, GripVertical, Plus, Search, X } from 'lucide-react'
-import { operatorsFor, resolvedOperator } from './databaseRules'
+import { operatorsFor, resolvedOperator, ruleFieldKind } from './databaseRules'
 import { fieldFallback, statusOptions, type Field, type FilterGroup, type FilterMode, type FilterOperator, type FilterRule, type SortRule, type TableView } from './model'
 
 const operatorLabels: Record<FilterOperator, string> = {
@@ -39,7 +39,7 @@ function FilterConditions({ fields, titleName, rules, onChange, groupIndex }: Fi
   return <>
     {rules.map((rule, index) => {
       const field = fields.find(item => item.id === rule.fieldId)
-      const kind = field?.kind ?? 'text'
+      const kind = ruleFieldKind(field) ?? 'text'
       const choices = operatorsFor(kind)
       const operator = resolvedOperator(rule, kind) ?? ''
       const isDate = kind === 'date' || kind === 'created-at' || kind === 'edited-at'
@@ -49,7 +49,7 @@ function FilterConditions({ fields, titleName, rules, onChange, groupIndex }: Fi
         <div className="rule-line">
           <label>Поле<SettingsSelect aria-label="Поле" value={rule.fieldId} onChange={event => {
             const fieldId = event.target.value
-            replace(rule.id, { fieldId, operator: operatorsFor(fields.find(item => item.id === fieldId)?.kind ?? 'text')[0], value: '' })
+            replace(rule.id, { fieldId, operator: operatorsFor(ruleFieldKind(fields.find(item => item.id === fieldId)) ?? 'text')[0], value: '' })
           }}>{fieldOptions({ fields, titleName })}</SettingsSelect></label>
           <button type="button" className="icon-button" aria-label={'Удалить условие ' + (index + 1)}
             onClick={() => onChange(rules.filter(item => item.id !== rule.id))}><X size={15} /></button>

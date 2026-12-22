@@ -1,5 +1,7 @@
+import { shareAttachmentRead } from './attachmentPreview'
 import { createClient } from '@supabase/supabase-js'
 import type { CachedWorkspace, Workspace } from './model'
+import { sameJson } from './workspacePatch'
 import { cloudDeadline, cloudReadTimeout, cloudWriteTimeout, supabaseFetch } from './cloudConnection'
 import { isNativeAndroid, readCloudProject } from './cloudConfiguration'
 import { isSyncSpaceId } from './syncQueue'
@@ -62,23 +64,48 @@ export async function readPendingSyncSpaces(scope: string): Promise<string[]> {
   })
 }
 
-export async function writeWorkspaceSnapshot(key: string, value: CachedWorkspace, pending?: { scope: string; spaceId: string }) {
+export async function writeWorkspaceSnapshot(key: string, value: CachedWorkspace, pending?: {
+  scope: string; spaceId: string; recovery?: { key: string; writer: string; knownWriteId?: string }
+}) {
   if (!pending || !isSyncSpaceId(pending.spaceId)) return writeLocal('workspaces', key, value)
   const db = await openLocal()
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<Workspace | undefined>((resolve, reject) => {
     const transaction = db.transaction('workspaces', 'readwrite')
-    transaction.oncomplete = () => resolve()
+    const store = transaction.objectStore('workspaces')
+    const recovery = pending.recovery
+    let preserved: Workspace | undefined
+    transaction.oncomplete = () => resolve(preserved)
     transaction.onabort = () => reject(transaction.error ?? new Error('Локальное сохранение прервано.'))
-    try {
-      const store = transaction.objectStore('workspaces')
+    function write(action: () => void) {
+      try { action() } catch (error) { reject(error); transaction.abort() }
+    }
+    const save = () => {
       const marker = pendingSyncPrefix(pending.scope) + pending.spaceId
-      store.put(value, key)
+      store.put(recovery ? { ...value, cloudWriterId: recovery.writer, localWriteId: crypto.randomUUID() } : value, key)
       if (value.dirty) store.put(true, marker)
       else store.delete(marker)
-    } catch (error) {
-      reject(error)
-      transaction.abort()
     }
+    if (!recovery) { write(save); return }
+    const latest = store.get(key)
+    latest.onsuccess = () => write(() => {
+      const previous = latest.result as CachedWorkspace | undefined
+      if (!previous?.dirty || previous.cloudWriterId === recovery.writer ||
+          (recovery.knownWriteId && previous.localWriteId === recovery.knownWriteId) || sameJson(previous.data, value.data)) {
+        save()
+        return
+      }
+      // A clean refresh in another tab must leave this draft queued for upload.
+      if (!value.dirty) return
+      const history = store.get(recovery.key)
+      history.onsuccess = () => write(() => {
+        const earlier = history.result as RecoveryCopy[] | undefined
+        const next = keepRecoveryCopy(earlier, { data: previous.data, at: new Date().toISOString(),
+          queued: previous.localWriteId ? { id: previous.localWriteId, base: previous.cloudBase } : undefined })
+        if (next !== earlier) store.put(next, recovery.key)
+        preserved = previous.data
+        save()
+      })
+    })
   })
 }
 
@@ -148,14 +175,13 @@ const RESTORE_INDEX = 'listva:restored-copies'
 export const isCopyScope = (scope: string) => /^copy-[a-f0-9-]{36}$/.test(scope)
 export const isLocalScope = (scope: string) => scope === 'local' || isCopyScope(scope)
 
-export async function readBackupWorkspace(scope: string, key: string, fallback: Workspace, settle: () => Promise<boolean>, signal: AbortSignal) {
+export async function readBackupWorkspace(scope: string, key: string, current: () => Workspace | undefined, settle: () => Promise<boolean>, signal: AbortSignal) {
   if (!await settle()) throw new Error('Сначала нужно сохранить текущие правки.')
   signal.throwIfAborted()
-  if (!isLocalScope(scope)) return fallback
-  const saved = await readLocal<CachedWorkspace>('workspaces', key)
+  const source = isLocalScope(scope) ? (await readLocal<CachedWorkspace>('workspaces', key))?.data : current()
   signal.throwIfAborted()
-  if (!saved) throw new Error('Не удалось прочитать сохранённое пространство для копии.')
-  return saved.data
+  if (!source) throw new Error('Не удалось прочитать сохранённое пространство для копии.')
+  return source
 }
 
 export async function listRestoredCopies() {
@@ -272,9 +298,9 @@ export async function uploadFile(scope: string, file: File) {
   return ATTACHMENT_PREFIX + id
 }
 
-const localFileUrls = new Map<string, string>()
-
+const localFileUrls = new Map<string, Promise<string>>()
 const chunkUrls = new Map<string, Promise<string>>()
+const signingFiles = new Map<string, Promise<string>>()
 
 export function attachmentParts(scope: string, value: string) {
   function fromCloud(id: string, signal?: AbortSignal) {
@@ -311,19 +337,11 @@ export function attachmentParts(scope: string, value: string) {
 function resolveChunks(scope: string, value: string) {
   const { count, mime, read } = attachmentParts(scope, value)
   const key = scope + '/' + value
-  const cached = chunkUrls.get(key)
-  if (cached) return cached
-
-  const download = (async () => {
+  return shareAttachmentRead(chunkUrls, key, async () => {
     const parts: Blob[] = []
     for (let index = 0; index < count; index++) parts.push(await read(index))
     return URL.createObjectURL(new Blob(parts, { type: mime }))
-  })().catch(error => {
-    chunkUrls.delete(key)
-    throw error
-  })
-  chunkUrls.set(key, download)
-  return download
+  }, true)
 }
 
 export async function resolveFile(scope: string, value: string) {
@@ -331,19 +349,18 @@ export async function resolveFile(scope: string, value: string) {
   if (!value.startsWith(ATTACHMENT_PREFIX)) return value
   const id = value.slice(ATTACHMENT_PREFIX.length)
   if (!isLocalScope(scope) && cloud) {
-    const { data, error } = await cloud.storage.from('attachments').createSignedUrl(scope + '/' + id, 3600)
-    if (error) throw error
-    return data.signedUrl
+    return shareAttachmentRead(signingFiles, scope + '/' + id, async () => {
+      const { data, error } = await cloud.storage.from('attachments').createSignedUrl(scope + '/' + id, 3600)
+      if (error) throw error
+      return data.signedUrl
+    })
   }
-  const cachedUrl = localFileUrls.get(id)
-  if (cachedUrl) return cachedUrl
-  const file = await readLocal<Blob>('attachments', id)
-  if (!file) throw new Error('Файл недоступен на этом устройстве.')
-  const objectUrl = URL.createObjectURL(file)
-  localFileUrls.set(id, objectUrl)
-  return objectUrl
+  return shareAttachmentRead(localFileUrls, id, async () => {
+    const file = await readLocal<Blob>('attachments', id)
+    if (!file) throw new Error('Файл недоступен на этом устройстве.')
+    return URL.createObjectURL(file)
+  }, true)
 }
-
 export type CloudWorkspace = { revision: number; document: Workspace; storageRevision?: number }
 
 export async function readCloudHead() {

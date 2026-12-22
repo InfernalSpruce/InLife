@@ -1,21 +1,29 @@
 import type { Page } from './model'
 
+export function visitBlockPageLinks(block: Page['blocks'][number], remember: (id: string) => void) {
+  if (block.type === 'listvaSubpage' && block.props?.pageId) remember(block.props.pageId)
+  function inlineList(value: unknown) {
+    if (!Array.isArray(value)) return
+    for (const item of value) {
+      if (!item || typeof item !== 'object') continue
+      if (item.type === 'listvaPageLink' && typeof item.props?.pageId === 'string' && item.props.pageId) remember(item.props.pageId)
+      if (item.type === 'link' && typeof item.href === 'string' && item.href.startsWith('#') && item.href.length > 1) remember(item.href.slice(1))
+    }
+  }
+  const content = block.content
+  if (content && typeof content === 'object' && !Array.isArray(content) && content.type === 'tableContent') {
+    for (const row of content.rows) for (const cell of row.cells) {
+      inlineList(cell && typeof cell === 'object' && !Array.isArray(cell) ? cell.content : cell)
+    }
+  } else inlineList(content)
+}
+
 function pageReferences(blocks: Page['blocks']) {
   const links = new Map<string, number[]>()
   function visit(items: Page['blocks'], parent: number[]) {
     items.forEach((block, index) => {
       const path = [...parent, index]
-      function remember(id: string | undefined) {
-        if (id && !links.has(id)) links.set(id, path)
-      }
-      if (block.type === 'listvaSubpage') remember(block.props?.pageId)
-      if (Array.isArray(block.content)) {
-        for (const inline of block.content) {
-          if (!inline || typeof inline !== 'object') continue
-          if (inline.type === 'listvaPageLink') remember(inline.props?.pageId)
-          if (inline.type === 'link' && inline.href.startsWith('#')) remember(inline.href.slice(1))
-        }
-      }
+      visitBlockPageLinks(block, id => { if (!links.has(id)) links.set(id, path) })
       if (block.children?.length) visit(block.children, path)
     })
   }

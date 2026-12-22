@@ -178,7 +178,7 @@ function TextSetting({ label, value = '', placeholder, maxLength, required, save
       if (required && !next) event.currentTarget.value = value
       else if (next !== value) save(next)
     }} onKeyDown={event => {
-      if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() }
+      if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur() }
     }}/>
   </label>
 }
@@ -207,7 +207,7 @@ function FieldConfiguration({ field, fields, databases, edit, choices }: {
       <ToggleSetting label="Показывать время" checked={field.showTime !== false} change={showTime => edit({ showTime })}/>
     </>}
     {kind === 'relation' && <Setting label="Связанная база"><SettingsSelect label="Связанная база" value={field.targetDatabaseId ?? ''}
-      onChange={event => edit({ targetDatabaseId: event.target.value || undefined })}>
+      onChange={event => edit({ targetDatabaseId: event.target.value || undefined, pairedRelationId: undefined })}>
       <option value="">Выберите базу</option>{databases.map(database => <option key={database.id} value={database.id}>{database.name}</option>)}
     </SettingsSelect></Setting>}
     {kind === 'rollup' && <RollupSettings field={field} fields={fields} databases={databases} edit={edit}/>}
@@ -299,7 +299,7 @@ function FieldOptions({ field, updateField, removeOption, optionUses, optionActi
             setOptionError('')
             optionActions.change(field, option, next, optionColor(field, option))
           }
-        }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }}/>
+        }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur() }}/>
       <button type="button" className="icon-button" disabled={index === 0} title="Поднять вариант"
         aria-label={'Поднять вариант «' + option + '»'} onClick={() => optionActions.reorder(field, option, options[index - 1])}><ArrowUp size={14}/></button>
       <button type="button" className="icon-button" disabled={index === options.length - 1} title="Опустить вариант"

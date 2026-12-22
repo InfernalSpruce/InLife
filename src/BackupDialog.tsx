@@ -18,8 +18,8 @@ type BackupFolder = FileSystemDirectoryHandle & {
 type BackupSettings = { folder: BackupFolder; prefix: string; keep: number }
 const backupId = /^[a-f0-9-]{36}$/
 
-export function BackupDialog({ scope, spaceId, workspace, close, readRecovery, settle }: {
-  scope: string; spaceId: string; workspace: Workspace; close: () => void
+export function BackupDialog({ scope, spaceId, currentWorkspace, close, readRecovery, settle }: {
+  scope: string; spaceId: string; currentWorkspace: () => Workspace | undefined; close: () => void
   readRecovery: () => Promise<RecoveryCopy[]>; settle: () => Promise<boolean>
 }) {
   const directoryPicker = (window as Window & { showDirectoryPicker?: (options: { mode: 'readwrite' }) => Promise<BackupFolder> }).showDirectoryPicker
@@ -98,7 +98,7 @@ export function BackupDialog({ scope, spaceId, workspace, close, readRecovery, s
         if (!(cause instanceof DOMException && cause.name === 'SecurityError')) throw cause
       }
     }
-    const source = await readBackupWorkspace(scope, workspaceId, workspace, settle, signal)
+    const source = await readBackupWorkspace(scope, workspaceId, currentWorkspace, settle, signal)
     let stream: WritableStream<Uint8Array<ArrayBuffer>> | undefined
     if (handle) {
       try { stream = await handle.createWritable() }
@@ -146,7 +146,7 @@ export function BackupDialog({ scope, spaceId, workspace, close, readRecovery, s
     setSettings(next)
     const stem = 'InLife-' + prefix + '-'
     const save = async () => {
-      const source = await readBackupWorkspace(scope, workspaceId, workspace, settle, signal)
+      const source = await readBackupWorkspace(scope, workspaceId, currentWorkspace, settle, signal)
       const name = stem + new Date().toISOString().replace(/[:.]/g, '-') + '-' + crypto.randomUUID() + '.zip'
       const handle = await folder.getFileHandle(name, { create: true })
       try {

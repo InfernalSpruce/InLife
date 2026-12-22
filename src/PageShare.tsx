@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ChevronRight, Download, ExternalLink, Eye, Globe2, Link2, ListTree, Share2, FolderTree, X } from 'lucide-react'
+import { ChevronRight, Download, ExternalLink, Eye, Globe2, Link2, ListTree, Share2, FolderTree, LockKeyhole, X } from 'lucide-react'
 import { cloud, cloudProjectUrl } from './storage'
 import { cloudDeadline, cloudReadTimeout } from './cloudConnection'
-import type { CoverPosition, Page } from './model'
+import { titleOf, type CoverPosition, type Page } from './model'
 import { readCloudSpace } from './spaces'
 import { visibleWorkspacePages } from './pageBranches'
+import { pageBranch } from './publicationTree'
 import { defaultPresentation, publishedDocument, type Presentation, type PublishedDocument } from './sharedDocument'
 import { SharedWorkspace } from './SharedWorkspace'
 import { PageCoverPreview } from './PageMedia'
@@ -13,7 +14,8 @@ import { useAnchoredPopover } from './useAnchoredPopover'
 type Line = { type: string; text: string; image?: string; target?: string; children?: Line[] }
 type SharedPage = { id: string; title: string; cover?: string; coverPosition?: CoverPosition; parentId?: string; lines: Line[] }
 type SharedDocument = { root: string; pages: SharedPage[]; presentation?: Presentation }
-type ShareRow = { token: string; include_children: boolean; presentation?: Presentation | null }
+type ShareRow = { token: string; include_children: boolean; selected_children: string[] | null; password_protected: boolean; presentation?: Presentation | null }
+const shareColumns = 'token,include_children,selected_children,password_protected,presentation:document->presentation'
 
 const shareMarkers = new Map<string, { expires: number; request: Promise<Set<string>> }>()
 
@@ -36,7 +38,7 @@ function readShareMarkers(scope: string, space: string) {
   return entry.request
 }
 
-export function SharePageButton({ page, space, scope, enabled, settle, menuItem = false }: { page: Page; space: string; scope: string; enabled: boolean; menuItem?: boolean; settle: () => Promise<'saved' | 'device' | 'failed'> }) {
+export function SharePageButton({ page, pages, space, scope, enabled, settle, menuItem = false }: { page: Page; pages: Page[]; space: string; scope: string; enabled: boolean; menuItem?: boolean; settle: () => Promise<'saved' | 'device' | 'failed'> }) {
   const id = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
@@ -44,7 +46,25 @@ export function SharePageButton({ page, space, scope, enabled, settle, menuItem 
   const [share, setShare] = useState<ShareRow | null>(null)
   const [marked, setMarked] = useState(false)
   const markVersion = useRef(0)
-  const [children, setChildren] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [passwordEnabled, setPasswordEnabled] = useState(false)
+  const [password, setPassword] = useState('')
+  const branch = useMemo(() => pageBranch(visibleWorkspacePages(pages), page.id), [pages, page.id])
+  const branchRef = useRef(branch)
+  branchRef.current = branch
+
+  function setChild(id: string, checked: boolean) {
+    setSelected(current => {
+      const next = new Set(current)
+      if (checked) next.add(id)
+      else {
+        const excluded = new Set([id])
+        for (const { page, parentId } of branch) if (excluded.has(parentId)) excluded.add(page.id)
+        for (const child of excluded) next.delete(child)
+      }
+      return next
+    })
+  }
   const [presentation, setPresentation] = useState(defaultPresentation)
   const [loading, setLoading] = useState<'idle' | 'pending' | 'ready' | 'failed'>('idle')
   const [busy, setBusy] = useState(false)
@@ -70,14 +90,17 @@ export function SharePageButton({ page, space, scope, enabled, settle, menuItem 
     setError(''); setCopied(false); setShowUrl(false); setLoading('pending')
     const deadline = cloudDeadline(cloudReadTimeout)
     try {
-      const { data, error } = await cloud.from('inlife_page_shares').select('token,include_children,presentation:document->presentation')
+      const { data, error } = await cloud.from('inlife_page_shares').select(shareColumns)
         .eq('space_id', space).eq('page_id', page.id).abortSignal(deadline.signal).maybeSingle()
       if (markVersion.current !== version) return
       if (error) throw error
       setShare(data as ShareRow | null)
       setMarked(!!data)
       setPresentation({ ...defaultPresentation, ...(data as ShareRow | null)?.presentation })
-      setChildren(data?.include_children ?? false)
+      const current = data as ShareRow | null
+      setSelected(new Set(current?.selected_children ?? (current?.include_children ? branchRef.current.map(item => item.page.id) : [])))
+      setPasswordEnabled(!!current?.password_protected)
+      setPassword('')
       setLoading('ready')
     } catch {
       if (markVersion.current === version) setLoading('failed')
@@ -99,6 +122,13 @@ export function SharePageButton({ page, space, scope, enabled, settle, menuItem 
 
   async function publish(revoke = false) {
     if (!cloud || !enabled || busy || loading !== 'ready') return
+    if (!revoke && passwordEnabled && (password || !share?.password_protected)) {
+      const length = new TextEncoder().encode(password).length
+      if (Array.from(password).length < 8 || length > 72 || !password.trim()) {
+        setError('Пароль должен содержать не менее 8 символов и занимать не более 72 байт.')
+        return
+      }
+    }
     setError(''); setCopied(false); setShowUrl(false); setBusy(true)
     try {
       const table = cloud.from('inlife_page_shares')
@@ -117,18 +147,18 @@ export function SharePageButton({ page, space, scope, enabled, settle, menuItem 
           const remote = await readCloudSpace(space)
           if (!remote || !visibleWorkspacePages(remote.document.pages).some(item => item.id === page.id)) throw new Error('Страница недоступна.')
           if (Number(current?.data?.revision ?? 0) > remote.revision) continue
-          const update = { include_children: children,
-            document: publishedDocument(remote.document, page.id, children, presentation, remote.revision) }
-          const query = share ? table.update(update).eq('token', share.token)
-            : table.insert({ ...update, space_id: space, page_id: page.id })
-          if (share) {
-            if (current?.data?.sync_id) query.eq('document->>syncId', current.data.sync_id)
-            else query.is('document->>syncId', null)
-          }
-          const { data, error } = await query.select('token,include_children,presentation:document->presentation').maybeSingle()
+          const selectedChildren = branch.filter(item => selected.has(item.page.id)).map(item => item.page.id)
+          const passwordAction = !passwordEnabled ? (share?.password_protected ? 'remove' : 'keep') : password ? 'set' : 'keep'
+          const { data, error } = await cloud.rpc('save_inlife_share_access', {
+            target_space: space, target_page: page.id, target_token: share?.token ?? null,
+            previous_sync: current?.data?.sync_id ?? null,
+            published: publishedDocument(remote.document, page.id, selectedChildren.length > 0, presentation, remote.revision, selectedChildren),
+            child_ids: selectedChildren, password_action: passwordAction, new_password: passwordAction === 'set' ? password : null,
+          })
           if (error) throw error
           if (!data) continue
-          setShare(data as ShareRow)
+          setShare({ token: data, include_children: selectedChildren.length > 0, selected_children: selectedChildren, password_protected: passwordEnabled, presentation })
+          setPassword('')
           setMarked(true)
           shareMarkers.delete(scope + '/' + space)
           return
@@ -180,15 +210,39 @@ export function SharePageButton({ page, space, scope, enabled, settle, menuItem 
           </div>
           {showUrl && <input className="share-url" aria-label="Публичная ссылка" value={url} readOnly onFocus={event => event.currentTarget.select()}/>}
           <div className="share-options">
-            <label className="share-children"><FolderTree size={16}/> <span>Включить подстраницы</span>
-              <input type="checkbox" checked={children} disabled={busy} onChange={event => { setChildren(event.target.checked); setCopied(false) }} />
-            </label>
+            <details className="share-subpages">
+              <summary><FolderTree size={16}/> <span>Вложенные страницы</span> <small>{branch.filter(item => selected.has(item.page.id)).length} из {branch.length}</small></summary>
+              {branch.length > 0 ? <>
+                <div className="share-subpage-actions">
+                  <button type="button" className="button ghost small" disabled={busy} onClick={() => setSelected(new Set(branch.map(item => item.page.id)))}>Выбрать все</button>
+                  <button type="button" className="button ghost small" disabled={busy} onClick={() => setSelected(new Set())}>Снять выбор</button>
+                </div>
+                <div className="share-subpage-list">
+                  {branch.map(({ page: child, parentId, depth }) => <label key={child.id} style={{ paddingInlineStart: Math.min(depth, 8) * 13 }}>
+                    <input type="checkbox" checked={selected.has(child.id)} disabled={busy || parentId !== page.id && !selected.has(parentId)}
+                      onChange={event => setChild(child.id, event.target.checked)} />
+                    <span>{titleOf(child)}</span>
+                  </label>)}
+                </div>
+                <p className="share-note">Чтобы включить вложенную страницу, сначала отметьте её родителя.</p>
+              </> : <p className="share-note">У этой страницы нет вложенных страниц.</p>}
+            </details>
+            <div className="share-option"><LockKeyhole size={16}/><span>Защита паролем</span>
+              <button type="button" className="share-switch" role="switch" aria-label="Защита паролем" aria-checked={passwordEnabled} disabled={busy}
+                onClick={() => { setPasswordEnabled(!passwordEnabled); setPassword('') }} />
+            </div>
+            {passwordEnabled && <label className="share-site">{share?.password_protected ? 'Новый пароль (необязательно)' : 'Пароль для ссылки'}
+              <input type="password" autoComplete="new-password" value={password} maxLength={72} disabled={busy}
+                onChange={event => setPassword(event.target.value)} />
+              <small>Не менее 8 символов. Один пароль для всех выбранных страниц.</small>
+            </label>}
             {([
+              ['tree', 'Показать дерево страниц', FolderTree],
               ['outline', 'Показать оглавление', ListTree],
               ['path', 'Показать путь к странице', ChevronRight],
               ['download', 'Показать скачивание Markdown', Download],
             ] as const).map(([key, title, Icon]) => <div className="share-option" key={key}><Icon size={16}/><span>{title}</span>
-              <button type="button" className="share-switch" role="switch" aria-label={title} aria-checked={presentation[key]}
+              <button type="button" className="share-switch" role="switch" aria-label={title} aria-checked={!!presentation[key]}
                 disabled={busy} onClick={() => setPresentation(current => ({ ...current, [key]: !current[key] }))} />
             </div>)}
           </div>
@@ -243,7 +297,13 @@ function SharedLine({ line, anchor }: { line: Line; anchor?: string }) {
 }
 
 export function SharedPageView({ token }: { token: string }) {
-  const [document, setDocument] = useState<SharedDocument | PublishedDocument | null>()
+  const [access, setAccess] = useState<{ token: string; status: string; document?: SharedDocument | PublishedDocument }>()
+  const [attempt, setAttempt] = useState('')
+  const [checking, setChecking] = useState(false)
+  const activeToken = useRef(token)
+  activeToken.current = token
+  const state = access?.token === token ? access : undefined
+  const document = state?.document
   const [id, setId] = useState(location.hash.slice(1))
   const content = useRef<HTMLElement>(null)
   useEffect(() => {
@@ -262,14 +322,41 @@ export function SharedPageView({ token }: { token: string }) {
     window.addEventListener('keydown', selectPage)
     return () => window.removeEventListener('keydown', selectPage)
   }, [])
+  async function readAccess(target: string, password: string | null, signal?: AbortSignal) {
+    if (!cloud || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(target)) return { status: 'missing' }
+    let request = cloud.rpc('read_inlife_share_access', { share_token: target, share_password: password })
+    if (signal) request = request.abortSignal(signal)
+    const result = await request
+    if (!result.error && result.data) return result.data as { status: string; document?: SharedDocument | PublishedDocument }
+    if (result.error?.code === 'PGRST202' && password === null) {
+      let legacy = cloud.rpc('read_inlife_share', { share_token: target })
+      if (signal) legacy = legacy.abortSignal(signal)
+      const older = await legacy
+      return older.error ? { status: 'error' } : older.data ? { status: 'ok', document: older.data } : { status: 'missing' }
+    }
+    return { status: 'error' }
+  }
   useEffect(() => {
+    const deadline = cloudDeadline(cloudReadTimeout)
     let active = true
-    if (!cloud || !/^[a-f0-9-]{36}$/i.test(token)) { setDocument(null); return }
-    void cloud.rpc('read_inlife_share', { share_token: token }).then(({ data, error }) => {
-      if (active) setDocument(error ? null : data)
-    })
-    return () => { active = false }
+    void readAccess(token, null, deadline.signal).then(result => {
+      if (active) setAccess({ token, ...result })
+    }, () => { if (active) setAccess({ token, status: 'error' }) }).finally(deadline.dispose)
+    return () => { active = false; deadline.dispose() }
   }, [token])
+  async function unlock() {
+    if (checking || !attempt) return
+    const deadline = cloudDeadline(cloudReadTimeout)
+    setChecking(true)
+    try {
+      const result = await readAccess(token, attempt, deadline.signal)
+      if (activeToken.current === token) {
+        setAccess({ token, ...result, status: result.status === 'error' ? 'retry' : result.status })
+        if (result.status === 'ok') setAttempt('')
+      }
+    } catch { if (activeToken.current === token) setAccess({ token, status: 'retry' }) }
+    finally { deadline.dispose(); setChecking(false) }
+  }
   useEffect(() => {
     const update = () => { setId(location.hash.slice(1)); window.scrollTo(0, 0) }
     window.addEventListener('hashchange', update)
@@ -306,7 +393,17 @@ export function SharedPageView({ token }: { token: string }) {
   return <main ref={content} className={'shared-page' + (published ? ' rich-shared-page' : '')}>
     <meta name="robots" content="noindex,nofollow" />
     {published ? <SharedWorkspace key={token} source={published} id={pageId} token={token}/>
-      : document === undefined ? <p>Открываем страницу…</p> : !page ? <h1>Ссылка недоступна</h1> : <>
+      : !state ? <p>Открываем страницу…</p>
+        : ['locked', 'invalid', 'limited', 'retry'].includes(state.status) ? <form className="shared-password" onSubmit={event => { event.preventDefault(); void unlock() }}>
+          <LockKeyhole size={24} aria-hidden="true"/>
+          <h1>Страница защищена паролем</h1>
+          <label>Пароль<input type="password" autoComplete="current-password" required value={attempt} maxLength={72}
+            onChange={event => setAttempt(event.target.value)} /></label>
+          {state.status === 'invalid' && <p role="alert">Неверный пароль.</p>}
+          {state.status === 'limited' && <p role="alert">Слишком много попыток. Попробуйте через минуту.</p>}
+          {state.status === 'retry' && <p role="alert">Не удалось проверить пароль. Попробуйте ещё раз.</p>}
+          <button type="submit" className="button primary" disabled={checking || !attempt}>{checking ? 'Проверяем…' : 'Открыть страницу'}</button>
+        </form> : state.status === 'error' ? <h1>Не удалось открыть ссылку</h1> : !page ? <h1>Ссылка недоступна</h1> : <>
       {page.cover && <PageCoverPreview value={page.cover} position={page.coverPosition} />}
       {!!parents.length && (options.path ? <nav className="shared-path" aria-label="Путь к странице">{parents.map(parent =>
         <a key={parent.id} href={'#' + encodeURIComponent(parent.id)}>{parent.title}</a>)}</nav>

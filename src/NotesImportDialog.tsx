@@ -4,9 +4,10 @@ import { Upload, X } from 'lucide-react'
 import type { Workspace } from './model'
 
 export function NotesImportDialog({ scope, close, merge }: {
-  scope: string; close: () => void; merge: (data: Workspace, page: string, missing: number) => void
+  scope: string; close: () => void; merge: (change: (current: Workspace) => Workspace, page: string, missing: number, retry: boolean) => Promise<void>
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const prepared = useRef<Awaited<ReturnType<typeof import('./notesExchange').importNotes>> | undefined>(undefined)
   const [files, setFiles] = useState<File[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -23,16 +24,17 @@ export function NotesImportDialog({ scope, close, merge }: {
       setBusy(true)
       setError('')
       try {
-        const { importNotes } = await import('./notesExchange')
-        const { model, first, missing } = await importNotes(files, scope)
-        merge(model, first, missing)
+        const { appendImportedNotes, importNotes } = await import('./notesExchange')
+        const retry = !!prepared.current
+        const { model, first, missing } = prepared.current ??= await importNotes(files, scope)
+        await merge(current => appendImportedNotes(current, model), first, missing, retry)
         close()
       } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось импортировать файлы.') }
       finally { setBusy(false) }
     }}>
       <label>Документы и вложения<input type="file" multiple required aria-label="Документы и вложения"
         accept=".md,.markdown,.csv,.zip,image/*" disabled={busy}
-        onChange={event => { setFiles(Array.from(event.target.files ?? [])); setError('') }}/></label>
+        onChange={event => { prepared.current = undefined; setFiles(Array.from(event.target.files ?? [])); setError('') }}/></label>
       {error && <p role="alert" className="error-text">{error}</p>}
       <button type="submit" className="button primary small" disabled={!files.length || busy}>
         <Upload size={15}/> {busy ? 'Импортируем…' : 'Импортировать'}

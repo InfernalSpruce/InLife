@@ -1,11 +1,22 @@
 import { isDatePeriod, localDateKey, periodBounds } from './calendarDates'
-import { dateEndValue, dateInputValue, type Cell, type FilterGroup, type FilterMode, type FilterOperator, type FilterRule, type FieldKind, type SortRule, type TableView } from './model'
+import { dateEndValue, dateInputValue, type Cell, type FilterGroup, type FilterMode, type FilterOperator, type Field, type FilterRule, type FieldKind, type SortRule, type TableView } from './model'
 
 const collator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' })
+const textEquality = new Intl.Collator('ru', { sensitivity: 'base' })
 const emptiness = ['empty', 'not-empty'] as const
 const ordered = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', ...emptiness] as const
 const numericKinds = new Set<FieldKind>(['number', 'formula', 'rollup'])
 const dateKinds = new Set<FieldKind>(['date', 'created-at', 'edited-at'])
+
+export function ruleFieldKind(field?: Field): FieldKind | undefined {
+  if (field?.kind !== 'rollup') return field?.kind
+  switch (field.rollupOperation) {
+    case 'earliest': case 'latest': return 'date'
+    case 'values': case 'unique': return 'text'
+    case 'snapshot': return 'rollup'
+    default: return 'number'
+  }
+}
 
 export function operatorsFor(kind: FieldKind): readonly FilterOperator[] {
   if (kind === 'checkbox') return ['eq', 'neq']
@@ -97,7 +108,7 @@ export function matchesFilter(rule: PlannedRule, value: Cell | undefined, kind: 
     }
     if (operation === 'starts') return values.some(item => item.toLocaleLowerCase('ru').startsWith(search))
     if (operation === 'ends') return values.some(item => item.toLocaleLowerCase('ru').endsWith(search))
-    const equal = values.some(item => kind === 'select' || kind === 'multi-select' ? item === input : collator.compare(item, input) === 0)
+    const equal = values.some(item => kind === 'select' || kind === 'multi-select' ? item === input : textEquality.compare(item, input) === 0)
     return operation === 'neq' ? !equal : equal
   }
   if (operation === 'gt') return comparison > 0
@@ -108,7 +119,14 @@ export function matchesFilter(rule: PlannedRule, value: Cell | undefined, kind: 
 }
 
 export function compareCells(a: Cell | undefined, b: Cell | undefined, kind: FieldKind, direction: SortRule['direction']) {
-  if (kind === 'date') { a = dateInputValue(a); b = dateInputValue(b) }
+  if (kind === 'date') {
+    const start = (value: Cell | undefined) => {
+      const day = dateInputValue(value)
+      const time = typeof value === 'string' ? /^[T ](\d{2}:\d{2})/.exec(value.slice(10))?.[1] : undefined
+      return day && time ? day + 'T' + time : day
+    }
+    a = start(a); b = start(b)
+  }
   if (kind === 'created-at' || kind === 'edited-at') {
     a = typeof a === 'string' && a ? Date.parse(a) : undefined
     b = typeof b === 'string' && b ? Date.parse(b) : undefined

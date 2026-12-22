@@ -5,7 +5,7 @@ import { defaultPresentation, publishedDocument, SHARE_VISIBILITY_VERSION, type 
 
 export async function refreshPublications(space: string, workspace: Workspace, revision: number) {
   if (!cloud) return
-  const columns = 'token,page_id,include_children,presentation:document->presentation,revision:document->revision,sync_id:document->>syncId,visibility_version:document->visibilityVersion'
+  const columns = 'token,page_id,include_children,selected_children,presentation:document->presentation,revision:document->revision,sync_id:document->>syncId,visibility_version:document->visibilityVersion'
   const table = cloud.from('inlife_page_shares')
   const listing = cloudDeadline(cloudReadTimeout)
   const { data, error } = await Promise.resolve(table.select(columns)
@@ -31,7 +31,7 @@ export async function refreshPublications(space: string, workspace: Workspace, r
       const published = Number(current.revision ?? 0)
       if (published > revision || (published === revision && Number(current.visibility_version) === SHARE_VISIBILITY_VERSION)) return
       const document = publishedDocument(workspace, current.page_id, current.include_children,
-        { ...defaultPresentation, ...current.presentation as Partial<Presentation> }, revision)
+        { ...defaultPresentation, ...current.presentation as Partial<Presentation> }, revision, current.selected_children)
       const write = table.update({ document }).eq('token', current.token)
       const result = await (current.sync_id ? write.eq('document->>syncId', current.sync_id) : write.is('document->>syncId', null))
         .select('token').abortSignal(signal).maybeSingle()

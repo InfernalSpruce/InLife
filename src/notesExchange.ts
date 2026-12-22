@@ -12,6 +12,7 @@ const images: Record<string, string> = {
 }
 const mediaTypes: Record<string, string> = {
   ...images, pdf: 'application/pdf', txt: 'text/plain', zip: 'application/zip',
+  md: 'text/markdown', markdown: 'text/markdown', csv: 'text/csv',
   mp3: 'audio/mpeg', wav: 'audio/wav', mp4: 'video/mp4', webm: 'video/webm',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -77,6 +78,7 @@ export function parseCsv(contents: string) {
   let row: string[] = []
   let value = ''
   let quoted = false
+  let afterQuote = false
   let explicitCell = false
   function endRow() {
     row.push(value)
@@ -84,23 +86,34 @@ export function parseCsv(contents: string) {
     row = []
     value = ''
     explicitCell = false
+    afterQuote = false
   }
   for (let index = 0; index < input.length; index++) {
     const char = input[index]
     if (quoted) {
       if (char !== '"') value += char
       else if (input[index + 1] === '"') { value += '"'; index++ }
-      else quoted = false
-    } else if (char === '"' && !value) { quoted = true; explicitCell = true }
-    else if (char === separator) { row.push(value); value = ''; explicitCell = true }
+      else { quoted = false; afterQuote = true }
+    } else if (char === separator) { row.push(value); value = ''; explicitCell = true; afterQuote = false }
     else if (char === '\n' || char === '\r') {
       endRow()
       if (char === '\r' && input[index + 1] === '\n') index++
-    } else value += char
+    } else if (afterQuote) {
+      if (char !== ' ' && char !== '\t') throw new Error('В CSV есть лишние символы после закрывающей кавычки.')
+    } else if (char === '"' && !value) { quoted = true; explicitCell = true }
+    else value += char
   }
   if (quoted) throw new Error('В CSV есть незакрытая кавычка.')
   if (explicitCell || value || row.length) endRow()
   return rows
+}
+
+function readCsv(contents: string) {
+  const [headers, ...records] = parseCsv(contents)
+  if (!headers?.length) throw new Error('В CSV нет заголовков.')
+  const width = records.reduce((max, row) => Math.max(max, row.length), headers.length)
+  if (width > 250 || records.length > 20_000) throw new Error('В таблице поддерживается до 250 столбцов и 20 000 записей.')
+  return { headers, records, width }
 }
 
 async function unpack(input: File[]) {
@@ -152,11 +165,23 @@ async function unpack(input: File[]) {
 
 export async function importNotes(input: File[], scope: string) {
   const entries = await unpack(input)
-  const source = [...entries].filter(([path]) => doc.test(path))
+  const source = [...entries].filter(([path]) => doc.test(path) && !(packedPath(path) && /^\d+\s+—\s+/.test(leaf(path))))
   if (!source.length) throw new Error('Выберите файл .md, .csv или ZIP с такими файлами.')
   if (source.length > 200) throw new Error('За один импорт поддерживается до 200 документов.')
+  // Validate one CSV at a time before any attachment can be uploaded.
+  for (const [path, bytes] of source) {
+    const isCsv = /\.csv$/i.test(path)
+    if (bytes.length > (isCsv ? 10 : 2) * MiB) throw new Error('Слишком большой текстовый документ: ' + leaf(path))
+    if (isCsv) {
+      try { readCsv(csvText(bytes)) }
+      catch (error) {
+        if (error instanceof Error) throw new Error(leaf(path) + ': ' + error.message)
+        throw error
+      }
+    }
+  }
   const model: Workspace = { schema: 1, pages: [], databases: [] }
-  const pages = new Map(source.map(([path]) => [path, createPage(null, stem(path).replace(/^\d+\s+—\s+/, ''))]))
+  const pages = new Map(source.map(([path]) => [path, createPage(null, stem(path))]))
   const markdownParents = new Map<string, string>()
   for (const [path, page] of pages) if (/\.(md|markdown)$/i.test(path)) {
     const key = path.replace(/\.(md|markdown)$/i, '')
@@ -237,7 +262,6 @@ export async function importNotes(input: File[], scope: string) {
     const directory = parent(path).slice(0, -1)
     page.parentId = markdownParents.get(directory) ?? null
     const isCsv = /\.csv$/i.test(path)
-    if (bytes.length > (isCsv ? 10 : 2) * MiB) throw new Error('Слишком большой текстовый документ: ' + leaf(path))
     const text = isCsv ? csvText(bytes) : strFromU8(bytes).replace(/^\uFEFF/, '')
     if (!isCsv) {
       const blocks = await markdownBlocks((editor ??= createMarkdownEditor()).tryParseMarkdownToBlocks(text), path)
@@ -253,10 +277,7 @@ export async function importNotes(input: File[], scope: string) {
       }
       page.blocks = blocks.length ? blocks : [{ type: 'paragraph' }]
     } else {
-      const [headers, ...records] = parseCsv(text)
-      if (!headers?.length) throw new Error('В CSV нет заголовков.')
-      const width = records.reduce((max, row) => Math.max(max, row.length), headers.length)
-      if (width > 250 || records.length > 20_000) throw new Error('В таблице поддерживается до 250 столбцов и 20 000 записей.')
+      const { headers, records, width } = readCsv(text)
       const fields: Field[] = []
       const numbered = /^(?:число|сумма|цена|стоимость|количество|number|amount|price|quantity|total)$/i
       const refs = (value: string) => value.split(/\r?\n/).map(x => x.trim()).filter(Boolean)
@@ -304,4 +325,14 @@ export async function importNotes(input: File[], scope: string) {
     model.pages.push(page)
   }
   return { model, first: pages.values().next().value!.id, missing: missing.size }
+}
+
+export function appendImportedNotes(current: Workspace, incoming: Workspace): Workspace {
+  const pageIds = new Set(current.pages.map(page => page.id))
+  const databaseIds = new Set(current.databases.map(database => database.id))
+  const pages = incoming.pages.filter(page => !pageIds.has(page.id))
+  const databases = incoming.databases.filter(database => !databaseIds.has(database.id))
+  return pages.length || databases.length
+    ? { ...current, pages: [...current.pages, ...pages], databases: [...current.databases, ...databases] }
+    : current
 }
