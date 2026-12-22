@@ -55,8 +55,8 @@ jobs:
           if-no-files-found: error
 
   publish:
-    # v0.2.22 is published manually with both locally verified Windows and signed Android assets.
-    if: github.ref_name != 'v0.2.22'
+    # These releases are published manually with both verified Windows and signed Android assets.
+    if: github.ref_name != 'v0.2.22' && github.ref_name != 'v0.2.23'
     needs: [verify, windows]
     runs-on: ubuntu-latest
     permissions:

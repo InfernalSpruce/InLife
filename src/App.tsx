@@ -490,6 +490,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
     setActiveTab('')
   }, [data, page, tabs])
   const path = page ? ancestry(pages, page.id) : []
+  const CurrentPageIcon = itemIcon(page?.icon)
   const placed = useMemo(() => blockPlacements(page?.blocks ?? []), [page?.blocks])
   const children = pageTree.filter(item => item.parentId === page?.id && !placed.pages.has(item.id))
   const backlinks = useMemo(() => backlinksByPage(pages), [pages]).get(page?.id ?? '')
@@ -1214,8 +1215,18 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
           <button className="icon-button mobile-toggle" aria-label="Открыть меню" onClick={() => setMobileMenu(true)}><Menu size={23} /></button>
           {sidebarHidden && <button className="icon-button sidebar-show" aria-label="Показать левое меню" title="Показать левое меню"
             onClick={() => saveSidebarHidden(false)}><ChevronsRight size={19} /></button>}
-          <PageNavigation />
-          <nav className="breadcrumbs" aria-label="Путь к странице">
+          {!mobile && <PageNavigation />}
+          {mobile && page ? <details className="popover mobile-page-path" key={page.id}>
+            <summary aria-label="Показать путь к странице"><span className="chrome-page-icon" aria-hidden="true"><CurrentPageIcon size={15}/></span><strong>{titleOf(page)}</strong><ChevronDown size={14} aria-hidden="true"/></summary>
+            <nav className="popup mobile-page-path-list" aria-label="Путь к странице">
+              {rowDatabaseHost && !path.some(item => item.id === rowDatabaseHost.id) && <button type="button" className="view-menu-item" onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); openPage(rowDatabaseHost.id) }}><FileText size={16}/><span>{rowDatabase?.name}</span></button>}
+              {path.map(item => {
+                const Icon = itemIcon(item.icon)
+                return item.id === page.id ? <div key={item.id} className="mobile-path-current" aria-current="page"><Icon size={16}/><strong>{titleOf(item)}</strong></div>
+                  : <button key={item.id} type="button" className="view-menu-item" onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); openPage(item.id) }}><Icon size={16}/><span>{titleOf(item)}</span></button>
+              })}
+            </nav>
+          </details> : <nav className="breadcrumbs" aria-label="Путь к странице">
             {rowDatabaseHost && <><button onClick={() => openPage(rowDatabaseHost.id)}>{rowDatabase?.name}</button><ChevronRight size={13} /></>}
             {path.map((item, index) => {
               const Icon = itemIcon(item.icon)
@@ -1225,7 +1236,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
                   : <button onClick={() => openPage(item.id)}><span className="chrome-page-icon" aria-hidden="true"><Icon size={15}/></span><span>{titleOf(item)}</span></button>}
               </span>
             })}
-          </nav>
+          </nav>}
           <div className="top-actions">
             <button type="button" className="icon-button mobile-tabs-toggle" aria-label="Вкладки"
               aria-controls="workspace-tabs" aria-expanded={mobileTabs} onClick={() => setMobileTabs(value => !value)}><PanelsTopLeft size={17}/></button>

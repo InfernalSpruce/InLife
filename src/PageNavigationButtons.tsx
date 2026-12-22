@@ -19,10 +19,10 @@ export function PageNavigation() {
   const back = useSyncExternalStore(subscribe, readBack)
   const forward = useSyncExternalStore(subscribe, readForward)
   if (!window.navigation) return null
-  return <>
+  return <div className="page-history-arrows" role="group" aria-label="История переходов">
     <button type="button" className="icon-button" disabled={!back} title="Назад" aria-label="Предыдущая страница"
       onClick={() => { if (back) history.go(back) }}><ChevronLeft size={17} aria-hidden="true" /></button>
     <button type="button" className="icon-button" disabled={!forward} title="Вперёд" aria-label="Следующая страница"
       onClick={() => { if (forward) history.go(forward) }}><ChevronRight size={17} aria-hidden="true" /></button>
-  </>
+  </div>
 }

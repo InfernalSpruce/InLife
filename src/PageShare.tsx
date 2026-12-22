@@ -10,12 +10,14 @@ import { defaultPresentation, publishedDocument, type Presentation, type Publish
 import { SharedWorkspace } from './SharedWorkspace'
 import { PageCoverPreview } from './PageMedia'
 import { useAnchoredPopover } from './useAnchoredPopover'
+import { readCompatibleShare } from './shareCompatibility'
 
 type Line = { type: string; text: string; image?: string; target?: string; children?: Line[] }
 type SharedPage = { id: string; title: string; cover?: string; coverPosition?: CoverPosition; parentId?: string; lines: Line[] }
 type SharedDocument = { root: string; pages: SharedPage[]; presentation?: Presentation }
 type ShareRow = { token: string; include_children: boolean; selected_children: string[] | null; password_protected: boolean; presentation?: Presentation | null }
 const shareColumns = 'token,include_children,selected_children,password_protected,presentation:document->presentation'
+const legacyShareColumns = 'token,include_children,presentation:document->presentation'
 
 const shareMarkers = new Map<string, { expires: number; request: Promise<Set<string>> }>()
 
@@ -48,6 +50,8 @@ export function SharePageButton({ page, pages, space, scope, enabled, settle, me
   const markVersion = useRef(0)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [passwordEnabled, setPasswordEnabled] = useState(false)
+  const [legacyAccess, setLegacyAccess] = useState(false)
+  const [legacyChildren, setLegacyChildren] = useState(false)
   const [password, setPassword] = useState('')
   const branch = useMemo(() => pageBranch(visibleWorkspacePages(pages), page.id), [pages, page.id])
   const branchRef = useRef(branch)
@@ -90,10 +94,13 @@ export function SharePageButton({ page, pages, space, scope, enabled, settle, me
     setError(''); setCopied(false); setShowUrl(false); setLoading('pending')
     const deadline = cloudDeadline(cloudReadTimeout)
     try {
-      const { data, error } = await cloud.from('inlife_page_shares').select(shareColumns)
+      const read = <C extends string>(columns: C) => cloud!.from('inlife_page_shares').select(columns)
         .eq('space_id', space).eq('page_id', page.id).abortSignal(deadline.signal).maybeSingle()
+      const { legacy, result: { data, error } } = await readCompatibleShare(() => read(shareColumns), () => read(legacyShareColumns))
       if (markVersion.current !== version) return
       if (error) throw error
+      setLegacyAccess(legacy)
+      setLegacyChildren(!!(data as ShareRow | null)?.include_children)
       setShare(data as ShareRow | null)
       setMarked(!!data)
       setPresentation({ ...defaultPresentation, ...(data as ShareRow | null)?.presentation })
@@ -147,6 +154,24 @@ export function SharePageButton({ page, pages, space, scope, enabled, settle, me
           const remote = await readCloudSpace(space)
           if (!remote || !visibleWorkspacePages(remote.document.pages).some(item => item.id === page.id)) throw new Error('Страница недоступна.')
           if (Number(current?.data?.revision ?? 0) > remote.revision) continue
+          if (legacyAccess) {
+            // Do not simulate password protection or selective access without the server migration.
+            const update = { include_children: legacyChildren,
+              document: publishedDocument(remote.document, page.id, legacyChildren, presentation, remote.revision) }
+            const query = share ? table.update(update).eq('token', share.token)
+              : table.insert({ ...update, space_id: space, page_id: page.id })
+            if (share) {
+              if (current?.data?.sync_id) query.eq('document->>syncId', current.data.sync_id)
+              else query.is('document->>syncId', null)
+            }
+            const { data, error } = await query.select(legacyShareColumns).maybeSingle()
+            if (error) throw error
+            if (!data) continue
+            setShare({ token: data.token, include_children: data.include_children, selected_children: null, password_protected: false, presentation })
+            setMarked(true)
+            shareMarkers.delete(scope + '/' + space)
+            return
+          }
           const selectedChildren = branch.filter(item => selected.has(item.page.id)).map(item => item.page.id)
           const passwordAction = !passwordEnabled ? (share?.password_protected ? 'remove' : 'keep') : password ? 'set' : 'keep'
           const { data, error } = await cloud.rpc('save_inlife_share_access', {
@@ -210,6 +235,13 @@ export function SharePageButton({ page, pages, space, scope, enabled, settle, me
           </div>
           {showUrl && <input className="share-url" aria-label="Публичная ссылка" value={url} readOnly onFocus={event => event.currentTarget.select()}/>}
           <div className="share-options">
+            {legacyAccess ? <>
+              <div className="share-option"><FolderTree size={16}/><span>Все вложенные страницы</span>
+                <button type="button" className="share-switch" role="switch" aria-label="Все вложенные страницы" aria-checked={legacyChildren}
+                  disabled={busy} onClick={() => setLegacyChildren(!legacyChildren)} />
+              </div>
+              <p className="share-note">Для выборочного доступа и пароля обновите схему Supabase (009_page_share_access.sql). Пока доступна обычная публичная ссылка.</p>
+            </> : <>
             <details className="share-subpages">
               <summary><FolderTree size={16}/> <span>Вложенные страницы</span> <small>{branch.filter(item => selected.has(item.page.id)).length} из {branch.length}</small></summary>
               {branch.length > 0 ? <>
@@ -236,6 +268,7 @@ export function SharePageButton({ page, pages, space, scope, enabled, settle, me
                 onChange={event => setPassword(event.target.value)} />
               <small>Не менее 8 символов. Один пароль для всех выбранных страниц.</small>
             </label>}
+            </>}
             {([
               ['tree', 'Показать дерево страниц', FolderTree],
               ['outline', 'Показать оглавление', ListTree],

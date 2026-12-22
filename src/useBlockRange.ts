@@ -125,31 +125,14 @@ export function useBlockRange(editor: NoteEditor, owner: string, onMobilePaint?:
           return
         const bounds = root.getBoundingClientRect()
         if (event.clientY < bounds.top - 6 || event.clientY > bounds.bottom + 12) return
-        const inside = root.contains(target)
-        if (!inside && event.clientX > bounds.left && event.clientX < bounds.right && event.clientY < bounds.bottom)
+        // Inside the editor, including indentation and whitespace after a line,
+        // let ProseMirror handle text ranges. Whole-block drag starts in the margins.
+        if (root.contains(target)) return
+        if (event.clientX > bounds.left && event.clientX < bounds.right && event.clientY < bounds.bottom)
           return
-        const block = inside ? target.closest<HTMLElement>('.bn-block[data-id]') : null
-        if (inside && block) {
-          const content = block.querySelector(':scope > .bn-block-content, :scope > .react-renderer')
-          if (content && !content.querySelector('.bn-inline-content') && !content.matches('.bn-inline-content')) return
-          if (content) {
-            const range = document.createRange()
-            range.selectNodeContents(content.querySelector('.bn-inline-content') ?? content)
-            if (
-              Array.from(range.getClientRects()).some(
-                (r) =>
-                  event.clientX >= r.left - 2 &&
-                  event.clientX <= r.right + 2 &&
-                  event.clientY >= r.top &&
-                  event.clientY <= r.bottom,
-              )
-            )
-              return
-          }
-        }
-        const group = block?.parentElement?.parentElement ?? root.querySelector(':scope > .bn-block-group')
+        const group = root.querySelector(':scope > .bn-block-group')
         if (!group) return
-        const from = block ?? nearest(group, event.clientY, event.clientX)
+        const from = nearest(group, event.clientY, event.clientX)
         if (from) drag = { from, group, x: event.clientX, y: event.clientY, active: false }
       },
       options,

@@ -2,16 +2,21 @@ import { cloud } from './storage'
 import { cloudDeadline, cloudReadTimeout } from './cloudConnection'
 import type { Workspace } from './model'
 import { defaultPresentation, publishedDocument, SHARE_VISIBILITY_VERSION, type Presentation } from './sharedDocument'
+import { readCompatibleShare } from './shareCompatibility'
+
+type PublicationRow = { token: string; page_id: string; include_children: boolean; selected_children?: string[] | null;
+  presentation?: Partial<Presentation>; revision?: number; sync_id?: string; visibility_version?: number }
 
 export async function refreshPublications(space: string, workspace: Workspace, revision: number) {
   if (!cloud) return
-  const columns = 'token,page_id,include_children,selected_children,presentation:document->presentation,revision:document->revision,sync_id:document->>syncId,visibility_version:document->visibilityVersion'
+  const legacyColumns = 'token,page_id,include_children,presentation:document->presentation,revision:document->revision,sync_id:document->>syncId,visibility_version:document->visibilityVersion'
+  let columns = legacyColumns + ',selected_children'
   const table = cloud.from('inlife_page_shares')
   const listing = cloudDeadline(cloudReadTimeout)
-  const { data, error } = await Promise.resolve(table.select(columns)
-    .eq('space_id', space).abortSignal(listing.signal)).finally(listing.dispose)
+  const read = () => table.select(columns).eq('space_id', space).abortSignal(listing.signal)
+  const { result: { data, error } } = await readCompatibleShare(read, () => { columns = legacyColumns; return read() }).finally(listing.dispose)
   if (error) throw error
-  const shares = data
+  const shares = data as unknown as PublicationRow[]
   const outdated = shares.filter(share => Number(share.revision ?? 0) <= revision &&
     (Number(share.revision ?? 0) !== revision || Number(share.visibility_version) !== SHARE_VISIBILITY_VERSION))
   let firstFailure: PromiseRejectedResult | undefined
@@ -41,7 +46,7 @@ export async function refreshPublications(space: string, workspace: Workspace, r
         .eq('token', current.token).abortSignal(signal).maybeSingle()
       if (latest.error) throw latest.error
       if (!latest.data) return
-      current = latest.data
+      current = latest.data as unknown as PublicationRow
     }
     throw new Error('Публикация изменилась во время синхронизации.')
   }

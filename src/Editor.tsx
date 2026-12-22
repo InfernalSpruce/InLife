@@ -2,13 +2,14 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import { filterSuggestionItems, insertOrUpdateBlockForSlashMenu } from '@blocknote/core'
 import { syntaxHighlighter } from '@blocknote/code-block'
 import { ru } from '@blocknote/core/locales'
-import { getDefaultReactSlashMenuItems, SuggestionMenuController, useCreateBlockNote } from '@blocknote/react'
+import { FormattingToolbarController, getDefaultReactSlashMenuItems, SuggestionMenuController, useCreateBlockNote } from '@blocknote/react'
 import { BlockNoteView } from '@blocknote/mantine'
 import { FilePlus, Link2 } from 'lucide-react'
 import { BlockTypeIcon } from './blockTypeIcons'
 import { DriveFileDialog } from './DriveDocument'
 import { CalendarLinkDialog } from './GoogleCalendar'
 import { EditorBlockControls, type BlockActionsProps } from './BlockSideMenu'
+import { EditorFormattingToolbar } from './EditorFormattingToolbar'
 import { editorBlocks, titleOf, type Page, type ViewLayout } from './model'
 import { EmojiArtwork, EmojiCatalogDialog, findEmojis, loadEmojiCatalog } from './EmojiCatalog'
 import { itemIcon } from './IconPicker'
@@ -185,7 +186,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
   const empty = page.blocks.every(block => (!block.type || block.type === 'paragraph') && !block.children?.length
     && (typeof block.content === 'string' ? !block.content.trim() : (!block.content || (Array.isArray(block.content) && !block.content.length))))
   return <PageBlocks.Provider value={{ publicView, readOnly, scope, chooseEmoji: readOnly ? undefined : setEmojiAt, sharedChecks, pageHref, openPage, renderDatabase, renderPageLink, getPage, updateIcon }}>
-    <BlockNoteView className="notes-editor" editor={editor} theme={theme} editable={!readOnly} slashMenu={false} emojiPicker={false} sideMenu={false} onKeyDownCapture={handleContainerEnter} onPasteCapture={event => {
+    <BlockNoteView className="notes-editor" editor={editor} theme={theme} editable={!readOnly} slashMenu={false} emojiPicker={false} sideMenu={false} formattingToolbar={false} onKeyDownCapture={handleContainerEnter} onPasteCapture={event => {
       if (readOnly || event.defaultPrevented || !editor.prosemirrorState.selection.empty ||
         !(event.target instanceof Element) || !event.target.closest('.bn-editor') ||
         event.target.closest('input,textarea,[contenteditable=false]:not(.bn-block-content)')) return
@@ -218,6 +219,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
       applied.current = blocks
       onChange(blocks)
     }}>
+      {!readOnly && <FormattingToolbarController formattingToolbar={EditorFormattingToolbar}/>}
       {!readOnly && <EditorBlockControls page={page} onMobileSelection={onMobileSelection} clearMobileSelection={clearMobileSelection} destinations={destinations} sendToPage={sendToPage} toSubpage={toSubpage} onError={onError} saveComment={saveComment} exportBlocks={exportBlocks} editSource={setAssetAt} editMediaSize={setSizeAt} persistIds={() => onChange(editor.document)} />}
       {!readOnly && <SuggestionMenuController triggerCharacter="/" getItems={async query => {
         const items = getDefaultReactSlashMenuItems(editor).filter(item => !('key' in item && (item.key === 'heading_5' || item.key === 'heading_6' || item.key === 'emoji')))
