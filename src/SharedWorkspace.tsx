@@ -11,15 +11,17 @@ import type { PublishedDocument } from './sharedDocument'
 import { clearViewLink, linkedViewId } from './viewLinks'
 import { duplicateRecords } from './recordCopies'
 import { pageBranch } from './publicationTree'
+import { usePageViews, readPagePreference, rememberPagePreference } from './pageViewState'
 
-export function SharedWorkspace({ source, id, token }: { source: PublishedDocument; id: string; token: string }) {
+export function SharedWorkspace({ source, id, token, theme }: { source: PublishedDocument; id: string; token: string; theme: 'light' | 'dark' }) {
   const [workspace, change] = useState(source)
   const pages = useMemo(() => new Map(workspace.pages.map(page => [page.id, page])), [workspace.pages])
   const page = id ? pages.get(id) : pages.get(source.root)
   const tree = useMemo(() => pageBranch(workspace.pages, source.root), [workspace.pages, source.root])
-  const [treeOpen, setTreeOpen] = useState(true)
+  const viewScope = 'shared:' + source.root
+  const [treeOpen, setTreeOpen] = useState(() => readPagePreference(viewScope, 'tree') !== 'false')
   const [checked, setChecked] = useState<Record<string, boolean>>({})
-  const [activeViews, setActiveViews] = useState<Record<string, string>>({})
+  const activeViews = usePageViews(viewScope)
   const navigate = (id: string) => { if (pages.has(id)) location.hash = encodeURIComponent(id) }
   const updateDatabase = (id: string, update: (database: Database) => Database) => change(current => ({
     ...current, databases: current.databases.map(database => database.id === id ? update(database) : database),
@@ -50,7 +52,9 @@ export function SharedWorkspace({ source, id, token }: { source: PublishedDocume
     const authoredViews = source.pages.find(item => item.id === page.id)?.linkedViews?.[id]
       ?? source.databases.find(item => item.id === id)?.views
     const canCopyView = (viewId: string) => authoredViews?.length ? authoredViews.some(view => view.id === viewId) : viewId === 'default'
-    const activeView = allowedViews?.some(view => view.id === explicitView) ? explicitView : activeViews[placement]
+    const remembered = activeViews.active(placement)
+    const activeView = allowedViews?.some(view => view.id === explicitView) ? explicitView
+      : allowedViews?.some(view => view.id === remembered) ? remembered : undefined
     const removeRows = (pageIds: string[]) => updateDatabase(id, current => ({
       ...current, rows: current.rows.filter(row => !pageIds.includes(row.pageId)),
     }))
@@ -61,7 +65,7 @@ export function SharedWorkspace({ source, id, token }: { source: PublishedDocume
       databases={workspace.databases} pages={pages} scope="local" openPage={navigate}
       viewId={activeView} selectView={viewId => {
         clearViewLink(placement)
-        setActiveViews(current => ({ ...current, [placement]: viewId }))
+        activeViews.select(placement, viewId)
       }}
       allowCsv={source.presentation.download} canCopyView={canCopyView} copyView={viewId => {
         const url = new URL(location.href)
@@ -145,10 +149,18 @@ export function SharedWorkspace({ source, id, token }: { source: PublishedDocume
 
   const headings = page.blocks.filter(block => block.type === 'heading' && block.id)
   const blockId = (id: string) => 'share-' + token + '-' + page.id + '-' + id
+  const checkKeys = new Map<string, string>()
+  const savedChecks: Record<string, boolean> = {}
   const withLocalIds = (blocks: Page['blocks'], parent = ''): Page['blocks'] => blocks.map((block, index) => {
     const path = parent + '/' + index
     const id = blockId(block.id ?? path)
     const children = block.children && withLocalIds(block.children, path)
+    if (block.type === 'checkListItem' && source.pages.some(item => item.id === page.id)) {
+      const key = page.id + '/check:' + (block.id ?? path)
+      checkKeys.set(id, key)
+      const value = readPagePreference(viewScope, key)
+      if (value === 'true' || value === 'false') savedChecks[id] = value === 'true'
+    }
     return block.type === 'checkListItem' ? { ...block, type: 'listvaSharedCheck', id, children }
       : { ...block, id, children }
   })
@@ -166,7 +178,11 @@ export function SharedWorkspace({ source, id, token }: { source: PublishedDocume
   }
   return <div className={source.presentation.tree && tree.length ? 'shared-with-tree' : undefined}>
     {source.presentation.tree && !!tree.length && <aside className="shared-tree">
-      <button type="button" className="button ghost small" aria-expanded={treeOpen} onClick={() => setTreeOpen(open => !open)}>
+      <button type="button" className="button ghost small" aria-expanded={treeOpen} onClick={() => {
+        const next = !treeOpen
+        setTreeOpen(next)
+        rememberPagePreference(viewScope, 'tree', String(next))
+      }}>
         {treeOpen ? 'Свернуть дерево страниц' : 'Показать дерево страниц'}
       </button>
       {treeOpen && <nav aria-label="Дерево страниц">
@@ -201,8 +217,12 @@ export function SharedWorkspace({ source, id, token }: { source: PublishedDocume
           ? block.content.map(part => typeof part === 'string' ? part : 'text' in part ? part.text : '').join('') : ''}
       </button>)}
     </nav>}
-    <Editor key={page.id} page={editorPage} theme="light" scope="local" readOnly publicView
-      sharedChecks={{ values: checked, change: (id, value) => setChecked(current => ({ ...current, [id]: value })) }}
+    <Editor key={page.id} page={editorPage} theme={theme} scope="local" readOnly publicView
+      sharedChecks={{ values: { ...savedChecks, ...checked }, change: (id, value) => {
+        const key = checkKeys.get(id)
+        if (key) rememberPagePreference(viewScope, key, String(value))
+        setChecked(current => ({ ...current, [id]: value }))
+      } }}
       onChange={() => {}} onError={() => {}} getPage={id => pages.get(id)} renderDatabase={renderDatabase}
       renderPageLink={(id, style) => {
         const target = pages.get(id)

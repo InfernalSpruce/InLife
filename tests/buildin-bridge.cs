@@ -161,9 +161,80 @@ internal sealed class BuildinBridgeFixture : HttpMessageHandler
         }
     }
 
+    private sealed class AttachmentToolFixture : HttpMessageHandler
+    {
+        internal int Calls;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
+        {
+            var codec = new JavaScriptSerializer();
+            var rpc = codec.Deserialize<Dictionary<string, object>>(await req.Content.ReadAsStringAsync());
+            var number = Interlocked.Increment(ref Calls);
+            var result = new { structuredContent = new { file = new { url = "https://cdn2.buildin.ai/s3/test-" + number } } };
+            return new HttpResponseMessage(HttpStatusCode.OK) {
+                Content = new StringContent(codec.Serialize(new { id = rpc["id"], result }), Encoding.UTF8, "application/json")
+            };
+        }
+    }
+
+    private sealed class AttachmentMediaFixture : HttpMessageHandler
+    {
+        private int calls;
+        internal readonly TaskCompletionSource<bool> First = new TaskCompletionSource<bool>();
+        internal readonly TaskCompletionSource<bool> Second = new TaskCompletionSource<bool>();
+        internal readonly TaskCompletionSource<bool> Finish = new TaskCompletionSource<bool>();
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
+        {
+            if (req.RequestUri.Host != "cdn2.buildin.ai" || !req.RequestUri.AbsolutePath.StartsWith("/s3/"))
+                throw new Exception("Unexpected media address");
+            if (Interlocked.Increment(ref calls) == 1) First.TrySetResult(true);
+            else Second.TrySetResult(true);
+            await Finish.Task;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("fixture") };
+        }
+    }
+
+    private static async Task VerifyParallelMedia()
+    {
+        var tool = new AttachmentToolFixture();
+        var media = new AttachmentMediaFixture();
+        var bridge = new BuildinConnection();
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(BuildinConnection).GetField("available", flags).SetValue(bridge, new HashSet<string> { "buildin_get_download_url" });
+        typeof(BuildinConnection).GetField("token", flags).SetValue(bridge, "synthetic");
+        typeof(BuildinConnection).GetField("http", flags).SetValue(bridge, new HttpClient(tool));
+        var mediaField = typeof(BuildinConnection).GetField("mediaHttp", BindingFlags.Static | BindingFlags.NonPublic);
+        var original = mediaField.GetValue(null);
+        using (var client = new HttpClient(media))
+        {
+            mediaField.SetValue(null, client);
+            try
+            {
+                var args = new Dictionary<string, object> { { "block_id", Guid.NewGuid().ToString("D") }, { "oss_name", "s3/test" } };
+                var first = bridge.Execute("inlife_read_buildin_attachment", args);
+                var started = await Task.WhenAny(media.First.Task, Task.Delay(5000));
+                if (started != media.First.Task) throw new Exception("First attachment did not reach media transfer");
+                var second = bridge.Execute("inlife_read_buildin_attachment", args);
+                try
+                {
+                    started = await Task.WhenAny(media.Second.Task, Task.Delay(5000));
+                    if (started != media.Second.Task || tool.Calls != 2 || first.IsCompleted)
+                        throw new Exception("A slow CDN download blocks another authorized attachment read");
+                }
+                finally { media.Finish.TrySetResult(true); }
+                var results = await Task.WhenAll(first, second);
+                foreach (var result in results)
+                    if (!Equals(result.GetType().GetProperty("base64").GetValue(result, null), Convert.ToBase64String(Encoding.UTF8.GetBytes("fixture"))))
+                        throw new Exception("Parallel media bytes were changed");
+            }
+            finally { media.Finish.TrySetResult(true); mediaField.SetValue(null, original); }
+        }
+        Console.WriteLine("Passed: CDN downloads overlap serialized MCP authorization and preserve bytes.");
+    }
+
     private static void Main()
     {
         DiscoveryFixture.Verify();
+        VerifyParallelMedia().GetAwaiter().GetResult();
         var mock = new BuildinBridgeFixture();
         var bridge = new BuildinConnection();
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;

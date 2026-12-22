@@ -53,18 +53,40 @@ export async function materializeDirectBuildinFiles(archive: BuildinArchive, sco
   const replacements = new Map<NoteBlock, NoteBlock>()
   const changes = new Map<string, Map<string, Replacement>>()
   const cells = new Map<string, CellRepair[]>()
+  const active = new Map<string, Promise<string | undefined>>()
   let missed = 0
-  for (const [index, source] of transfer.pending.entries()) {
+  let completed = 0
+  async function transferFile(source: DirectFile) {
     let url = saved.get(source.key)
-    if (!url) {
+    // A denied occurrence can still be readable through the next occurrence.
+    while (!url && active.has(source.key)) url = await active.get(source.key)
+    if (url) return url
+    const request = (async () => {
       const payload = 'block' in source ? await read(source.blockId, source.key)
         : await read(source.sourcePageId, source.key, source.propertyId)
       const file = decodeFile(payload, source.name)
-      if (file) {
-        url = await save(file)
-        saved.set(source.key, url)
-      }
+      if (!file) return undefined
+      const location = await save(file)
+      saved.set(source.key, location)
+      return location
+    })().finally(() => active.delete(source.key))
+    active.set(source.key, request)
+    return await request
+  }
+  // Limit simultaneous 8 MB files; wait for every started transfer before reporting an error.
+  for (let offset = 0; offset < transfer.pending.length; offset += 3) {
+    const batch = transfer.pending.slice(offset, offset + 3)
+    const results = await Promise.allSettled(batch.map(async source => {
+      const url = await transferFile(source)
+      progress(++completed)
+      return url
+    }))
+    for (const [index, item] of results.entries()) {
+      if (item.status === 'rejected') throw item.reason
+      applyFile(batch[index], item.value)
     }
+  }
+  function applyFile(source: DirectFile, url: string | undefined) {
     if (!url) missed++
     else if ('block' in source) {
       const after: NoteBlock = { type: source.type, id: source.block.id,
@@ -82,7 +104,6 @@ export async function materializeDirectBuildinFiles(archive: BuildinArchive, sco
         before: source.original, after: JSON.stringify({ name: source.name, source: url }) })
       cells.set(source.databaseId, byDatabase)
     }
-    progress(index + 1)
   }
   if (!replacements.size && !cells.size) return { archive, missed }
   const visit = (blocks: NoteBlock[]): NoteBlock[] => blocks.map(block => {

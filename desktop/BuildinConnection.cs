@@ -30,6 +30,7 @@ internal sealed class BuildinConnection
     private readonly HttpClient http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(35), MaxResponseContentBufferSize = 16 * 1024 * 1024 };
     private readonly SemaphoreSlim gate = new SemaphoreSlim(1);
+    private readonly SemaphoreSlim mediaGate = new SemaphoreSlim(3);
     private readonly SemaphoreSlim refreshGate = new SemaphoreSlim(1);
     private string token, refresh, client, session, redirect;
     private HashSet<string> available;
@@ -41,6 +42,20 @@ internal sealed class BuildinConnection
 
     internal async Task<object> Execute(string action, Dictionary<string, object> args)
     {
+        if (action == "inlife_read_buildin_attachment")
+        {
+            await mediaGate.WaitAsync();
+            try
+            {
+                Uri address;
+                await gate.WaitAsync();
+                try { address = await ResolveAttachment(args ?? new Dictionary<string, object>()); }
+                finally { gate.Release(); }
+                // CDN reads do not use MCP credentials or consume its request budget.
+                return await DownloadAttachment(address);
+            }
+            finally { mediaGate.Release(); }
+        }
         await gate.WaitAsync();
         try
         {
@@ -57,13 +72,12 @@ internal sealed class BuildinConnection
                 await Rpc("notifications/initialized", new {}, true);
                 return await DiscoverSource();
             }
-            if (action == "inlife_read_buildin_attachment") return await ReadAttachment(args ?? new Dictionary<string, object>());
             return await Tool(action, args ?? new Dictionary<string, object>());
         }
         finally { gate.Release(); }
     }
 
-    private async Task<object> ReadAttachment(Dictionary<string, object> args)
+    private async Task<Uri> ResolveAttachment(Dictionary<string, object> args)
     {
         Guid id;
         var blockId = Text(args, "block_id");
@@ -98,6 +112,11 @@ internal sealed class BuildinConnection
             !address.AbsolutePath.StartsWith("/s3/", StringComparison.Ordinal))
             throw new BuildinReadException("Buildin не предоставил безопасный адрес вложения.", 404);
 
+        return address;
+    }
+
+    private static async Task<object> DownloadAttachment(Uri address)
+    {
         try
         {
             using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25)))

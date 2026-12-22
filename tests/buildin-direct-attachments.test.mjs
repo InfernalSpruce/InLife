@@ -84,6 +84,58 @@ test('two authorized blocks referring to the same file use one saved attachment'
     [['listva-file:1', 'План.pdf'], ['listva-file:1', 'Копия.pdf']])
 })
 
+test('parallel transfers stay bounded, preserve source order and retry a denied duplicate through its own location', async () => {
+  const { archive, page, asset } = fixture()
+  const other = Array.from({ length: 5 }, (_, i) => ({ ...asset.block, id: 'other-' + i }))
+  page.blocks.push(...other)
+  rememberDirectBuildinFiles(archive, [asset, ...other.map((block, i) => ({ ...asset, block,
+    blockId: block.id, key: i === 0 ? asset.key : 's3/fixture-' + i, name: block.id }))])
+  let active = 0, peak = 0, downloads = [], uploads = 0
+  const progress = []
+  const result = await materializeDirectBuildinFiles(archive, 'local', async file => {
+    uploads++
+    assert.equal(await file.text(), '%PDF fixture')
+    return 'listva-file:' + file.name
+  }, done => progress.push(done), async (id, key) => {
+    downloads.push([id, key])
+    peak = Math.max(peak, ++active)
+    await new Promise(resolve => setTimeout(resolve, id === 'other-1' ? 1 : 8))
+    active--
+    return id === asset.blockId ? undefined : payload
+  })
+  assert.equal(peak, 3)
+  assert.equal(uploads, 5)
+  assert.equal(result.missed, 1)
+  assert.deepEqual(downloads.filter(([, key]) => key === asset.key).map(([id]) => id), [asset.blockId, 'other-0'])
+  assert.deepEqual(progress, [1, 2, 3, 4, 5, 6])
+  assert.strictEqual(result.archive.pages[0].blocks[0], asset.block)
+  assert.deepEqual(result.archive.pages[0].blocks.slice(1).map(block => block.props.url), other.map(block => 'listva-file:' + block.id))
+})
+
+test('a failed transfer waits for in-flight saves and reuses them on retry without duplicate uploads', async () => {
+  const { archive, page, asset } = fixture()
+  const second = { ...asset.block, id: 'second' }
+  page.blocks.push(second)
+  rememberDirectBuildinFiles(archive, [asset, { ...asset, block: second, blockId: second.id, key: 's3/second', name: 'second' }])
+  let fail = true, uploads = 0
+  const read = async id => {
+    if (fail && id === asset.blockId) throw new Error('expired authorization')
+    return payload
+  }
+  const save = async file => {
+    await new Promise(resolve => setTimeout(resolve, 10))
+    uploads++
+    return 'listva-file:' + file.name
+  }
+  await assert.rejects(materializeDirectBuildinFiles(archive, 'local', save, () => {}, read), /expired authorization/)
+  assert.equal(uploads, 1, 'already started save has finished before retry')
+  fail = false
+  const ready = await materializeDirectBuildinFiles(archive, 'local', save, () => {}, read)
+  assert.equal(ready.missed, 0)
+  assert.equal(uploads, 2)
+  assert.equal(ready.archive.pages[0].blocks[1].props.url, 'listva-file:second')
+})
+
 test('the byte limit is enforced after Base64 decoding even if padding hides one extra byte', async () => {
   const { archive } = fixture()
   const base64 = Buffer.alloc(directFileLimit + 1, 42).toString('base64')

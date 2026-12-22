@@ -30,7 +30,7 @@ import { isNativeAndroid, readCloudProject } from './cloudConfiguration'
 import { version } from '../package.json'
 import { blockPlacements, editorSchema } from './editorSchema'
 import { LinkDatabaseDialog } from './LinkDatabaseDialog'
-import { useCallback, useDeferredValue, useEffect, useMemo, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, Cloud, CloudAlert, CloudCheck, CloudOff, Download, Ellipsis, FileText, Menu, Moon, PanelsTopLeft, Plus, RotateCcw, Search, Settings, Star, Sun, Trash2, Upload, X } from 'lucide-react'
 import type { Session } from '@supabase/supabase-js'
 import { DatabaseTable, EditableCell } from './DatabaseTable'
@@ -55,6 +55,7 @@ import { WorkspaceTrash } from './WorkspaceTrash'
 import { mergeBuildinWorkspace } from './buildinImport'
 import { applyRecordCellEdits, mirrorRecordRelations } from './relationCleanup'
 import { clearDriveAccess } from './googleDrive'
+import { pageViewScope, usePageScroll, usePageViews } from './pageViewState'
 
 const searchPageSize = 40
 const searchModes: [SearchMode, string][] = [['all', 'Везде'], ['titles', 'По заголовкам'], ['records', 'Записи баз']]
@@ -336,8 +337,6 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
   const selected = tabs.find(tab => tab.id === activeTab)?.pageId ?? HOME_ID
   const setSelected = useCallback((pageId: string) => setTabs(items => items.map(tab =>
     tab.id === activeTab && tab.pageId !== pageId ? { ...tab, pageId } : tab)), [activeTab])
-  const scrollByTab = useRef(new Map<string, number>())
-  const pendingTabScroll = useRef<string | null>(null)
   useEffect(() => { sessionStorage.setItem(tabsKey, JSON.stringify({ active: activeTab, items: tabs, closed: closedTabs })) }, [tabsKey, activeTab, tabs, closedTabs])
   const [switching, setSwitching] = useState(false)
   const [spacesOpen, setSpacesOpen] = useState(false)
@@ -441,10 +440,10 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
   const recordViewFields = useRef(new Map<string, string[]>())
   const [preview, setPreview] = useState<{ pageId: string; databaseId: string; mode: 'side' | 'center' } | null>(null)
   const panesByTab = useRef(new Map<string, { side: string; preview: typeof preview }>())
-  const [activeViews, setActiveViews] = useState<Record<string, string>>(() => {
+  const activeViews = usePageViews(workspaceKey(scope, spaceId))
+  const [legacyViews] = useState<Record<string, string>>(() => {
     try { return JSON.parse(sessionStorage.getItem(tabsKey + ':views') ?? '{}') ?? {} } catch { return {} }
   })
-  useEffect(() => { sessionStorage.setItem(tabsKey + ':views', JSON.stringify(activeViews)) }, [tabsKey, activeViews])
 
   useEffect(() => {
     const followHash = () => {
@@ -458,6 +457,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
       sessionStorage.setItem(lastPageKey, id)
     }
     const followHistory = () => {
+      savePageScroll()
       setReveal(null)
       setPreview(null)
       setSidePageId('')
@@ -536,6 +536,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
 
 
   function openPage(id: string) {
+    savePageScroll()
     setReveal(null)
     setPreview(null)
     setSidePageId('')
@@ -552,11 +553,8 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
 
   function switchTab(id: string, pageId: string) {
     if (id === activeTab) return
-    if (activeTab) {
-      scrollByTab.current.set(activeTab, split ? mainShell.current?.scrollTop ?? 0 : window.scrollY)
-      panesByTab.current.set(activeTab, { side: sidePageId, preview })
-    }
-    pendingTabScroll.current = id
+    savePageScroll()
+    if (activeTab) panesByTab.current.set(activeTab, { side: sidePageId, preview })
     history.replaceState(null, '', pageUrl(pageId))
     sessionStorage.setItem(lastPageKey, pageId)
     setActiveTab(id)
@@ -579,6 +577,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
       const next = tabs[index + 1] ?? tabs[index - 1]
       if (next) switchTab(next.id, next.pageId)
       else {
+        savePageScroll()
         history.replaceState(null, '', pageUrl(HOME_ID))
         sessionStorage.removeItem(lastPageKey)
         setActiveTab('')
@@ -586,7 +585,6 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
       }
     }
     panesByTab.current.delete(id)
-    scrollByTab.current.delete(id)
     setTabs(items => items.filter(tab => tab.id !== id))
     requestAnimationFrame(() => mainShell.current?.querySelector<HTMLButtonElement>(
       '.workspace-tab[data-active=true] .workspace-tab-select, .workspace-tab-add')?.focus({ preventScroll: true }))
@@ -769,8 +767,9 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
     const explicitView = linkedViewId(placement)
     const configuredViews = linkedViews ?? database.views
     const availableViews = configuredViews?.length ? configuredViews : [DEFAULT_TABLE_VIEW]
-    const viewKey = activeTab + '/' + placement
-    const activeId = availableViews.some(view => view.id === explicitView) ? explicitView : activeViews[viewKey]
+    const remembered = activeViews.active(placement) ?? legacyViews[activeTab + '/' + placement]
+    const activeId = availableViews.some(view => view.id === explicitView) ? explicitView
+      : availableViews.some(view => view.id === remembered) ? remembered : undefined
     const render = (tab?: string) => <DatabaseTable key={activeTab + '/' + placement + (tab ?? '')} exportMode={exportMode} databases={data.databases} database={linkedViews ? { ...database, views: linkedViews } : database}
       pages={recordPages} hiddenPageIds={hiddenPageIds} openPage={(pageId, mode, hiddenFields) => {
         recordViewFields.current.set(pageId, hiddenFields)
@@ -809,7 +808,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
           .catch(() => setFileError('Не удалось скопировать ссылку на вид.'))
       }} selectView={viewId => {
         clearViewLink(placement)
-        setActiveViews(previous => ({ ...previous, [viewKey]: viewId }))
+        activeViews.select(placement, viewId)
       }}
       scope={scope} addRow={(cells, title, template, parent, after) => addRow(id, cells, title, template, parent, after)}
       addField={(name, kind, sourceId) => {
@@ -1014,28 +1013,12 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
       return exportFile(format, data, host, includePages, scope, state, folders, signal, !!fragment)
     })
   }
-  const pendingScroll = useRef<{ top: number; left: number; pageId: string } | null>(null)
+  const savePageScroll = usePageScroll(page ? pageViewScope(workspaceKey(scope, spaceId), page.id) : undefined,
+    mainShell, split && !mobile, !!(reveal?.pageId === page?.id && reveal) || !!new URLSearchParams(location.search).get('block'))
   const changeSide = (action: () => void) => {
-    const shell = mainShell.current
-    if (shell && page && matchMedia('(min-width: 681px)').matches) {
-      pendingScroll.current = { top: split ? shell.scrollTop : window.scrollY, left: split ? shell.scrollLeft : window.scrollX, pageId: page.id }
-    }
+    savePageScroll()
     action()
   }
-  useLayoutEffect(() => {
-    const position = pendingScroll.current
-    if (!position || position.pageId !== page?.id) return
-    pendingScroll.current = null
-    if (split) mainShell.current?.scrollTo(position.left, position.top)
-    else window.scrollTo(position.left, position.top)
-  }, [split, page?.id])
-  useLayoutEffect(() => {
-    if (pendingTabScroll.current !== activeTab) return
-    pendingTabScroll.current = null
-    const scroll = scrollByTab.current.get(activeTab) ?? 0
-    const frame = requestAnimationFrame(() => window.scrollTo(0, scroll))
-    return () => cancelAnimationFrame(frame)
-  }, [activeTab])
   const resizeSide = <ResizeGrip className="side-pane-grip" label="Ширина правой панели" size={sideWidth} min={300} max={780} reverse
     onResize={setSideWidth} onCommit={width => { setSideWidth(width); localStorage.setItem('listva-side-width', String(width)) }} />
   return <div className={'app-shell' + (sidebarHidden ? ' sidebar-hidden' : '') + (split ? ' has-side-pane' : '')}
@@ -1356,6 +1339,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
         setExportOpen(false)
       }} />}
     {preview && previewPage && previewDatabase && previewRow && <RecordPreview key={preview.pageId}
+      scrollKey={pageViewScope(workspaceKey(scope, spaceId) + ':' + preview.mode, preview.pageId)}
       page={previewPage} row={previewRow} context={{ row: previewRow, page: previewPage, fields: previewDatabase.fields,
         databases: data?.databases ?? [], pages: pageMap, hiddenPageIds, scope, open: () => openPage(previewPage.id) }} fields={previewDatabase.fields} hiddenIds={[...(previewPage.hiddenPropertyIds ?? []), ...(recordViewFields.current.get(previewPage.id) ?? previewDatabase.views?.[0]?.hiddenFieldIds ?? [])]} scope={scope} theme={theme} mode={preview.mode}
       resize={resizeSide} editorProps={editorLinks(previewPage)} close={() => changeSide(() => setPreview(null))} navigate={() => openPage(preview.pageId)}
@@ -1366,7 +1350,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
       page={pageMap.get(quickDialog.id)!} mode={quickDialog.mode} candidates={parentsFor(quickDialog.id)}
       close={() => setQuickDialog(null)} save={value => updatePage(quickDialog.id, item => quickDialog.mode === 'rename'
         ? { ...item, title: value } : { ...item, parentId: value || null })} />}
-    {sidePage && <SidePage key={sidePage.id} label={titleOf(sidePage)} resize={resizeSide} close={() => changeSide(() => setSidePageId(''))} open={() => openPage(sidePage.id)}>
+    {sidePage && <SidePage key={sidePage.id} scrollKey={pageViewScope(workspaceKey(scope, spaceId) + ':side', sidePage.id)} label={titleOf(sidePage)} resize={resizeSide} close={() => changeSide(() => setSidePageId(''))} open={() => openPage(sidePage.id)}>
       <h2>{titleOf(sidePage)}</h2>
       <Editor page={sidePage} scope={scope} theme={theme} {...editorLinks(sidePage)} onError={setFileError}
         onChange={blocks => updatePage(sidePage.id, item => ({ ...item, blocks }))} />
@@ -1477,7 +1461,7 @@ export function App() {
   }, [])
 
   const shared = new URLSearchParams(location.search).get('share')
-  if (shared !== null) return <SharedPageView token={shared} />
+  if (shared !== null) return <SharedPageView token={shared} theme={theme} />
   const requestedCopy = new URLSearchParams(location.search).get('copy')
   const copy = requestedCopy && isCopyScope(requestedCopy) ? requestedCopy : null
   if (!ready && !copy && !localWhileRestoring) return <Startup />

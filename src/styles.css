@@ -1672,6 +1672,7 @@ html:has(.view-settings-dialog[open]) { overflow: hidden }
 .share-buttons { flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 8px; }
 .shared-page { max-width: 850px; margin: auto; padding: 30px clamp(15px,4vw,48px) 55px; overflow-wrap: anywhere; }
 .shared-page p { white-space: pre-wrap; }
+:where(.shared-page) a { color: var(--accent-dark); text-underline-offset: .15em; }
 .rich-shared-page { max-width: none; }
 .rich-shared-page .shared-document { margin-inline: auto; }
 .rich-shared-page .shared-title { margin-bottom: 16px; }

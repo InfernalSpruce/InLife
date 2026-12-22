@@ -56,7 +56,7 @@ jobs:
 
   publish:
     # These releases are published manually with both verified Windows and signed Android assets.
-    if: github.ref_name != 'v0.2.22' && github.ref_name != 'v0.2.23'
+    if: github.ref_name != 'v0.2.22' && github.ref_name != 'v0.2.23' && github.ref_name != 'v0.2.24'
     needs: [verify, windows]
     runs-on: ubuntu-latest
     permissions:

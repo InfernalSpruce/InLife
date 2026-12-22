@@ -366,6 +366,8 @@ async function collectBuildinSelection(source: BuildinSource, ids: Set<string>, 
     }
     const visited = new Set([...ancestors, parent])
     const result: NoteBlock[] = []
+    const linkedPages = new Set<string>()
+    const linkedDatabases = new Set<string>()
     const all: Dict[] = embedded ?? []
     const bodyRead = embedded ?? await readAvailable(() => remaining('buildin_get_block_children', { block_id: parent }, undefined, undefined, all, read),
       'Содержимое «' + (pageByInternalId.get(pageId)?.title || 'Без названия') + '»')
@@ -391,13 +393,15 @@ async function collectBuildinSelection(source: BuildinSource, ids: Set<string>, 
         if (databaseId && standaloneDatabases.has(databaseSource)) {
           await databasePage({ id: databaseSource, name, database: true }, pageId)
           const hostId = databaseHosts.get(databaseSource)
-          if (hostId && hostId !== pageId && !result.some(block => block.type === 'listvaSubpage' && block.props?.pageId === hostId)) {
+          if (hostId && hostId !== pageId && !linkedPages.has(hostId)) {
+            linkedPages.add(hostId)
             if (!confirmedParents.has(hostId)) confirmedParents.set(hostId, pageId)
             result.push({ type: 'listvaSubpage', props: { pageId: hostId, appearance: 'row' } })
           }
         } else if (databaseId) {
           if (!inlineOwners.has(databaseSource)) inlineOwners.set(databaseSource, pageId)
-          if (!result.some(block => block.type === 'listvaDatabase' && block.props?.databaseId === databaseId)) {
+          if (!linkedDatabases.has(databaseId)) {
+            linkedDatabases.add(databaseId)
             result.push({ type: 'listvaDatabase', props: { databaseId } })
           }
         }
@@ -409,7 +413,8 @@ async function collectBuildinSelection(source: BuildinSource, ids: Set<string>, 
         const target = validId(reference) ? reference : id
         await page(target, pageId, title(value.title))
         const child = pages.get(target)
-        if (child && child.id !== pageId && !result.some(block => block.type === 'listvaSubpage' && block.props?.pageId === child.id)) {
+        if (child && child.id !== pageId && !linkedPages.has(child.id)) {
+          linkedPages.add(child.id)
           if (!confirmedParents.has(child.id)) confirmedParents.set(child.id, pageId)
           result.push({ type: 'listvaSubpage', props: { pageId: child.id, appearance: 'row' } })
         }
@@ -481,7 +486,8 @@ async function collectBuildinSelection(source: BuildinSource, ids: Set<string>, 
         const target = pages.get(mindId)
         if (target && target.id !== pageId) {
           if (!confirmedParents.has(target.id)) confirmedParents.set(target.id, pageId)
-          if (!result.some(block => block.type === 'listvaSubpage' && block.props?.pageId === target.id)) {
+          if (!linkedPages.has(target.id)) {
+            linkedPages.add(target.id)
             result.push({ type: 'listvaSubpage', props: { pageId: target.id, appearance: 'row' } })
           }
           continue

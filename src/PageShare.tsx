@@ -11,6 +11,8 @@ import { SharedWorkspace } from './SharedWorkspace'
 import { PageCoverPreview } from './PageMedia'
 import { useAnchoredPopover } from './useAnchoredPopover'
 import { readCompatibleShare } from './shareCompatibility'
+import { ShareSchemaUpgrade } from './ShareSchemaUpgrade'
+import { pageViewScope, usePageScroll, readPagePreference, rememberPagePreference } from './pageViewState'
 
 type Line = { type: string; text: string; image?: string; target?: string; children?: Line[] }
 type SharedPage = { id: string; title: string; cover?: string; coverPosition?: CoverPosition; parentId?: string; lines: Line[] }
@@ -240,7 +242,7 @@ export function SharePageButton({ page, pages, space, scope, enabled, settle, me
                 <button type="button" className="share-switch" role="switch" aria-label="Все вложенные страницы" aria-checked={legacyChildren}
                   disabled={busy} onClick={() => setLegacyChildren(!legacyChildren)} />
               </div>
-              <p className="share-note">Для выборочного доступа и пароля обновите схему Supabase (009_page_share_access.sql). Пока доступна обычная публичная ссылка.</p>
+              <ShareSchemaUpgrade projectUrl={cloudProjectUrl} recheck={() => void load()}/>
             </> : <>
             <details className="share-subpages">
               <summary><FolderTree size={16}/> <span>Вложенные страницы</span> <small>{branch.filter(item => selected.has(item.page.id)).length} из {branch.length}</small></summary>
@@ -313,23 +315,33 @@ function downloadSharedPage(page: SharedPage) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000)
 }
 
-function SharedLine({ line, anchor }: { line: Line; anchor?: string }) {
+function SharedLine({ line, anchor, viewScope, path }: { line: Line; anchor?: string; viewScope: string; path: string }) {
+  const [expanded, setExpanded] = useState(() => readPagePreference(viewScope, 'toggle:' + path) === 'true')
+  const [checked, setChecked] = useState(() => readPagePreference(viewScope, 'check:' + path) === 'true')
   const title = line.type === 'heading' ? <h2 id={anchor}>{line.text}</h2> : line.type === 'quote' ? <blockquote>{line.text}</blockquote>
-    : line.type === 'checkListItem' ? <label className="shared-check"><input aria-label={line.text || 'Отметить задачу'} type="checkbox" />{line.text}</label>
+    : line.type === 'checkListItem' ? <label className="shared-check"><input aria-label={line.text || 'Отметить задачу'} type="checkbox" checked={checked} onChange={event => {
+      const value = event.currentTarget.checked
+      setChecked(value)
+      rememberPagePreference(viewScope, 'check:' + path, String(value))
+    }} />{line.text}</label>
     : line.type === 'codeBlock' ? <pre>{line.text}</pre> : line.type === 'divider' ? <hr />
     : line.type === 'link' && line.target ? <p><a href={'#' + encodeURIComponent(line.target)}>{line.text}</a></p>
     : line.text && <p>{line.text}</p>
   return (line.type === 'toggleListItem' || line.type === 'heading' && !!line.children?.length)
-    ? <details className="shared-line shared-toggle"><summary>{line.text}</summary>
-      {line.children?.map((child, index) => <SharedLine line={child} key={index}/>)}</details>
+    ? <details className="shared-line shared-toggle" open={expanded} onToggle={event => {
+      const open = event.currentTarget.open
+      setExpanded(open)
+      rememberPagePreference(viewScope, 'toggle:' + path, String(open))
+    }}><summary>{line.text}</summary>
+      {line.children?.map((child, index) => <SharedLine line={child} key={index} viewScope={viewScope} path={path + '/' + index}/>)}</details>
     : <div className={'shared-line shared-' + (line.type === 'listvaCallout' ? 'callout' : 'block')}>
     {line.image && <img src={line.image} alt="" loading="lazy" referrerPolicy="no-referrer" />}
     {title}
-    {line.children?.map((child, index) => <SharedLine line={child} key={index} />)}
+    {line.children?.map((child, index) => <SharedLine line={child} key={index} viewScope={viewScope} path={path + '/' + index} />)}
   </div>
 }
 
-export function SharedPageView({ token }: { token: string }) {
+export function SharedPageView({ token, theme }: { token: string; theme: 'light' | 'dark' }) {
   const [access, setAccess] = useState<{ token: string; status: string; document?: SharedDocument | PublishedDocument }>()
   const [attempt, setAttempt] = useState('')
   const [checking, setChecking] = useState(false)
@@ -391,7 +403,7 @@ export function SharedPageView({ token }: { token: string }) {
     finally { deadline.dispose(); setChecking(false) }
   }
   useEffect(() => {
-    const update = () => { setId(location.hash.slice(1)); window.scrollTo(0, 0) }
+    const update = () => { savePageScroll(); setId(location.hash.slice(1)) }
     window.addEventListener('hashchange', update)
     return () => window.removeEventListener('hashchange', update)
   }, [])
@@ -401,6 +413,11 @@ export function SharedPageView({ token }: { token: string }) {
     legacy?.pages.find(item => item.id === legacy.root), [legacy, id])
   let pageId = ''
   try { pageId = decodeURIComponent(id) } catch { /* Malformed hash. */ }
+  const visibleId = published?.pages.find(item => item.id === (pageId || published.root))?.id ?? page?.id
+  const viewScope = 'shared:' + (published?.root ?? legacy?.root ?? '')
+  const scrollKey = visibleId ? pageViewScope(viewScope, visibleId) : undefined
+  const savePageScroll = usePageScroll(scrollKey, content)
+  useEffect(() => { if (published && !visibleId) window.scrollTo(0, 0) }, [published, visibleId, pageId])
   const linkedChildren = new Set<string>()
   const collectLinks = (lines: Line[]) => {
     for (const line of lines) {
@@ -425,7 +442,7 @@ export function SharedPageView({ token }: { token: string }) {
   const headings = page?.lines.flatMap((line, index) => line.type === 'heading' && line.text ? [{ title: line.text, index }] : []) ?? []
   return <main ref={content} className={'shared-page' + (published ? ' rich-shared-page' : '')}>
     <meta name="robots" content="noindex,nofollow" />
-    {published ? <SharedWorkspace key={token} source={published} id={pageId} token={token}/>
+    {published ? <SharedWorkspace key={token} source={published} id={pageId} token={token} theme={theme}/>
       : !state ? <p>Открываем страницу…</p>
         : ['locked', 'invalid', 'limited', 'retry'].includes(state.status) ? <form className="shared-password" onSubmit={event => { event.preventDefault(); void unlock() }}>
           <LockKeyhole size={24} aria-hidden="true"/>
@@ -448,7 +465,7 @@ export function SharedPageView({ token }: { token: string }) {
         {headings.map(({ index, title }) => <button key={index} className="button ghost small" type="button"
           onClick={() => window.document.getElementById('shared-heading-' + index)?.scrollIntoView()}>{title}</button>)}
       </nav>}
-      {page.lines.map((line, index) => <SharedLine line={line} anchor={'shared-heading-' + index} key={index} />)}
+      {page.lines.map((line, index) => <SharedLine line={line} anchor={'shared-heading-' + index} key={page.id + '/' + index} viewScope={viewScope + ':' + page.id} path={String(index)} />)}
       {legacy?.pages.filter(item => item.parentId === page.id && !linkedChildren.has(item.id)).map(item =>
         <p key={item.id}><a href={'#' + encodeURIComponent(item.id)}>{item.title}</a></p>)}
     </>}
