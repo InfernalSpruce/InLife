@@ -2,6 +2,7 @@ using System.Net.Http;
 using System.Text.RegularExpressions;
 using System;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
@@ -47,8 +48,46 @@ internal sealed class InLifeWindow : Form
     private readonly Button refresh = new Button { Dock = DockStyle.Top, Height = 39, Visible = false,
         FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(224, 238, 255), ForeColor = Color.FromArgb(19, 61, 110),
         Text = "↓  Доступно обновление InLife  ·  Перезагрузить" };
+    [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr handle, int index);
+    [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr handle, int index, int style);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr handle, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    private const int CaptionStyle = 0x00C00000;
+    private bool windowChromeSupported;
+    private bool windowChromeActive;
+
+    private void SetWindowChrome(bool active)
+    {
+        if (windowChromeActive == active || IsDisposed || !IsHandleCreated) return;
+        var style = GetWindowLong(Handle, -16);
+        SetWindowLong(Handle, -16, active ? style & ~CaptionStyle : style | CaptionStyle);
+        windowChromeActive = active;
+        SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0037);
+        ReportWindowState();
+    }
+
+    private void ReportWindowState()
+    {
+        if (windowChromeActive && !IsDisposed && web.CoreWebView2 != null && web.Source != null && OnSite(web.Source.AbsoluteUri))
+            web.CoreWebView2.PostWebMessageAsString("inlife:window:state:" + (WindowState == FormWindowState.Maximized ? "maximized" : "normal"));
+    }
+
+    private bool ReceiveWindowChrome(string command)
+    {
+        if (!windowChromeSupported || !command.StartsWith("inlife:window:", StringComparison.Ordinal)) return false;
+        switch (command)
+        {
+            case "inlife:window:ready": SetWindowChrome(true); ReportWindowState(); break;
+            case "inlife:window:unready": SetWindowChrome(false); break;
+            case "inlife:window:minimize": if (windowChromeActive) WindowState = FormWindowState.Minimized; break;
+            case "inlife:window:maximize": if (windowChromeActive) WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized; break;
+            case "inlife:window:close": if (windowChromeActive) Close(); break;
+        }
+        return true;
+    }
+
     private bool checking;
     private readonly bool smoke;
+    private readonly bool smokeWindow;
     private readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill };
     private readonly Panel startup = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(248, 250, 253) };
     private readonly PictureBox startupMark = new PictureBox { Size = new Size(62, 62), SizeMode = PictureBoxSizeMode.Zoom };
@@ -80,7 +119,8 @@ internal sealed class InLifeWindow : Form
         Application.SetCompatibleTextRenderingDefault(false);
         if (args.Length == 2 && args[0] == "--check-preview-profile")
             return Preview && args[1] == (UseMainProfile ? "main" : "isolated") ? 0 : 2;
-        var smoke = args.Length == 1 && args[0] == "--smoke";
+        var smokeWindow = args.Length == 1 && args[0] == "--smoke-window";
+        var smoke = smokeWindow || (args.Length == 1 && args[0] == "--smoke");
         if (!smoke && UseMainProfile && AnotherInLifeIsRunning())
         {
             MessageBox.Show("Закройте обычный InLife, затем снова запустите тестовую сборку. Они используют один профиль.",
@@ -88,14 +128,15 @@ internal sealed class InLifeWindow : Form
             return 5;
         }
         if (!smoke && Offline && !Preview && PortableUpdate.LaunchCurrent()) return 0;
-        using (var app = new InLifeWindow(smoke))
+        using (var app = new InLifeWindow(smoke, smokeWindow))
             Application.Run(app);
         return smoke ? Environment.ExitCode : 0;
     }
 
-    private InLifeWindow(bool smoke)
+    private InLifeWindow(bool smoke, bool smokeWindow)
     {
         this.smoke = smoke;
+        this.smokeWindow = smokeWindow;
         buildin.CoolingDown += until =>
         {
             if (!IsDisposed && web.CoreWebView2 != null && web.Source != null && OnSite(web.Source.AbsoluteUri))
@@ -119,6 +160,7 @@ internal sealed class InLifeWindow : Form
         WindowState = FormWindowState.Maximized;
         Size = new Size(1240, 850);
         MinimumSize = new Size(435, 400);
+        SizeChanged += delegate { ReportWindowState(); };
         status.Text = "InLife\r\n\r\nОткрываем пространство…";
         status.Font = new Font("Segoe UI", 13F);
         refresh.FlatAppearance.BorderSize = 0;
@@ -140,22 +182,30 @@ internal sealed class InLifeWindow : Form
             try
             {
                 var shared = !smoke && UseMainProfile;
-                var profile = Path.Combine(ProfileRoot, smoke ? "SmokeWebView2" : Preview && !shared ? "AuditPreviewWebView2" : "WebView2");
+                var profile = Path.Combine(ProfileRoot, smokeWindow ? "SmokeWindowWebView2" : smoke ? "SmokeWebView2" : Preview && !shared ? "AuditPreviewWebView2" : "WebView2");
                 var options = shared ? new CoreWebView2EnvironmentOptions { ExclusiveUserDataFolderAccess = true } : null;
                 var environment = await CoreWebView2Environment.CreateAsync(null, profile, options);
                 if (IsDisposed) return;
                 await web.EnsureCoreWebView2Async(environment);
                 if (IsDisposed) return;
-                web.CoreWebView2.Settings.IsWebMessageEnabled = Offline && !smoke;
+                web.CoreWebView2.Settings.IsWebMessageEnabled = Offline && (!smoke || smokeWindow);
                 web.CoreWebView2.Settings.AreHostObjectsAllowed = false;
                 if (Offline)
                 {
                     web.CoreWebView2.SetVirtualHostNameToFolderMapping(Home.IdnHost, Bundle, CoreWebView2HostResourceAccessKind.Deny);
-                    if (!smoke)
+                    if (!smoke || smokeWindow)
                     {
+                        try
+                        {
+                            web.CoreWebView2.Settings.IsNonClientRegionSupportEnabled = true;
+                            windowChromeSupported = true;
+                        }
+                        catch (NotImplementedException) { }
+                        catch (COMException) { }
                         await web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
                             "if (window.top === window) { window.inlifePortableUpdates = location.origin === 'https://inlife.example';" +
                             "window.inlifeLocalPreview = " + (Preview ? "true" : "false") + ";" +
+                            "window.inlifeWindowChrome = " + (windowChromeSupported ? "true" : "false") + ";" +
                             "window.inlifeSupabaseUsage = window.inlifePortableUpdates && !window.inlifeLocalPreview; }");
                         web.CoreWebView2.WebMessageReceived += ReceiveUpdate;
                     }
@@ -182,6 +232,8 @@ internal sealed class InLifeWindow : Form
                     if (e.IsUserInitiated && OnSite(e.Uri)) web.CoreWebView2.Navigate(e.Uri);
                     else if (e.IsUserInitiated) OpenExternal(e.Uri);
                 };
+                web.CoreWebView2.ContentLoading += delegate { SetWindowChrome(false); };
+                web.CoreWebView2.ProcessFailed += delegate { SetWindowChrome(false); };
                 web.CoreWebView2.NavigationCompleted += async delegate(object sender, CoreWebView2NavigationCompletedEventArgs e)
                 {
                     startup.Visible = !e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled;
@@ -202,6 +254,13 @@ internal sealed class InLifeWindow : Form
                                 var ready = await web.CoreWebView2.ExecuteScriptAsync("!!document.querySelector('.sync-button')");
                                 if (ready == "true")
                                 {
+                                    if (smokeWindow)
+                                    {
+                                        if (!windowChromeActive) { await System.Threading.Tasks.Task.Delay(160); continue; }
+                                        var nativeReady = await TestWindowChrome();
+                                        if (nativeReady) Environment.ExitCode = 0;
+                                        break;
+                                    }
                                     if (Offline)
                                     {
                                         await web.CoreWebView2.ExecuteScriptAsync("document.querySelector('.sync-button').click()");
@@ -247,6 +306,7 @@ internal sealed class InLifeWindow : Form
         string value;
         try { value = message.TryGetWebMessageAsString(); }
         catch (ArgumentException) { return; }
+        if (ReceiveWindowChrome(value)) return;
         var usage = Regex.Match(value, @"\Ainlife:supabase-usage:(connect|refresh):([a-z0-9]{20}):([a-f0-9-]{36}):([a-f0-9-]{36})\z");
         if (usage.Success)
         {
@@ -278,6 +338,30 @@ internal sealed class InLifeWindow : Form
         }
         catch { ReportUpdate("failed"); }
         finally { downloading = false; }
+    }
+
+    private async System.Threading.Tasks.Task<bool> TestWindowChrome()
+    {
+        if ((GetWindowLong(Handle, -16) & CaptionStyle) != 0) return false;
+        var ready = await web.CoreWebView2.ExecuteScriptAsync("!!document.querySelector('.native-titlebar .workspace-tabs')");
+        if (ready != "true") return false;
+        await web.CoreWebView2.ExecuteScriptAsync("document.querySelectorAll('.sidebar .tree-page')[1]?.click()");
+        await System.Threading.Tasks.Task.Delay(250);
+        if (!windowChromeActive || (GetWindowLong(Handle, -16) & CaptionStyle) != 0) return false;
+        var initial = WindowState;
+        await web.CoreWebView2.ExecuteScriptAsync("document.querySelectorAll('.native-window-controls button')[1].click()");
+        await System.Threading.Tasks.Task.Delay(250);
+        if (WindowState == initial) return false;
+        await web.CoreWebView2.ExecuteScriptAsync("document.querySelectorAll('.native-window-controls button')[1].click()");
+        await System.Threading.Tasks.Task.Delay(250);
+        if (WindowState != initial) return false;
+        await web.CoreWebView2.ExecuteScriptAsync("document.querySelector('.native-window-controls button').click()");
+        await System.Threading.Tasks.Task.Delay(250);
+        if (WindowState != FormWindowState.Minimized) return false;
+        WindowState = initial;
+        SetWindowChrome(false);
+        var restored = (GetWindowLong(Handle, -16) & CaptionStyle) == CaptionStyle;
+        return restored;
     }
 
     private void ReportUpdate(string stage)

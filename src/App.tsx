@@ -1,4 +1,5 @@
 import { PageNavigation } from './PageNavigationButtons'
+import { NativeTitleBar, nativeTitleBar } from './NativeTitleBar'
 import { PageLinkCard } from './PageLinkCard'
 import type { RecordAction } from './RecordActions'
 import { duplicateRecords, duplicateWorkspaceItem } from './recordCopies'
@@ -1010,8 +1011,26 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
   }
   const resizeSide = <ResizeGrip className="side-pane-grip" label="Ширина правой панели" size={sideWidth} min={300} max={780} reverse
     onResize={setSideWidth} onCommit={width => { setSideWidth(width); localStorage.setItem('listva-side-width', String(width)) }} />
-  return <div className={'app-shell' + (sidebarHidden ? ' sidebar-hidden' : '') + (split ? ' has-side-pane' : '')}
+  const workspaceTabs = <div className="workspace-tabs" id="workspace-tabs" data-mobile-open={mobileTabs} data-export-control>
+          <div className="workspace-tab-list" role="group" aria-label="Открытые вкладки">{tabs.map(tab => {
+            const tabPage = pageMap.get(tab.pageId) ?? (tab.id === activeTab ? page : undefined)
+            const Icon = itemIcon(tabPage?.icon)
+            const title = tabPage ? titleOf(tabPage) : 'Страница недоступна'
+            return <div key={tab.id} className="workspace-tab" data-active={tab.id === activeTab}>
+              <button type="button" className="workspace-tab-select" aria-pressed={tab.id === activeTab} title={title}
+                onClick={() => { if (tab.id !== activeTab) switchTab(tab.id, tab.pageId); setMobileTabs(false) }}><span className="chrome-page-icon" aria-hidden="true"><Icon size={15}/></span><span>{title}</span></button>
+              <button type="button" className="icon-button workspace-tab-close"
+                aria-label={'Закрыть вкладку «' + title + '»'} title="Закрыть вкладку" onClick={() => closeTab(tab.id)}><X size={14}/></button>
+            </div>
+          })}</div>
+          <button type="button" className="icon-button workspace-tab-add" aria-label="Новая вкладка" title="Новая вкладка" onClick={() => addTab()}><Plus size={17}/></button>
+          {!!closedTabs.length && <button type="button" className="icon-button workspace-tab-add"
+            aria-label="Открыть закрытую вкладку" title="Открыть закрытую вкладку" onClick={reopenTab}><RotateCcw size={15}/></button>}
+        </div>
+  const homePage = pageMap.get(HOME_ID) ?? pages.find(item => !item.parentId)
+  return <div data-native-chrome={nativeTitleBar || undefined} className={'app-shell' + (sidebarHidden ? ' sidebar-hidden' : '') + (split ? ' has-side-pane' : '')}
     style={{ '--sidebar-width': sidebarWidth + 'px', '--side-width': sideWidth + 'px' } as CSSProperties}>
+    {nativeTitleBar && <NativeTitleBar tabs={workspaceTabs} home={homePage ? () => openPage(homePage.id) : undefined}/> }
     {mobileMenu && <button className="mobile-backdrop" aria-label="Закрыть меню" onClick={() => setMobileMenu(false)} />}
     <aside className={'sidebar' + (mobileMenu ? ' shown' : '')}>
       {mobile && mobileMenu && <MobileSidebarEdge close={() => setMobileMenu(false)}/>}
@@ -1167,27 +1186,12 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
             if (result === 'failed') throw new Error('Импортированные страницы пока не удалось сохранить. Повторите импорт.')
             return result
           }} />}
-        <div className="workspace-tabs" id="workspace-tabs" data-mobile-open={mobileTabs} data-export-control>
-          <div className="workspace-tab-list" role="group" aria-label="Открытые вкладки">{tabs.map(tab => {
-            const tabPage = pageMap.get(tab.pageId) ?? (tab.id === activeTab ? page : undefined)
-            const Icon = itemIcon(tabPage?.icon)
-            const title = tabPage ? titleOf(tabPage) : 'Страница недоступна'
-            return <div key={tab.id} className="workspace-tab" data-active={tab.id === activeTab}>
-              <button type="button" className="workspace-tab-select" aria-pressed={tab.id === activeTab} title={title}
-                onClick={() => { if (tab.id !== activeTab) switchTab(tab.id, tab.pageId); setMobileTabs(false) }}><span className="chrome-page-icon" aria-hidden="true"><Icon size={15}/></span><span>{title}</span></button>
-              <button type="button" className="icon-button workspace-tab-close"
-                aria-label={'Закрыть вкладку «' + title + '»'} title="Закрыть вкладку" onClick={() => closeTab(tab.id)}><X size={14}/></button>
-            </div>
-          })}</div>
-          <button type="button" className="icon-button workspace-tab-add" aria-label="Новая вкладка" title="Новая вкладка" onClick={() => addTab()}><Plus size={17}/></button>
-          {!!closedTabs.length && <button type="button" className="icon-button workspace-tab-add"
-            aria-label="Открыть закрытую вкладку" title="Открыть закрытую вкладку" onClick={reopenTab}><RotateCcw size={15}/></button>}
-        </div>
+        {!nativeTitleBar && workspaceTabs}
         <header className="topbar">
           <button className="icon-button mobile-toggle" aria-label="Открыть меню" onClick={() => setMobileMenu(true)}><Menu size={23} /></button>
           {sidebarHidden && <button className="icon-button sidebar-show" aria-label="Показать левое меню" title="Показать левое меню"
             onClick={() => saveSidebarHidden(false)}><ChevronsRight size={19} /></button>}
-          {!mobile && <PageNavigation />}
+          {!mobile && !nativeTitleBar && <PageNavigation />}
           {mobile && page ? <details className="popover mobile-page-path" key={page.id}>
             <summary aria-label="Показать путь к странице"><span className="chrome-page-icon" aria-hidden="true"><CurrentPageIcon size={15}/></span><strong>{titleOf(page)}</strong><ChevronDown size={14} aria-hidden="true"/></summary>
             <nav className="popup mobile-page-path-list" aria-label="Путь к странице">

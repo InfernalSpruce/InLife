@@ -645,8 +645,8 @@ select > option.option-chip { display: block }
 
 /* Sidebar actions */
 .sidebar-top, .sidebar > .search { flex-shrink: 0 }
-.sidebar-scroll { min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain }
-.sidebar-scroll nav { overflow: visible }
+.sidebar-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain }
+.sidebar-scroll nav { overflow: visible; margin: 0; padding: 0 2px 2px; }
 .sidebar-scroll .sidebar-favorites { max-height: none; overflow: visible }
 .page-row-actions { display: inline-flex; align-items: center; gap: 1px; opacity: 0; flex: 0 0 auto }
 .tree-line:is(:hover, :focus-within) .page-row-actions, .page-row-actions.menu-open { opacity: 1 }
@@ -1139,7 +1139,7 @@ html:has(.view-settings-dialog[open]) { overflow: hidden }
 .notes-editor .bn-block-content[data-content-type=heading][data-level="2"] { --level: 23px }
 .notes-editor .bn-block-content[data-content-type=heading][data-level="3"] { --level: 19px }
 .notes-editor .bn-block-content[data-content-type=heading][data-level="4"] { --level: 16px }
-.notes-editor .bn-block-content[data-content-type=heading] > .bn-inline-content { font-weight: 650 }
+.notes-editor .bn-block-content[data-content-type=heading] > .bn-inline-content { font-weight: 600 }
 .notes-editor .bn-block-content[data-content-type=quote] { border-inline-start-color: var(--muted) }
 .notes-editor .bn-block-content[data-content-type=checkListItem] > div:has(> input) { padding-top: calc((1.55em - 19px) / 2) }
 .inline-page-reference a, .link-row .page-link-title {
@@ -1217,9 +1217,9 @@ html:has(.view-settings-dialog[open]) { overflow: hidden }
 #workspace-trash { inset: auto auto 52px 12px }
 .workspace-popover h2 { font-size: 14px; margin: 2px 6px 6px }
 .workspace-popover p { margin: 8px 6px; color: var(--muted); font-size: 13px }
-#workspace-trash .trash-search { display: flex; flex-direction: row; align-items: center; gap: 7px; padding: 5px 8px; margin: 5px; border: 1px solid var(--border); border-radius: 7px; }
+#workspace-trash .trash-search { display: flex; flex-direction: row; align-items: center; gap: 7px; padding: 2px 8px; margin: 5px; border: 1px solid var(--border); border-radius: 7px; }
 .trash-search > svg { flex: 0 0 16px; }
-#workspace-trash .trash-search input { flex: 1 1 0; width: auto; min-width: 0; border: 0; background: transparent; color: var(--ink); }
+#workspace-trash .trash-search input { flex: 1 1 0; width: auto; min-width: 0; min-height: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: var(--ink); }
 .trash-results { margin: 0; padding: 0; list-style: none; }
 .trash-results li { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 6px; border-radius: 6px; }
 .trash-results li:hover { background: var(--hover); }
@@ -1527,7 +1527,8 @@ html:has(.view-settings-dialog[open]) { overflow: hidden }
 .bn-container { --mantine-font-family: var(--inlife-ui-font); }
 .bn-suggestion-menu .bn-mt-suggestion-menu-item-section[data-position=left] svg { width: 15px; height: 15px; }
 .bn-suggestion-menu .bn-mt-suggestion-menu-item-section[data-position=left] { flex: 0 0 22px; }
-.bn-suggestion-menu [role=option] { padding-block: 4px; }
+.bn-suggestion-menu [role=option] { padding-block: 2px; min-height: 28px; }
+@media (pointer: fine) { .bn-suggestion-menu [role=option] .bn-mt-suggestion-menu-item-section { margin-block: 0; } }
 
 .app-shell .database, [data-theme=dark] .app-shell .database { background: transparent; box-shadow: none; }
 [data-theme=dark] .database :is(.row-title,.row-title-input,.record-link,.view-record-title) { color: #ececee; }
@@ -2021,7 +2022,11 @@ tr:is(:hover,:focus-within,[data-selected=true]) .record-select-cell input,
 .breadcrumbs :is(button,strong) { display: inline-flex; gap: 5px; align-items: center; }
 .breadcrumbs .crumb-slash { opacity: .7; }
 
-.notes-editor.bn-container,.notes-editor .bn-editor { font-family: var(--inlife-ui-font); }
+.notes-editor.bn-container,.notes-editor .bn-editor { font-family: "Segoe UI", "Inter Variable", ui-sans-serif, sans-serif; }
+.notes-editor .bn-block-content:is([data-content-type=paragraph],[data-content-type=bulletListItem],[data-content-type=numberedListItem]) { padding-block: 5px; }
+.notes-editor .bn-block-content:is([data-content-type=paragraph],[data-content-type=bulletListItem],[data-content-type=numberedListItem]) > .bn-inline-content { line-height: 1.625; }
+.notes-editor .bn-inline-content strong { font-weight: 600; }
+.content-small .notes-editor .bn-block-content:is([data-content-type=paragraph],[data-content-type=bulletListItem],[data-content-type=numberedListItem]) { padding-block: 3px; }
 .workspace-chrome { position: sticky; top: 0; z-index: 19; background: var(--page); }
 .workspace-chrome .topbar { position: relative; top: auto; }
 
@@ -2299,13 +2304,19 @@ tr:is(:hover,:focus-within,[data-selected=true]) .record-select-cell input,
 .web-bookmark .bookmark-settings { position: absolute; inset: 5px 5px auto auto; opacity: 0; background: var(--page); min-height: 30px; width: 30px; }
 .web-bookmark:is(:hover,:focus-within) .bookmark-settings { opacity: 1; }
 .bookmark-dialog { width: min(450px, calc(100vw - 24px)); }
-.bookmark-dialog h2 { display: flex; align-items: center; gap: 7px; }
-.bookmark-style { display: flex; flex-wrap: wrap; gap: 5px; padding: 0; border: 0; margin: 0; }
+.bookmark-dialog form { display: grid; gap: 14px; }
+.bookmark-dialog .dialog-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.bookmark-dialog h2 { display: flex; align-items: center; gap: 7px; font-size: 19px; margin: 0; }
+.bookmark-dialog label { margin: 0; }
+.bookmark-dialog input { width: 100%; min-width: 0; height: 36px; }
+.bookmark-style { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 0; border: 0; margin: 0; min-width: 0; }
+.bookmark-style button { justify-content: center; min-height: 34px; border: 1px solid var(--border); white-space: normal; }
 .bookmark-style legend,.bookmark-fields summary { color: var(--muted); font-size: 13px; margin-bottom: 5px; }
 .bookmark-style button[aria-pressed=true] { color: var(--accent-dark); background: var(--tint); }
-.bookmark-fields label { margin-block: 5px; }
+.bookmark-fields label { margin-block: 10px 0; }
 .bookmark-fields summary { cursor: pointer; }
-.bookmark-actions { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.bookmark-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--border); }
+.bookmark-actions .button { min-height: 34px; }
 @media (hover: none) {
   .web-bookmark .bookmark-settings { opacity: 1; min-height: 39px;  width: 39px; }
 }
@@ -2745,3 +2756,41 @@ body:has([data-column-drop]) .prosemirror-dropcursor-block { visibility: hidden;
 
 .notes-editor .bn-block[data-range-drop=before] { box-shadow: 0 -2px var(--accent); }
 .notes-editor .bn-block[data-range-drop=after] { box-shadow: 0 2px var(--accent); }
+
+/* The native desktop title strip takes the place of the system caption and the old tab row. */
+.app-shell[data-native-chrome] { --native-bar: 40px; padding-top: var(--native-bar); }
+.app-shell[data-native-chrome] .sidebar { top: var(--native-bar); height: calc(100dvh - var(--native-bar)); }
+.app-shell[data-native-chrome] .workspace-chrome { top: var(--native-bar); }
+.app-shell[data-native-chrome] .topbar .mobile-tabs-toggle { display: none; }
+.native-titlebar {
+  position: fixed; inset: 0 0 auto; z-index: 45;
+  display: flex; align-items: stretch; height: var(--native-bar);
+  color: #333; background: #f3f3f3; border-bottom: 1px solid #dedede;
+  user-select: none; app-region: drag; -webkit-app-region: drag;
+}
+[data-theme=dark] .native-titlebar { color: #dedede; background: #252525; border-color: #3a3a3a; }
+.native-titlebar :is(button,.workspace-tab-list) { app-region: no-drag; -webkit-app-region: no-drag; }
+.native-navigation { display: flex; align-items: center; flex: none; padding: 0 4px; gap: 1px; }
+.native-navigation .page-history-arrows { display: flex; align-items: center; gap: 0; }
+.native-titlebar .native-navigation .icon-button { min-height: 31px; width: 31px; color: inherit; }
+.native-titlebar .workspace-tabs { flex: 1; border: 0; padding: 0; background: transparent; gap: 2px; min-height: 0; }
+.native-titlebar .workspace-tab-list { height: 100%; align-items: stretch; scrollbar-width: none; }
+.native-titlebar .workspace-tab { border-radius: 0; padding-inline: 5px 3px; margin-block: 2px 0; min-width: 64px; max-width: 210px; }
+.native-titlebar .workspace-tab[data-active=true] { box-shadow: none; background: var(--page); }
+.native-titlebar .workspace-tab-select { height: auto; min-height: 0; padding-inline: 5px; font-size: 13px; }
+.native-titlebar .workspace-tab-close { width: 25px; min-width: 25px; min-height: 28px; }
+.native-titlebar .workspace-tab-add { min-width: 28px; width: 28px; min-height: 28px; }
+.native-window-controls { display: flex; align-items: stretch; margin-inline-start: auto; flex: none; }
+.native-window-controls button { display: grid; place-items: center; width: 46px; border: 0; background: transparent; color: inherit; border-radius: 0; }
+.native-titlebar button:hover:not(:disabled) { background: color-mix(in srgb, currentColor 9%, transparent); }
+.native-window-controls .native-window-close:hover { background: #c42b1c; color: white; }
+.native-titlebar button:focus-visible { outline-offset: -2px; }
+@media (min-width: 681px) {
+  .app-shell[data-native-chrome].has-side-pane .main-shell, .app-shell[data-native-chrome] .side-pane { height: calc(100dvh - var(--native-bar)); }
+  .app-shell[data-native-chrome].has-side-pane .workspace-chrome { top: 0; }
+}
+@media (max-width: 680px) {
+  .app-shell[data-native-chrome] :is(.sidebar.shown,.side-pane,.mobile-backdrop) { top: var(--native-bar); height: calc(100dvh - var(--native-bar)); }
+  .native-navigation .icon-button { width: 27px; }
+  .native-window-controls button { width: 36px; }
+}

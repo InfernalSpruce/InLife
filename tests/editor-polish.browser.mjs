@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict'
+const [vitePort='5187',cdpPort='9231']=process.argv.slice(2)
+const page=(await (await fetch('http://127.0.0.1:'+cdpPort+'/json/list')).json()).find(x=>x.type==='page')
+const ws=new WebSocket(page.webSocketDebuggerUrl)
+await new Promise(r=>ws.onopen=r)
+let id=0
+function call(method,params={}) {return new Promise((resolve,reject)=>{let n=++id;const listener=e=>{const d=JSON.parse(e.data);if(d.id!==n)return;ws.removeEventListener('message',listener);d.error?reject(d.error):resolve(d.result)};ws.addEventListener('message',listener);ws.send(JSON.stringify({id:n,method,params}))})}
+async function ev(expression){const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description??r.exceptionDetails.text);return r.result.value}
+const wait=ms=>new Promise(r=>setTimeout(r,ms))
+async function until(expression){for(let i=0;i<80;i++){const x=await ev(expression);if(x)return x;await wait(100)} throw Error(expression)}
+async function load(path){await call('Page.navigate',{url:'http://127.0.0.1:'+vitePort+path})}
+try {
+  await call('Page.enable')
+  await call('Emulation.clearDeviceMetricsOverride')
+  await call('Emulation.setTouchEmulationEnabled',{enabled:false})
+  await load('/tests/fixtures/editor-interactions.html')
+  await until("!!document.querySelector('.bn-editor')")
+  const typography=await ev(`(()=>{const e=document.querySelector('[data-id=before].bn-block .bn-inline-content'),r=e.closest('.bn-block-content').getBoundingClientRect();return {font:getComputedStyle(e).fontFamily,size:getComputedStyle(e).fontSize,line:getComputedStyle(e).lineHeight,block:r.height}})()`)
+  console.log('typography',typography)
+  assert.match(typography.font,/Segoe UI/);assert.equal(typography.size,'16px');assert.ok(typography.block>=35)
+  await ev(`(()=>{const el=document.querySelector('[data-id=before].bn-block .bn-inline-content');el.click();const dt=new DataTransfer();dt.setData('text/plain','https://example.test/sample');el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:dt}))})()`)
+  await until("!!document.querySelector('.bookmark-dialog[open]')")
+  const dialog=await ev(`(()=>{const q=s=>document.querySelector(s).getBoundingClientRect().toJSON();return {heading:q('.bookmark-dialog .dialog-heading'),input:q('.bookmark-dialog input'),style:[...document.querySelectorAll('.bookmark-style button')].map(e=>e.getBoundingClientRect().toJSON()),actions:[...document.querySelectorAll('.bookmark-actions button')].map(e=>e.getBoundingClientRect().toJSON()),width:q('.bookmark-dialog').width}})()`)
+  console.log('bookmark dialog',dialog)
+  assert.equal(dialog.style.length,2);assert.ok(Math.abs(dialog.style[0].width-dialog.style[1].width)<2);assert.ok(Math.abs(dialog.actions[0].height-dialog.actions[1].height)<2)
+  await ev("document.querySelector('.bookmark-actions button').click()")
+  await until("!document.querySelector('.bookmark-dialog[open]')")
+  const inject=await call('Page.addScriptToEvaluateOnNewDocument',{source:"window.inlifeWindowChrome=true; window.__nativeMessages=[];window.chrome=window.chrome||{};window.chrome.webview={postMessage:s=>window.__nativeMessages.push(s),addEventListener:()=>{},removeEventListener:()=>{}};"})
+  await load('/')
+  await until("!!document.querySelector('.native-titlebar')")
+  await until("window.__nativeMessages.includes('inlife:window:ready')")
+  const layout=await ev(`(()=>{const q=s=>document.querySelector(s).getBoundingClientRect().toJSON(),scroll=document.querySelector('.sidebar-scroll');return {bar:q('.native-titlebar'),tabs:q('.workspace-tabs'),controls:q('.native-window-controls'),sidebar:q('.sidebar'),scroll:[scroll.clientHeight,scroll.scrollHeight],width:document.documentElement.clientWidth}})()`)
+  console.log('native strip and sidebar',layout)
+  assert.equal(layout.bar.top,0);assert.ok(layout.tabs.top>=layout.bar.top&&layout.tabs.bottom<=layout.bar.bottom+1);assert.ok(layout.controls.right<=layout.width+1);assert.equal(layout.sidebar.top,layout.bar.bottom);assert.equal(layout.scroll[0],layout.scroll[1])
+  const overflowing=await ev(`(()=>{const box=document.querySelector('.sidebar-scroll'),extra=document.createElement('div');extra.style.height='1200px';box.append(extra);const sizes=[box.clientHeight,box.scrollHeight];extra.remove();return sizes})()`)
+  assert.ok(overflowing[1] > overflowing[0])
+  await ev("document.querySelector('.native-window-controls button').click()")
+  await ev("document.querySelectorAll('.native-window-controls button')[1].click()")
+  await ev("document.querySelectorAll('.native-window-controls button')[2].click()")
+  assert.deepEqual(await ev("window.__nativeMessages.slice(-3)"),['inlife:window:minimize','inlife:window:maximize','inlife:window:close'])
+  await call('Emulation.setDeviceMetricsOverride',{width:435,height:600,deviceScaleFactor:1,mobile:false})
+  const small=await ev(`(()=>{const a=document.querySelector('.native-titlebar').getBoundingClientRect();const b=document.querySelector('.native-window-controls').getBoundingClientRect();return [a.width,b.right,document.documentElement.clientWidth]})()`)
+  assert.ok(small[1]<=small[2]+2 && small[0]<=small[2]+2)
+  await call('Page.removeScriptToEvaluateOnNewDocument',{identifier:inject.identifier})
+  await call('Emulation.clearDeviceMetricsOverride')
+  console.log('PASS editor typography, link dialog, empty sidebar, desktop title strip and window controls')
+} finally { ws.close() }

@@ -1,6 +1,6 @@
 import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { RotateCcw, Search, Trash2, X } from 'lucide-react'
+import { RotateCcw, Search, X } from 'lucide-react'
 import { titleOf, type Page } from './model'
 import { Editor } from './Editor'
 import { itemIcon } from './IconPicker'
@@ -54,7 +54,7 @@ export function WorkspaceTrash({ pages, restore, empty, scope, theme, renderData
     <header className="trash-panel-heading">
       <h2>Корзина</h2>
       {!!trashed.length && !confirmIds.length && <button ref={emptyButton} type="button" className="button ghost small danger-text"
-        onClick={() => setConfirmIds(trashed.map(item => item.id))}><Trash2 size={15} aria-hidden="true"/> Очистить корзину</button>}
+        onClick={() => setConfirmIds(trashed.map(item => item.id))}>Очистить все</button>}
     </header>
     {!!confirmIds.length && <div className="trash-confirm">
       <p role="alert">Страницы и записи из корзины, включая вложенные страницы, будут удалены без возможности восстановления.</p>
