@@ -988,7 +988,7 @@ button.view-more[data-active=true] { color: var(--accent-dark); background: var(
 .calendar-more { margin-top: 2px; display: block }
 .board-scroll { display: grid; grid-template-columns: minmax(max-content, 1fr); padding: 10px 12px 14px; font-size: 13px; line-height: 1.45 }
 .board-lane + .board-lane { margin-top: 16px }
-.board-lane:has(> .board-lane-title) { display: grid; row-gap: 12px; }
+.board-lane:has(> .board-lane-title) { display: grid; row-gap: 8px; }
 .database .board-lane-title { position: sticky; inset-inline-start: 0; width: max-content; margin: 0; display: flex; gap: 8px; align-items: center; font-size: 13px }
 .board-lane-title span { color: var(--muted); font-weight: 400 }
 .board-columns { gap: 12px }

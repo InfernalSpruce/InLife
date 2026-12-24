@@ -20,7 +20,7 @@ try {
       console.log(width,theme,results)
       assert.ok(results.range>300 && results.actual>300)
       results.start.forEach((v,i)=>assert.ok(Math.abs(v-results.end[i])<=1,'Group label must remain anchored even on a shorter lane'))
-      results.gap.forEach(v=>assert.ok(v>=12,'Space between lane label and board columns in the real editor'))
+      results.gap.forEach(v=>assert.ok(v>=8&&v<=9,'Compact lane gap between group label and board columns'))
       results.cardGaps.forEach(v=>assert.ok(v>=10,'Space between column heading and first record'))
     }
   }
