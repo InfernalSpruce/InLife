@@ -134,6 +134,12 @@ export function compareCells(a: Cell | undefined, b: Cell | undefined, kind: Fie
   if (kind === 'checkbox') { a = a === true; b = b === true }
   const emptyA = isEmptyCell(a), emptyB = isEmptyCell(b)
   if (emptyA || emptyB) return Number(emptyA) - Number(emptyB)
+  if (kind === 'number' || kind === 'formula') {
+    // Older cells can retain text after a field type change. Keep those
+    // values below valid numbers rather than mixing numeric and text order.
+    const invalidA = typeof a !== 'number', invalidB = typeof b !== 'number'
+    if (invalidA || invalidB) return invalidA && invalidB ? collator.compare(String(a), String(b)) : Number(invalidA) - Number(invalidB)
+  }
   const comparison = typeof a === 'number' && typeof b === 'number' ? a - b : collator.compare(String(a), String(b))
   return direction === 'desc' ? -comparison : comparison
 }

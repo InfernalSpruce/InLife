@@ -496,3 +496,11 @@ test('Buildin preserves explicitly ordered numeric select labels', async () => {
   const cells = await buildinRecordCells(parsed.fields,{rank:{id:'rank',type:'select',select:{id:'opt-0'}}},mapId,()=>{},undefined,undefined,parsed.optionNames)
   assert.equal(cells.rank,'10')
 })
+
+test('number sorting remains consistent when a legacy cell contains text', () => {
+  const values = [-2, '-3', -10, 1.2, 1.1, 'old', undefined]
+  assert.deepEqual([...values].sort((a, b) => compareCells(a, b, 'number', 'asc')),
+    [-10, -2, 1.1, 1.2, '-3', 'old', undefined])
+  assert.deepEqual([...values].sort((a, b) => compareCells(a, b, 'number', 'desc')),
+    [1.2, 1.1, -2, -10, '-3', 'old', undefined])
+})
