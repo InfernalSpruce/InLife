@@ -2026,7 +2026,7 @@ tr:is(:hover,:focus-within,[data-selected=true]) .record-select-cell input,
 .breadcrumbs :is(button,strong) { display: inline-flex; gap: 5px; align-items: center; }
 .breadcrumbs .crumb-slash { opacity: .7; }
 
-.notes-editor.bn-container,.notes-editor .bn-editor { font-family: "Segoe UI", "Inter Variable", ui-sans-serif, sans-serif; }
+.notes-editor.bn-container,.notes-editor .bn-editor,.database,.record-properties { font-family: "Segoe UI", "Inter Variable", ui-sans-serif, sans-serif; }
 .notes-editor .bn-block-content:is([data-content-type=paragraph],[data-content-type=bulletListItem],[data-content-type=numberedListItem]) { padding-block: 5px; }
 .notes-editor .bn-block-content:is([data-content-type=paragraph],[data-content-type=bulletListItem],[data-content-type=numberedListItem]) > .bn-inline-content { line-height: 1.625; }
 .notes-editor .bn-inline-content strong { font-weight: 600; }
@@ -2808,3 +2808,23 @@ html:has(.app-shell[data-native-chrome]), body:has(.app-shell[data-native-chrome
 .block-reference-edit { display: inline-flex; vertical-align: middle; }
 .block-reference-edit button { display: inline-grid; place-items: center; padding: 2px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
 .block-reference-edit button:hover, .block-reference-edit button:focus-visible { color: var(--accent-dark); }
+
+.anchored-icon-picker:popover-open {
+  position: fixed; inset: auto; margin: 0; width: min(360px,calc(100vw - 16px)); max-width: none;
+  padding: 12px; max-height: var(--popover-available-height,calc(100dvh - 16px)); overflow: auto; overscroll-behavior: contain;
+}
+.anchored-icon-picker .dialog-top h2 { font-size: 15px; margin: 3px 0 0; }
+.anchored-icon-picker .emoji-grid { max-height: min(32dvh,240px); overflow: auto; }
+.field-menu-heading .field-name-icon { flex: none; width: 32px; min-height: 32px; }
+.view-name-settings { display: flex; align-items: flex-end; gap: 8px; }
+.view-name-settings .view-name { flex: 1; min-width: 0; }
+.view-name-icon { display: grid; gap: 5px; font-size: 13px; color: var(--ink); }
+.view-name-icon-control { display: flex; align-items: center; gap: 3px; min-height: 34px; }
+.view-name-icon-control .field-icon-button { width: 34px; height: 34px; border: 1px solid var(--border); border-radius: 6px; }
+.view-settings-panel .view-display-settings h3,.view-settings-panel .view-fields-panel h3 { font-size: 15px; }
+.view-settings-panel .view-settings-actions { border-top: 1px solid var(--border); padding-top: 6px; }
+.view-settings-panel .view-settings-actions .button { width: 100%; justify-content: flex-start; padding-inline: 0; }
+
+.field-detail-name-row { display: flex; gap: 6px; align-items: center; }
+.field-detail-name-row input { flex: 1; min-width: 0; }
+.field-detail-name-row .field-name-icon { flex: 0 0 32px; min-height: 32px; }

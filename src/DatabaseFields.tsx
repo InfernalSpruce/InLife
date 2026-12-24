@@ -56,12 +56,12 @@ export function DatabaseFields({ fields, databases, view, updateView, addField, 
     return <section className="field-detail" aria-label={'Свойства поля «' + field.name + '»'} key={field.id}>
       <button type="button" className="button ghost small field-detail-back" onClick={() => setEditing('')}><ArrowLeft size={15}/> Все поля</button>
       <header className="field-detail-header">
-        <IconPicker value={field.icon} fallback={fieldFallback(field.kind)} className="field-detail-icon" size={19}
-          label="Изменить иконку поля" onChange={icon => edit({ icon })}/>
         <h3 title={field.name}>{field.name}</h3>
       </header>
       <div className="field-detail-section">
-        <TextSetting label="Название поля" value={field.name} maxLength={100} required save={name => edit({ name })}/>
+        <TextSetting label="Название поля" value={field.name} maxLength={100} required save={name => edit({ name })}
+          accessory={<IconPicker anchored value={field.icon} fallback={fieldFallback(field.kind)} className="field-icon-button field-name-icon" size={18}
+            label="Изменить иконку поля" onChange={icon => edit({ icon })}/>}/>
         <Setting label="Тип"><SettingsSelect label="Тип поля" value={field.kind} icons={icons}
           onChange={event => edit({ kind: event.target.value as FieldKind })}>
           {kinds.map(kind => <option value={kind} key={kind}>{FIELD_LABELS[kind]}</option>)}
@@ -169,18 +169,18 @@ function ToggleSetting({ label, checked, change }: { label: string; checked: boo
   </label>
 }
 
-function TextSetting({ label, value = '', placeholder, maxLength, required, save }: {
-  label: string; value?: string; placeholder?: string; maxLength: number; required?: boolean; save: (value: string) => void
+function TextSetting({ label, value = '', placeholder, maxLength, required, save, accessory }: {
+  label: string; value?: string; placeholder?: string; maxLength: number; required?: boolean; save: (value: string) => void; accessory?: ReactNode
 }) {
-  return <label className="field-setting field-setting-input"><span>{label}</span>
-    <input key={value} defaultValue={value} placeholder={placeholder} maxLength={maxLength} onBlur={event => {
+  const input = <input key={value} aria-label={label} defaultValue={value} placeholder={placeholder} maxLength={maxLength} onBlur={event => {
       const next = event.currentTarget.value.trim()
       if (required && !next) event.currentTarget.value = value
       else if (next !== value) save(next)
     }} onKeyDown={event => {
       if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur() }
     }}/>
-  </label>
+  return accessory ? <div className="field-setting field-setting-input"><span>{label}</span><div className="field-detail-name-row">{accessory}{input}</div></div>
+    : <label className="field-setting field-setting-input"><span>{label}</span>{input}</label>
 }
 
 function FieldConfiguration({ field, fields, databases, edit, choices }: {

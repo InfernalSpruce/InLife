@@ -51,10 +51,11 @@ export function bindAnchoredPopover(trigger: HTMLButtonElement, panel: HTMLDivEl
     const height = viewport?.height ?? window.innerHeight
     popup.style.setProperty('--popover-height', height + 'px')
     const anchor = anchorElement.getBoundingClientRect()
-    const box = popup.getBoundingClientRect()
     const below = anchor.bottom + gap
-    const above = anchor.top - gap - box.height
     const tail = y + height - margin
+    popup.style.setProperty('--popover-available-height', Math.max(0, tail - below, anchor.top - gap - y - margin) + 'px')
+    const box = popup.getBoundingClientRect()
+    const above = anchor.top - gap - box.height
     const preferredTop = !flip || below + box.height <= tail || above < y + margin ? below : above
     const side = align === 'side'
     const rightFits = anchor.right + gap + box.width <= x + width - margin

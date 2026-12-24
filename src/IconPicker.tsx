@@ -1,3 +1,4 @@
+import { useAnchoredPopover } from './useAnchoredPopover'
 import { DismissibleDialog } from './DismissibleDialog'
 import { EmojiArtwork, EmojiCatalog } from './EmojiCatalog'
 import { createPortal } from 'react-dom'
@@ -60,36 +61,46 @@ export function itemIcon(name: string | undefined, fallback: keyof typeof icons 
   return Emoji
 }
 
-export function IconPicker({ value, fallback, label, onChange, className, size, portal = false, allowImage = true, defaultIcon }: {
+export function IconPicker({ value, fallback, label, onChange, className, size, portal = false, anchored = false, allowImage = true, defaultIcon, onReset }: {
   value?: string
   fallback: keyof typeof icons
   defaultIcon?: ComponentType<ItemIconProps>
+  onReset?: () => void
   label: string
   onChange: (value: string) => void
   className?: string
   size?: number
   portal?: boolean
+  anchored?: boolean
   allowImage?: boolean
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const popup = useRef<HTMLDivElement>(null)
+  useAnchoredPopover(trigger, popup)
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState<'icons' | 'emoji' | 'image'>('icons')
   const [open, setOpen] = useState(false)
   useLayoutEffect(() => {
-    const modal = dialog.current
-    if (!open || !modal) return
-    if (!modal.open) modal.showModal()
-    modal.querySelector<HTMLInputElement>('input[placeholder="Поиск эмодзи"], input[aria-label="Поиск иконок"]')?.focus({ preventScroll: true })
-  }, [open, tab])
+    const panel = anchored ? popup.current : dialog.current
+    if (!open || !panel) return
+    if (anchored) { if (!panel.matches(':popover-open')) panel.showPopover({ source: trigger.current ?? undefined }) }
+    else if (!dialog.current?.open) dialog.current?.showModal()
+    panel.querySelector<HTMLInputElement>('input[placeholder="Поиск эмодзи"], input[aria-label="Поиск иконок"]')?.focus({ preventScroll: true })
+  }, [open, tab, anchored])
   const Icon = !value && defaultIcon ? defaultIcon : itemIcon(value, fallback)
-  const select = (value: string) => { onChange(value); dialog.current?.close() }
+  const close = () => {
+    if (anchored) { popup.current?.hidePopover(); trigger.current?.focus({ preventScroll: true }) }
+    else dialog.current?.close()
+  }
+  const select = (value: string) => { onChange(value); close() }
   const results = Object.entries(icons).filter(([id, [, name]]) =>
     (id + ' ' + name).toLocaleLowerCase('ru').includes(query.trim().toLocaleLowerCase('ru')))
   const content = (
-    <DismissibleDialog ref={dialog} className="cloud-dialog icon-dialog" aria-label={label} onClose={() => setOpen(false)}>
+    <>
       <div className="dialog-top">
         <h2>Выбрать иконку</h2>
-        <button type="button" className="icon-button" aria-label="Закрыть" onClick={() => dialog.current?.close()}><X size={18} /></button>
+        <button type="button" className="icon-button" aria-label="Закрыть" onClick={close}><X size={18} /></button>
       </div>
       <div className="media-tabs">
         <button type="button" aria-pressed={tab === 'emoji'} onClick={() => { setTab('emoji'); setQuery('') }}>Эмодзи</button>
@@ -107,15 +118,19 @@ export function IconPicker({ value, fallback, label, onChange, className, size, 
         </div>
         {!results.length && <p>Совпадений нет.</p>}
       </>)}
+      {value && onReset && <button className="button ghost small" type="button" onClick={() => { onReset(); close() }}>Сбросить иконку</button>}
       {!defaultIcon && value && value !== fallback && <button className="button ghost small" type="button" onClick={() => select(fallback)}>Сбросить иконку</button>}
-    </DismissibleDialog>
+    </>
   )
+  const modal = <DismissibleDialog ref={dialog} className="cloud-dialog icon-dialog" aria-label={label} onClose={() => setOpen(false)}>{content}</DismissibleDialog>
   return <>
-    <button type="button" className={className ?? 'field-icon-button'} aria-label={label} title={label}
+    <button ref={trigger} type="button" aria-expanded={anchored ? open : undefined} aria-haspopup="dialog" className={className ?? 'field-icon-button'} aria-label={label} title={label}
       onClick={() => { setQuery(''); setTab('emoji'); setOpen(true) }}>
       <Icon size={size ?? (className ? 29 : 15)} aria-hidden="true" />
     </button>
-    {open && (portal ? createPortal(content, document.body) : content)}
+    {anchored ? <div ref={popup} popover="auto" role="dialog" className="cloud-dialog icon-dialog anchored-icon-picker" aria-label={label}
+      onToggle={event => { if (!event.currentTarget.matches(':popover-open')) setOpen(false) }}>{open && content}</div>
+      : open && (portal ? createPortal(modal, document.body) : modal)}
   </>
 }
 

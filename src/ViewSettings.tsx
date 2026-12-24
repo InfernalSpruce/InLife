@@ -76,14 +76,19 @@ export function ViewSettings({ view, fields, candidates, resolvedDisplayId, upda
         onClick={() => setActive(id)}><Icon size={15} aria-hidden="true" /><span>{name}</span>{count ? <small>{count}</small> : null}</button>)}
     </nav>
     {active === 'view' && <>
-      <label className="view-name">Название представления<input value={view.name} autoFocus={focusName} maxLength={60}
-        onChange={event => update({ name: event.target.value })} /></label>
+      <div className="view-name-settings">
+        <div className="view-name-icon">
+          <span>Иконка вида</span>
+          <div className="view-name-icon-control">
+            <IconPicker anchored value={view.icon?.startsWith('image:') ? undefined : view.icon} fallback="table" defaultIcon={layouts[layout].icon}
+              allowImage={false} size={18} label="Изменить иконку вида" onChange={icon => update({ icon })} onReset={() => update({ icon: undefined })} />
+          </div>
+        </div>
+        <label className="view-name">Название представления<input value={view.name} autoFocus={focusName} maxLength={60}
+          onChange={event => update({ name: event.target.value })} /></label>
+      </div>
       <section className="view-display-settings" aria-label="Основные настройки">
         <h3>Отображение</h3>
-        <div className="settings-line"><span>Иконка вида</span><span>
-          <IconPicker value={view.icon?.startsWith('image:') ? undefined : view.icon} fallback="table" defaultIcon={layouts[layout].icon} allowImage={false} label="Изменить иконку вида" onChange={icon => update({ icon })} />
-          {view.icon && <button type="button" className="button ghost small" onClick={() => update({ icon: undefined })}>Сбросить</button>}
-        </span></div>
         <label className="settings-line">Тип вида<SettingsSelect label="Тип вида" icons={Object.fromEntries(Object.entries(layouts).map(([id, { icon: Icon }]) => [id, <Icon size={15} aria-hidden="true"/>]))} value={layout} onChange={event => update({
           layout: event.target.value as ViewLayout, displayFieldId: undefined, endFieldId: undefined,
         })}>{Object.entries(layouts).map(([id, option]) => <option value={id} key={id}>{option.name}</option>)}</SettingsSelect></label>

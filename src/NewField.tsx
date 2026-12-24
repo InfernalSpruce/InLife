@@ -1,4 +1,4 @@
-import { ArrowDownWideNarrow, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpWideNarrow, Check, ChevronRight, Copy, EyeOff, ListFilter, Pin, PinOff, Plus, Settings2, Trash2, X } from 'lucide-react'
+import { ArrowDownWideNarrow, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpWideNarrow, Check, ChevronRight, Copy, EyeOff, ListFilter, Pin, PinOff, Plus, Settings2, Trash2 } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import { IconPicker, itemIcon } from './IconPicker'
 import { FIELD_LABELS, fieldFallback, type Field, type FieldKind } from './model'
@@ -65,7 +65,7 @@ export function NewField({ add, compact = false, field, apply, onAction, pinned 
   ] as const
 
   return <>
-    {field && compact && changeIcon && <IconPicker portal value={field.icon} fallback={fieldFallback(field.kind)}
+    {field && compact && changeIcon && <IconPicker anchored value={field.icon} fallback={fieldFallback(field.kind)}
       className="column-icon-trigger" size={16} label={'Изменить иконку столбца «' + field.name + '»'} onChange={changeIcon}/>}
     <button ref={trigger} className={field ? 'column-title field-menu-trigger' : compact ? 'icon-button add-column-button' : 'button ghost small view-field-add'}
       type="button" aria-label={triggerLabel ?? 'Добавить поле'} title={field?.description ? field.name + '\n' + field.description : field?.name ?? triggerLabel ?? 'Добавить поле'} popoverTarget={id}
@@ -96,15 +96,13 @@ export function NewField({ add, compact = false, field, apply, onAction, pinned 
         else add(name, kind)
         close()
       }}>
-        <div className="field-menu-heading"><label className="new-field-name">{!changeIcon && <Icon size={16}/>}<input ref={nameInput} aria-label="Название поля"
-          placeholder={placement ? 'Название нового столбца' : 'Название поля'} required maxLength={100}/></label>
-          <button type="button" className="icon-button" aria-label="Закрыть настройки поля"
-            popoverTarget={id} popoverTargetAction="hide"><X size={15}/></button>
+        <div className="field-menu-heading">
+          {changeIcon && <IconPicker anchored value={field?.icon} fallback={fieldFallback(kind)} className="field-icon-button field-name-icon" size={18}
+            label={'Иконка столбца «' + field?.name + '»'} onChange={changeIcon}/>}
+          <label className="new-field-name">{!changeIcon && <Icon size={16}/>}<input ref={nameInput} aria-label="Название поля"
+            placeholder={placement ? 'Название нового столбца' : 'Название поля'} required maxLength={100}/></label>
         </div>
 
-        {changeIcon && <div className="field-icon-setting">
-          <span>Иконка столбца</span><IconPicker portal value={field?.icon} fallback={fieldFallback(kind)} label={'Иконка столбца «' + field?.name + '»'} onChange={changeIcon}/>
-        </div>}
         {field?.kind === 'date' && kind === 'date' && changeDateTime && <label className="field-icon-setting date-time-setting">
           Показывать время<input type="checkbox" checked={field.showTime !== false} onChange={event => changeDateTime(event.target.checked)}/>
         </label>}
