@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { CheckCircle2, MessageSquareText, Settings2, X } from 'lucide-react'
 import { DismissibleDialog } from './DismissibleDialog'
 import './chatGPT.css'
 type Bridge = EventTarget & { postMessage: (value: string) => void }
@@ -32,18 +33,18 @@ function call<T>(action: string, args: Record<string, unknown> = {}) {
   })
 }
 
-export function ChatGPTDialog({ context, selected, replace, append, close }: {
-  context: string; selected: boolean; replace?: (text: string) => void
-  append: (text: string) => void; close: () => void
-}) {
-  const dialog = useRef<HTMLDialogElement>(null)
+const preference = (id: string) => 'inlife:chatgpt:model:' + id
+function preferredModel(session: Session, models: Model[]) {
+  let saved: string | null = null
+  try { if (session.selected) saved = localStorage.getItem(preference(session.selected)) } catch { /* Storage may be disabled. */ }
+  return models.find(item=>item.slug === saved)?.slug ?? models[0]?.slug ?? ''
+}
+
+function useAccount() {
   const [session, setSession] = useState<Session>()
   const [models, setModels] = useState<Model[]>([])
   const [model, setModel] = useState('')
-  const [question, setQuestion] = useState('')
-  const [mode, setMode] = useState<'ask'|'edit'>(replace ? 'edit' : 'ask')
-  const [answer, setAnswer] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
   const alive = useRef(true)
   async function action(name: string, args: Record<string,unknown> = {}) {
@@ -55,23 +56,89 @@ export function ChatGPTDialog({ context, selected, replace, append, close }: {
       if (next.sharing) {
         const listed = await call<{models: Model[]}>('models')
         if (!alive.current) return
-        setModels(listed.models); setModel(listed.models[0]?.slug ?? '')
+        setModels(listed.models); setModel(preferredModel(next, listed.models))
       }
     } catch (error) {
       if (alive.current) {
         setError(error instanceof Error ? error.message : 'Ошибка ChatGPT.')
-        if (name === 'logout' || name === 'connect' || name === 'reconnect') {
+        if (['logout','connect','reconnect','select'].includes(name)) {
           try { const state = await call<Session>('status'); if (alive.current) setSession(state) }
           catch { if (alive.current) setSession(undefined) }
         }
       }
-    }
-    finally { if (alive.current) setBusy(false) }
+    } finally { if (alive.current) setBusy(false) }
   }
   useEffect(() => {
     alive.current = true
-    if (!dialog.current?.open) dialog.current?.showModal()
     void action('status')
+    return () => { alive.current = false }
+  }, [])
+  function chooseModel(slug: string) {
+    setModel(slug)
+    if (session?.selected) {
+      try { localStorage.setItem(preference(session.selected), slug) } catch { /* Storage may be disabled. */ }
+    }
+  }
+  return { session, models, model, chooseModel, busy, error, action }
+}
+
+export function ChatGPTPageAction({ onClick }: { onClick: () => void }) {
+  return <button type="button" className="button ghost small chatgpt-page-action" title="ChatGPT: работа со страницей"
+    aria-label="ChatGPT: работа со страницей" onClick={onClick}><MessageSquareText size={17} aria-hidden="true"/><span>ИИ</span></button>
+}
+
+export function ChatGPTSettings({ close }: { close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const { session, models, model, chooseModel, busy, error, action } = useAccount()
+  useEffect(() => { if (!dialog.current?.open) dialog.current?.showModal() }, [])
+  const active = session?.profiles.find(profile=>profile.id === session.selected)
+  return <DismissibleDialog ref={dialog} onClose={close} className="cloud-dialog chatgpt-settings-dialog chatgpt-dialog" aria-label="Настройки ChatGPT">
+    <div className="dialog-top">
+      <div><h2>ChatGPT</h2><p className="chatgpt-subtitle">Настройки помощника в InLife</p></div>
+      <button type="button" className="icon-button" aria-label="Закрыть" onClick={()=>dialog.current?.close()}><X size={18}/></button>
+    </div>
+    <div className="chatgpt-account-status">
+      <div className="chatgpt-status-icon"><MessageSquareText size={22} aria-hidden="true"/></div>
+      <div className="chatgpt-account-info">
+        <strong>{busy && !session ? 'Проверяем подключение' : session?.sharing ? 'Подключено' : 'Не подключено'}</strong>
+        <span>{active?.email || 'Используй свой аккаунт ChatGPT'}</span>
+      </div>
+      {session?.sharing && <CheckCircle2 className="chatgpt-connected" size={18} aria-hidden="true"/>}
+    </div>
+    {!!session?.profiles.length && <label>Аккаунт<select value={session.selected ?? ''} disabled={busy} onChange={event=>void action('select',{profile:event.target.value})}>
+      {!session.selected && <option value="" disabled>Выбрать аккаунт</option>}{session.profiles.map((profile,i)=><option key={profile.id} value={profile.id}>{profile.email || 'Аккаунт'} ({i+1})</option>)}
+    </select></label>}
+    <div className="chatgpt-actions">
+      {!session?.sharing && session?.selected && <button type="button" className="primary" disabled={busy} onClick={()=>void action('reconnect',{profile:session.selected})}>Подключить снова</button>}
+      <button type="button" className={session?.profiles.length ? 'secondary' : 'primary'} disabled={busy} onClick={()=>void action('connect')}>{session?.profiles.length ? 'Другой аккаунт' : 'Continue with ChatGPT'}</button>
+      {session?.sharing && <button type="button" className="secondary" disabled={busy} onClick={()=>void action('logout')}>Выйти</button>}
+    </div>
+    {session?.sharing && <section className="chatgpt-settings-model">
+      <div className="chatgpt-heading-row"><strong>Модель по умолчанию</strong><button type="button" className="button ghost small" disabled={busy} onClick={()=>void action('status')}>Обновить</button></div>
+      <div className="chatgpt-model-label"><select aria-label="Модель по умолчанию" value={model} disabled={busy || !models.length} onChange={event=>chooseModel(event.target.value)}>{models.map(item=><option key={item.slug} value={item.slug}>{item.display_name}</option>)}</select></div>
+      {!models.length && !busy && <p>Не удалось загрузить доступные модели.</p>}
+    </section>}
+    <div className="chatgpt-usage"><p>Используется лимит твоего тарифа, не отдельный API-ключ. Дополнительные кредиты отключаются в ChatGPT.</p><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Лимиты и использование</a></div>
+    {busy && <p role="status">Ожидание ChatGPT…</p>}
+    {error && <p className="error-text" role="alert">{error}</p>}
+  </DismissibleDialog>
+}
+
+export function ChatGPTDialog({ context, selected, replace, append, close, configure }: {
+  context: string; selected: boolean; replace?: (text: string) => void
+  append: (text: string) => void; close: () => void; configure?: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const { session, models, model, busy: accountBusy, error: accountError } = useAccount()
+  const [question, setQuestion] = useState('')
+  const [mode, setMode] = useState<'ask'|'edit'>(replace ? 'edit' : 'ask')
+  const [answer, setAnswer] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const alive = useRef(true)
+  useEffect(() => {
+    alive.current = true
+    if (!dialog.current?.open) dialog.current?.showModal()
     return () => { alive.current = false }
   }, [])
   async function send() {
@@ -86,34 +153,42 @@ export function ChatGPTDialog({ context, selected, replace, append, close }: {
     finally { if (alive.current) setBusy(false) }
   }
   const tooLarge = context.length + question.length > 59000
-  return <DismissibleDialog ref={dialog} onClose={close} className="cloud-dialog chatgpt-dialog" aria-label="ChatGPT">
-    <div className="dialog-top"><h2>ChatGPT</h2><button className="icon-button" aria-label="Закрыть" onClick={()=>dialog.current?.close()}>×</button></div>
-    <p>Используй лимит своего тарифа ChatGPT, без ключа API. Дополнительные кредиты отключаются в настройках использования.</p>
-    <div className="chatgpt-account">
-      {!!session?.profiles.length && <label>Аккаунт<select value={session.selected ?? ''} disabled={busy} onChange={event => void action('select',{profile:event.target.value})}>
-        {!session.selected && <option value="">Выбрать аккаунт</option>}{session.profiles.map((profile,i) => <option key={profile.id} value={profile.id}>{profile.email || 'Аккаунт'} ({i+1})</option>)}
-      </select></label>}
-      {!session?.sharing && session?.selected && <button className="secondary" disabled={busy} onClick={() => void action('reconnect',{profile: session.selected})}>Подключить снова</button>}
-      <button className="secondary" disabled={busy} onClick={() => void action('connect')}>{session?.profiles.length ? 'Другой аккаунт' : 'Continue with ChatGPT'}</button>
-      {session?.sharing && <button className="secondary" disabled={busy} onClick={()=>void action('logout')}>Выйти</button>}
-      <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Лимиты ChatGPT</a>
+  const working = busy || accountBusy
+  const modelName = models.find(item=>item.slug===model)?.display_name
+  return <DismissibleDialog ref={dialog} onClose={close} className="cloud-dialog chatgpt-dialog chatgpt-compose-dialog" aria-label="ChatGPT">
+    <div className="dialog-top">
+      <div><h2>ChatGPT</h2><p className="chatgpt-subtitle">{selected?'Выделенный текст':'Текущая страница'}</p></div>
+      <div className="chatgpt-dialog-tools">
+        {configure && <button type="button" className="icon-button" aria-label="Настройки ChatGPT" title="Настройки ChatGPT" disabled={working} onClick={()=>{close(); configure()}}><Settings2 size={17}/></button>}
+        <button type="button" className="icon-button" aria-label="Закрыть" onClick={()=>dialog.current?.close()}><X size={18}/></button>
+      </div>
     </div>
+    {!session?.sharing && !accountBusy && <section className="chatgpt-disconnected">
+      <strong>Подключи ChatGPT в настройках</strong>
+      <p>После входа можно задавать вопросы по заметке и предлагать правки текста.</p>
+      {configure && <button type="button" className="primary" onClick={()=>{close(); configure()}}>Открыть настройки</button>}
+    </section>}
     {session?.sharing && <>
-      <label>Модель<select value={model} disabled={busy || !models.length} onChange={event=>setModel(event.target.value)}>{models.map(item=><option key={item.slug} value={item.slug}>{item.display_name}</option>)}</select></label>
-      {!models.length && !busy && <button className="secondary" onClick={()=>void action('status')}>Обновить модели</button>}
-      <label>Действие<select disabled={busy} value={mode} onChange={event=>{setMode(event.target.value as 'ask'|'edit');setAnswer('')}}>
-        <option value="ask">Спросить или написать</option>{replace && <option value="edit">Переписать выделенное</option>}
-      </select></label>
-      <details className="chatgpt-context"><summary>Что отправится: {selected?'выделенный текст':'текст текущей страницы'} ({context.length} символов)</summary><pre>{context || 'Страница без текста'}</pre></details>
-      <label>Запрос<textarea rows={3} disabled={busy} value={question} onChange={event=>{setQuestion(event.target.value);setAnswer('')}} placeholder="Например, сделай краткий конспект" /></label>
-      <button className="primary" disabled={busy || !model || !question.trim() || tooLarge} onClick={()=>void send()}>Отправить в ChatGPT</button>
+      <div className="chatgpt-context-row">
+        <details className="chatgpt-context"><summary>Контекст для ChatGPT · {context.length} символов</summary><pre>{context || 'Страница без текста'}</pre></details>
+        {modelName && <span className="chatgpt-model-name" title={modelName}>{modelName}</span>}
+      </div>
+      {replace && <div className="media-tabs chatgpt-mode" aria-label="Действие">
+        <button type="button" disabled={working} aria-pressed={mode==='edit'} onClick={()=>{setMode('edit');setAnswer('')}}>Переписать</button>
+        <button type="button" disabled={working} aria-pressed={mode==='ask'} onClick={()=>{setMode('ask');setAnswer('')}}>Спросить</button>
+      </div>}
+      <form className="chatgpt-composer" onSubmit={event=>{event.preventDefault();if(!working && model && question.trim() && !tooLarge)void send()}}>
+        <label>Запрос<textarea rows={3} disabled={working} value={question} onChange={event=>{setQuestion(event.target.value);setAnswer('')}} placeholder={mode==='edit'?'Например, сделай текст понятнее':'Задай вопрос или попроси составить план'} /></label>
+        <div className="chatgpt-actions"><button type="submit" className="primary" disabled={working || !model || !question.trim() || tooLarge}>Отправить в ChatGPT</button><small>Ничего не изменится без подтверждения.</small></div>
+      </form>
       {tooLarge && <p className="error-text">Слишком много текста. Выдели небольшой фрагмент страницы.</p>}
     </>}
-    {busy && <p role="status">Ожидание ChatGPT…</p>}
-    {error && <p className="error-text" role="alert">{error}</p>}
-    {answer && <section className="chatgpt-result"><label>Результат (можно отредактировать)<textarea rows={7} value={answer} onChange={event=>setAnswer(event.target.value)}/></label>
-      <button className="primary" disabled={!answer.trim()} onClick={()=>{if(mode==='edit' && replace)replace(answer);else append(answer)}}>{mode==='edit'?'Заменить выделение':'Добавить в конец страницы'}</button>
-      <button className="secondary" onClick={()=>setAnswer('')}>Отклонить</button>
+    {working && <p role="status">{busy?'ChatGPT готовит ответ…':'Загрузка аккаунта и модели…'}</p>}
+    {(error || accountError) && <p className="error-text" role="alert">{error || accountError}</p>}
+    {answer && <section className="chatgpt-result">
+      <label>Предпросмотр ответа<textarea rows={7} value={answer} onChange={event=>setAnswer(event.target.value)}/></label>
+      <div className="chatgpt-actions"><button type="button" className="primary" disabled={!answer.trim()} onClick={()=>{if(mode==='edit' && replace)replace(answer);else append(answer)}}>{mode==='edit'?'Заменить выделение':'Добавить в конец страницы'}</button>
+        <button type="button" className="secondary" onClick={()=>setAnswer('')}>Отклонить</button></div>
     </section>}
   </DismissibleDialog>
 }

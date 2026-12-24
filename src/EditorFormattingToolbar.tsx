@@ -1,5 +1,5 @@
 import { ComponentsContext, FormattingToolbar, getFormattingToolbarItems, useEditorState, useComponentsContext, useUIMode, type ComponentProps } from '@blocknote/react'
-import { Check, ChevronDown, FileText } from 'lucide-react'
+import { Check, ChevronDown, FileText, MessageSquareText } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { useContext, useId, useRef, useState } from 'react'
 import { PageBlocks } from './editorSchema'
@@ -64,7 +64,7 @@ function AiButton() {
   const Components = useComponentsContext()!
   if (!createAi) return null
   return <Components.FormattingToolbar.Button className="bn-button" label="ChatGPT"
-    mainTooltip="Обработать выделенный текст" icon={<span>ИИ</span>} onClick={createAi}/>
+    mainTooltip="Обработать выделенный текст" icon={<MessageSquareText size={17}/>} onClick={createAi}/>
 }
 
 export function EditorFormattingToolbar() {

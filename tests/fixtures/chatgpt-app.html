@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content"><div id="root"></div><script>const mock=()=>{
+  window.inlifePortableUpdates=true; window.inlifeLocalPreview=true; window.aiRequests=[];
+  const bridge=new EventTarget();
+  bridge.postMessage=value=>{
+    if(!value.startsWith('inlife:chatgpt:'))return;
+    const req=JSON.parse(value.slice('inlife:chatgpt:'.length));
+    window.aiRequests.push(req);
+    if(req.action==='connect'||req.action==='reconnect') sessionStorage.setItem('test:aiConnected','1');
+    if(req.action==='logout') sessionStorage.removeItem('test:aiConnected');
+    const sharing=sessionStorage.getItem('test:aiConnected')==='1';
+    const data=req.action==='models'?{models:[{slug:'mock',display_name:'Mock'},{slug:'mock2',display_name:'Mock 2'}]}:
+      req.action==='prompt'?{text:'Edited selection'}:{sharing,selected:sharing?'test':undefined,profiles:sharing?[{id:'test',email:'synthetic@example.test',connected:true}]:[]};
+    setTimeout(()=>bridge.dispatchEvent(new MessageEvent('message',{data:{type:'inlife:chatgpt',id:req.id,data}})),5);
+  };
+  if (!window.chrome) Object.defineProperty(window,'chrome',{value:{}});
+  Object.defineProperty(window.chrome,'webview',{value:bridge});
+};mock();
+</script><script type="module" src="/src/main.tsx"></script>

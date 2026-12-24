@@ -1,12 +1,33 @@
-.chatgpt-dialog { max-width:min(560px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; }
-.chatgpt-dialog :is(textarea,select) { width:100%; min-width:0; color:inherit; background:var(--white); font:inherit; padding:8px; border:1px solid var(--border); border-radius:6px; }
-.chatgpt-dialog textarea { resize:vertical; }
-.chatgpt-account { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:14px 0; }
-.chatgpt-account label { width:100%; }
-.chatgpt-context { margin:12px 0; padding:6px; }
-.chatgpt-context summary { cursor:pointer; }
-.chatgpt-context pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:180px; overflow:auto; }
-.chatgpt-result { margin-top:16px; }
-.chatgpt-result button + button { margin-left:8px; }
-.ai-page-action { display:flex; justify-content:flex-end; margin-bottom:6px; }
-.ai-page-action button { color:var(--muted); font-size:13px; padding:5px 9px; }
+.chatgpt-dialog { width:min(520px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; padding:20px; }
+.chatgpt-dialog .dialog-top { gap:12px; margin-bottom:16px; }
+.chatgpt-dialog h2 { font-size:21px; margin:0; }
+.chatgpt-dialog .chatgpt-subtitle { font-size:13px; margin:3px 0 0; }
+.chatgpt-dialog :is(textarea,select) { width:100%; min-width:0; color:var(--ink); background:var(--white); font:inherit; font-size:14px; padding:8px 10px; border:1px solid var(--input-line); border-radius:6px; }
+.chatgpt-dialog :is(select,button) { cursor:pointer; }
+.chatgpt-dialog :is(select,button):disabled { cursor:default; }
+.chatgpt-dialog :is(textarea,select):focus-visible { outline:2px solid var(--focus); outline-offset:1px; }
+.chatgpt-dialog textarea { resize:vertical; line-height:1.55; }
+.chatgpt-dialog .chatgpt-dialog-tools,.chatgpt-actions,.chatgpt-heading-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.chatgpt-dialog-tools { flex-shrink:0; }
+.chatgpt-actions small { color:var(--muted); font-size:12px; }
+.chatgpt-account-status { display:flex; align-items:center; gap:12px; padding:12px 0; margin-bottom:12px; border-block:1px solid var(--border); }
+.chatgpt-status-icon { display:grid; place-items:center; width:40px; height:40px; background:var(--surface-alt); border-radius:9px; color:var(--ink); flex:none; }
+.chatgpt-account-info { display:grid; gap:3px; flex:1; min-width:0; }
+.chatgpt-account-info span { font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
+.chatgpt-connected { color:var(--accent); flex:none; }
+.chatgpt-settings-model,.chatgpt-usage,.chatgpt-result { margin-top:16px; padding-top:14px; border-top:1px solid var(--border); }
+.chatgpt-settings-model .chatgpt-heading-row { justify-content:space-between; margin-bottom:7px; }
+.chatgpt-settings-model .chatgpt-model-label { margin-bottom:0; }
+.chatgpt-usage p { font-size:13px; margin:0 0 5px; }
+.chatgpt-usage a { color:var(--accent-dark); font-size:13px; }
+.chatgpt-context-row { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:14px; color:var(--muted); font-size:13px; }
+.chatgpt-context { min-width:0; flex:1; }
+.chatgpt-context summary { cursor:pointer; width:fit-content; }
+.chatgpt-context pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:180px; overflow:auto; border:1px solid var(--border); background:var(--surface-alt); border-radius:6px; padding:9px; color:var(--ink); font:inherit; line-height:1.45; }
+.chatgpt-model-name { max-width:42%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.chatgpt-mode { margin-bottom:12px; }
+.chatgpt-composer label,.chatgpt-result label { margin-bottom:9px; }
+.chatgpt-disconnected { padding:12px 0 0; border-top:1px solid var(--border); }
+.chatgpt-disconnected p { margin:6px 0 12px; }
+.chatgpt-page-action { flex:none; gap:5px; }
+@media (max-width:680px) { .chatgpt-page-action span { display:none; } .chatgpt-dialog { padding:16px; } }

@@ -17,6 +17,7 @@ import { PageQuickDialog, PageRowActions, type PageAction } from './PageRowActio
 import { SidePage } from './SidePage'
 import { MediaScope, PageCover, PageCoverPreview } from './PageMedia'
 import { PageOutline, PageSettings } from './PageSettings'
+import { ChatGPTSettings, ChatGPTPageAction, hasChatGPT } from './ChatGPTDialog'
 import { PageHistoryDialog } from './PageHistoryDialog'
 import { restorePageHistory, type PageHistoryEntry } from './pageHistory'
 import { readSyncQueue, syncQueueEvent, syncQueueKey } from './syncQueue'
@@ -34,7 +35,7 @@ import { version } from '../package.json'
 import { blockPlacements, editorSchema } from './editorSchema'
 import { LinkDatabaseDialog } from './LinkDatabaseDialog'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, Cloud, CloudAlert, CloudCheck, CloudOff, Download, Ellipsis, FileText, Menu, Moon, PanelsTopLeft, Plus, RotateCcw, Search, Settings, Star, Sun, Trash2, Upload, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, Cloud, CloudAlert, CloudCheck, CloudOff, Download, Ellipsis, FileText, Menu, MessageSquareText, Moon, PanelsTopLeft, Plus, RotateCcw, Search, Settings, Star, Sun, Trash2, Upload, X } from 'lucide-react'
 import type { Session } from '@supabase/supabase-js'
 import { DatabaseTable, EditableCell } from './DatabaseTable'
 import { Editor } from './Editor'
@@ -423,6 +424,8 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
   const [clearMobileSelection, setClearMobileSelection] = useState(0)
   const [cloudDialog, setCloudDialog] = useState(false)
   const [settingsShown, setSettingsShown] = useState(false)
+  const [aiSettings, setAiSettings] = useState(false)
+  const [aiRequest, setAiRequest] = useState(0)
   useEffect(() => {
     try {
       if (cloud && sessionStorage.getItem('inlife:show-cloud-sign-in') === '1') {
@@ -852,6 +855,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
   function editorLinks(host: Page, exportMode?: 'current' | 'full') {
     return {
       destinations: pages,
+      openAiSettings: exportMode ? undefined : () => setAiSettings(true),
       toSubpage: (title: string, blocks: Page['blocks']) => {
         const child = createPage(host.id, title)
         const databaseIds = [...blockPlacements(blocks).databases]
@@ -951,7 +955,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
                 if (fallback) openPage(fallback.id)
                 else closeTab(activeTab)
               }}>
-              <Editor key={activeTab + '/' + host.id} page={host} readOnly={!!exportMode} onMobileSelection={setMobileBlocksSelected} clearMobileSelection={clearMobileSelection} reveal={reveal?.pageId === host.id ? reveal : null} scope={scope} theme={exportMode ? 'light' : theme} onError={setFileError}
+              <Editor key={activeTab + '/' + host.id} page={host} readOnly={!!exportMode} aiRequest={!exportMode && host.id === page?.id ? aiRequest : undefined} onMobileSelection={setMobileBlocksSelected} clearMobileSelection={clearMobileSelection} reveal={reveal?.pageId === host.id ? reveal : null} scope={scope} theme={exportMode ? 'light' : theme} onError={setFileError}
                 createSubpage={() => addPage(host.id, false)}
                 createDatabase={layout => addDatabase(host.id, layout)}
                 linkablePages={pages.filter(item => item.id !== host.id)}
@@ -1150,6 +1154,12 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
           document.getElementById('workspace-settings')?.hidePopover(); setImportOpen(true)
         }}><Upload size={16} /> Импорт Buildin</button>}
         </div>
+        {hasChatGPT() && <div className="settings-section">
+          <button type="button" className="view-menu-item" onClick={() => {
+            document.getElementById('workspace-settings')?.hidePopover()
+            setAiSettings(true)
+          }}><MessageSquareText size={16}/> <span>ChatGPT</span></button>
+        </div>}
         <div className="settings-section"><FeedbackButton settings /></div>
         <StorageUsage key={session?.user.id ?? 'local'} ownerId={session?.user.id} active={settingsShown} />
         <div className="settings-version"><span>Версия {version}</span>{updates.available && <UpdateAction updates={updates}/>}</div>
@@ -1222,6 +1232,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
             <button type="button" className="icon-button mobile-tabs-toggle" aria-label="Вкладки"
               aria-controls="workspace-tabs" aria-expanded={mobileTabs} onClick={() => setMobileTabs(value => !value)}><PanelsTopLeft size={17}/></button>
             <ExportIndicator />
+            {page && data && hasChatGPT() && <ChatGPTPageAction onClick={()=>setAiRequest(value=>value+1)}/>}
             {page && !mobile && <SharePageButton key={page.id} page={page} pages={data?.pages ?? []} space={spaceId} scope={scope} enabled={!!session && !copy} settle={settle} />}
             {copy ? <a className="button ghost small" href={location.pathname}>Основное пространство</a>
               : <button className="button ghost small sync-button" onClick={() => setCloudDialog(true)}>{!session ? <CloudOff size={17} /> : status === 'saving' || status === 'loading' ? <RotateCcw className="sync-progress-icon" size={17} /> : status === 'error' || status === 'offline' ? <CloudAlert size={17} /> : <CloudCheck size={17} />}<span>{session ? status === 'saved' && pendingCount ? 'Другие пространства синхронизируются' : syncLabels[status] : 'Войти'}</span></button>}
@@ -1371,6 +1382,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
         const { page: restored, skipped } = restorePageHistory(current, entry, blockIds, properties, editorSchema.blockSchema)
         return skipped.length ? current : restored
       }))} />}
+    {aiSettings && <ChatGPTSettings close={()=>setAiSettings(false)}/>}
     {backupOpen && data && <BackupDialog scope={scope} spaceId={spaceId} currentWorkspace={currentWorkspace} close={() => setBackupOpen(false)}
       readRecovery={readRecovery} settle={async () => (await settle(true)) !== 'failed'} />}
     {notesImportOpen && <NotesImportDialog scope={scope} close={() => setNotesImportOpen(false)}
