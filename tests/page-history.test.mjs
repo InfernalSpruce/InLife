@@ -227,3 +227,16 @@ test('the first edit of a new note can be restored without replacing the whole p
   const restored = restorePageHistory(current, previous, [diff.blocks[0].id], [], schema.blockSchema)
   assert.equal(hasPageHistoryEdit(created, restored.page, schema.blockSchema), false)
 })
+
+test('opening an old inline reference with default attributes is not a history edit', () => {
+  const schema = { paragraph: { content:'inline',propSchema:{} } }
+  const link = (props,content) => ({ type:'listvaPageLink',props,content })
+  const before = page([block('reference',[link({pageId:'target'},'Page title')])])
+  const reopened = page([block('reference',[link({pageId:'target',keepInline:false},[{type:'text',text:'Page title',styles:{}}])])])
+  const actual = page([block('reference',[link({pageId:'target',keepInline:true},[{type:'text',text:'Page title',styles:{}}])])])
+  assert.equal(hasPageHistoryEdit(before,reopened,schema),false)
+  assert.equal(hasPageHistoryEdit(before,actual,schema),true)
+  const styled = page([block('reference',[link({pageId:'target'},[{type:'text',text:'Page title',styles:{bold:true}}])])])
+  assert.equal(hasPageHistoryEdit(before,styled,schema),true)
+  assert.deepEqual(pageHistoryChanges(reopened,entry(before),schema).blocks,[])
+})

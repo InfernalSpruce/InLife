@@ -23,12 +23,21 @@ export function pageHistorySnapshot(page: Page): Snapshot {
 
 const blockValue = ({ children: _children, ...rest }: Block) => rest
 
-function comparableInline(content: unknown) {
-  if (Array.isArray(content) && content.every(item => typeof item === 'string' ||
+function comparableInline(content: unknown): unknown {
+  if (!Array.isArray(content)) return content ?? ''
+  if (content.every(item => typeof item === 'string' ||
     item?.type === 'text' && !Object.keys(item.styles ?? {}).length)) {
     return content.map(item => typeof item === 'string' ? item : item.text).join('')
   }
-  return content ?? ''
+  return content.map(item => {
+    if (item?.type === 'listvaPageLink') {
+      const { keepInline, ...props } = item.props ?? {}
+      return { ...item, props: { ...props, ...(keepInline ? { keepInline } : {}) },
+        content: comparableInline(item.content) }
+    }
+    if (item?.type === 'link') return { ...item, content: comparableInline(item.content) }
+    return item
+  })
 }
 
 const defaultCellProps = { colspan: 1, rowspan: 1, backgroundColor: 'default', textColor: 'default', textAlignment: 'left' }
