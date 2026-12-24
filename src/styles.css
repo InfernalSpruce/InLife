@@ -2335,10 +2335,10 @@ tr:is(:hover,:focus-within,[data-selected=true]) .record-select-cell input,
 }
 .block-tools .bn-button:has([data-test=dragHandleAdd]) { border-radius: var(--inlife-control); }
 
-.bn-suggestion-menu [role=option]:has(.block-type-icon:is([data-block-icon=googleDrive],[data-block-icon=googleCalendar],[data-block-icon=figma],[data-block-icon=spotify],[data-block-icon=onedrive])) .bn-mt-suggestion-menu-item-section[data-position=left] {
+.bn-suggestion-menu [role=option]:has(.block-type-icon:is([data-block-icon=googleDrive],[data-block-icon=googleCalendar],[data-block-icon=figma],[data-block-icon=spotify],[data-block-icon=onedrive],[data-block-icon=codepen],[data-block-icon=miro])) .bn-mt-suggestion-menu-item-section[data-position=left] {
   flex: 0 0 26px; padding: 0; background: transparent; border: 0; box-shadow: none;
 }
-.bn-suggestion-menu .block-type-icon:is([data-block-icon=googleDrive],[data-block-icon=googleCalendar],[data-block-icon=figma],[data-block-icon=spotify],[data-block-icon=onedrive]) {
+.bn-suggestion-menu .block-type-icon:is([data-block-icon=googleDrive],[data-block-icon=googleCalendar],[data-block-icon=figma],[data-block-icon=spotify],[data-block-icon=onedrive],[data-block-icon=codepen],[data-block-icon=miro]) {
   width: 26px; height: 26px; background: transparent; border: 0; box-shadow: none;
 }
 .service-logo { flex: none; object-fit: contain; }

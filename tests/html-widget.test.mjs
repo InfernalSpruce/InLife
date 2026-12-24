@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { rolldown } from 'rolldown'
-import { canRunHtmlWidget, htmlWidgetHeight, HTML_WIDGET_PRIVATE, HTML_WIDGET_EXPORT, MAX_HTML_WIDGET_LENGTH } from '../src/htmlWidgetPolicy.ts'
+import { canRunHtmlWidget, htmlWidgetHeight, htmlWidgetWidth, HTML_WIDGET_PRIVATE, HTML_WIDGET_EXPORT, MAX_HTML_WIDGET_LENGTH } from '../src/htmlWidgetPolicy.ts'
 import { appSecurityPath, browserSecurityHeaders, widgetSecurityPolicy, widgetSecurityHeaders, widgetFramePath } from '../scripts/browser-security-headers.mjs'
 
 test('HTML widget boundaries reject invalid source and clamp its frame height', () => {
@@ -13,6 +13,10 @@ test('HTML widget boundaries reject invalid source and clamp its frame height', 
   assert.equal(htmlWidgetHeight(100), 120)
   assert.equal(htmlWidgetHeight(1500), 1200)
   assert.equal(htmlWidgetHeight(Infinity), 320)
+  assert.equal(htmlWidgetWidth(0), 0)
+  assert.equal(htmlWidgetWidth(Infinity), 0)
+  assert.equal(htmlWidgetWidth(50), 120)
+  assert.equal(htmlWidgetWidth(2000), 1600)
 })
 
 test('relaxed inline script is confined to the dedicated widget document in all builds', async () => {

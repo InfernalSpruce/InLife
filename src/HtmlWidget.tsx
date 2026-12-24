@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Code, Play, Square, X } from 'lucide-react'
+import { PanelsTopLeft, Play, Square, X } from 'lucide-react'
 import { DismissibleDialog } from './DismissibleDialog'
-import { canRunHtmlWidget, htmlWidgetHeight, HTML_WIDGET_PRIVATE, MAX_HTML_WIDGET_LENGTH } from './htmlWidgetPolicy'
+import { ResizeGrip } from './ResizeGrip'
+import { canRunHtmlWidget, htmlWidgetHeight, htmlWidgetWidth, HTML_WIDGET_PRIVATE, MAX_HTML_WIDGET_LENGTH } from './htmlWidgetPolicy'
 import './htmlWidget.css'
 
-type Widget = { html: string; height: number }
+type Widget = { html: string; height: number; width?: number }
 
 function SourceDialog({ value, close, save }: { value: Widget; close: () => void; save: (value: Widget) => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -37,19 +38,37 @@ function SourceDialog({ value, close, save }: { value: Widget; close: () => void
 }
 
 export function HtmlWidget({ value, publicView, readOnly, update }: {
-  value: Widget; publicView?: boolean; readOnly?: boolean; update: (value: Widget) => void
+  value: Widget; publicView?: boolean; readOnly?: boolean; update: (value: Partial<Widget>) => void
 }) {
   const [editing, setEditing] = useState(false)
   const [runningCode, setRunningCode] = useState<string>()
+  const surface = useRef<HTMLDivElement>(null)
+  const [measured, setMeasured] = useState({ width: 0, available: 1600 })
+  const [dragWidth, setDragWidth] = useState<number>()
+  const [dragHeight, setDragHeight] = useState<number>()
+  useEffect(() => {
+    const node = surface.current
+    if (!node || readOnly) return
+    const observe = () => setMeasured({ width: Math.round(node.getBoundingClientRect().width),
+      available: Math.max(1, Math.min(1600, Math.round(node.parentElement?.clientWidth || 1600))) })
+    const observer = new ResizeObserver(observe)
+    observer.observe(node)
+    if (node.parentElement) observer.observe(node.parentElement)
+    observe()
+    return () => observer.disconnect()
+  }, [readOnly, publicView])
+  const width = htmlWidgetWidth(value.width ?? 0)
+  const height = htmlWidgetHeight(value.height)
   const html = typeof value.html === 'string' ? value.html : ''
   const valid = canRunHtmlWidget(html)
   useEffect(() => { setRunningCode(current => current === html ? current : undefined) }, [html])
   // Synchronization or import must never silently execute a changed source.
   const running = valid && runningCode === html
   if (publicView) return <p>{HTML_WIDGET_PRIVATE}</p>
-  return <div className="html-widget" contentEditable={false}>
+  return <div ref={surface} className="html-widget" data-resizing={dragWidth !== undefined || dragHeight !== undefined}
+    style={{ width: dragWidth ?? (width || undefined) }} contentEditable={false}>
     <div className="html-widget-toolbar">
-      <span><Code size={16} aria-hidden="true"/> HTML-виджет</span>
+      <span><PanelsTopLeft size={16} aria-hidden="true"/> HTML-виджет</span>
       <div data-export-control>
         {valid && <button type="button" className="button ghost small" onClick={() => setRunningCode(running ? undefined : html)}>
           {running ? <Square size={14}/> : <Play size={14}/>} {running ? 'Остановить' : 'Запустить'}
@@ -60,10 +79,19 @@ export function HtmlWidget({ value, publicView, readOnly, update }: {
       </div>
     </div>
     {running ? <iframe key={html} className="html-widget-preview" src="/html-widget-frame.html" title="HTML-виджет"
-      style={{ height: htmlWidgetHeight(value.height) }} sandbox="allow-scripts" referrerPolicy="no-referrer"
+      style={{ height: dragHeight ?? height }} sandbox="allow-scripts" referrerPolicy="no-referrer"
       onLoad={event => event.currentTarget.contentWindow?.postMessage({ type: 'inlife:html-widget', html }, '*')}/>
       : <p className="html-widget-hint">{html && !valid ? 'Код слишком большой или пустой. Измените его.' :
         html ? 'Запустите виджет, чтобы взаимодействовать с ним.' : 'Вставьте HTML-код виджета.'}</p>}
+    {running && !readOnly && <>
+      <ResizeGrip className="html-widget-width-grip" label="Ширина HTML-виджета" size={dragWidth ?? (measured.width || width || 640)}
+        min={Math.min(120, measured.available)} max={measured.available} onResize={setDragWidth}
+        onCommit={next => { update({ width: htmlWidgetWidth(next) }); setDragWidth(undefined) }}
+        onReset={() => update({ width: 0 })} resetHint="Двойной щелчок – автоматическая ширина"/>
+      <ResizeGrip className="html-widget-height-grip" axis="y" label="Высота HTML-виджета" size={dragHeight ?? height}
+        min={120} max={1200} onResize={setDragHeight}
+        onCommit={next => { update({ height: htmlWidgetHeight(next) }); setDragHeight(undefined) }}/>
+    </>}
     {editing && !readOnly && <SourceDialog value={{ html, height: value.height }} close={() => setEditing(false)}
       save={next => { update(next); setRunningCode(next.html); setEditing(false) }}/>}
   </div>

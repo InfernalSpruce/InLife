@@ -18,7 +18,7 @@ const fixture = window as Window & { widgetBlocks?: Page['blocks']; results?: un
 fixture.widgetRoundTrip = html => {
   const instance = BlockNoteEditor.create({schema:editorSchema})
   try {
-    const exported = instance.blocksToHTMLLossy([{type:'listvaHtmlWidget',props:{html,height:440}}])
+    const exported = instance.blocksToHTMLLossy([{type:'listvaHtmlWidget',props:{html,height:440,width:510}}])
     const parsed = instance.tryParseHTMLToBlocks(exported)
     return {exported,parsed,activeScript:!!new DOMParser().parseFromString(exported,'text/html').querySelector('script')}
   } finally { instance._tiptapEditor.destroy() }

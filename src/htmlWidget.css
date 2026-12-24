@@ -1,4 +1,4 @@
-.html-widget { min-width: 0; width: 100%; border: 1px solid var(--border); border-radius: var(--inlife-card); overflow: hidden; }
+.html-widget { position: relative; min-width: 0; max-width: 100%; width: 100%; border: 1px solid var(--border); border-radius: var(--inlife-card); overflow: hidden; }
 .html-widget-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 10px; }
 .html-widget-toolbar > span, .html-widget-toolbar > div { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .html-widget-preview { display: block; width: 100%; border: 0; background: white; }
@@ -6,3 +6,18 @@
 .html-widget-dialog { width: min(660px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto; }
 .html-widget-dialog textarea { box-sizing: border-box; width: 100%; height: clamp(120px, 32dvh, 280px); min-height: 100px; max-height: 45dvh; padding: 8px; border: 1px solid var(--border); background: var(--page); color: var(--ink); resize: vertical; font: 13px/1.5 monospace; }
 .html-widget-dialog .html-widget-hint { margin-inline: 0; }
+
+.html-widget-width-grip, .html-widget-height-grip { position: absolute; z-index: 1; background: transparent; opacity: .7; }
+.html-widget-width-grip { inset: 36px 0 12px auto; width: 12px; }
+.html-widget-height-grip { bottom: 0; left: 0; right: 12px; height: 12px; cursor: row-resize; }
+.html-widget-width-grip::after, .html-widget-height-grip::after { content: ''; position: absolute; border-radius: 3px; background: var(--muted); }
+.html-widget-width-grip::after { inset: 40% 4px; }
+.html-widget-height-grip::after { inset: 4px 40%; }
+/* A cross-origin frame must not intercept the first pointer move into its area. */
+.html-widget:has(.resize-grip:active) iframe, .html-widget[data-resizing=true] iframe { pointer-events: none; }
+@media (pointer: coarse) {
+  .html-widget-width-grip { width: 20px; }
+  .html-widget-height-grip { height: 20px; right: 20px; }
+  .html-widget-width-grip::after { inset-inline: 8px; }
+  .html-widget-height-grip::after { inset-block: 8px; }
+}

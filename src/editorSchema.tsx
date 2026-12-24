@@ -19,7 +19,7 @@ import { driveLink } from './driveLink'
 import { IconPicker, itemIcon } from './IconPicker'
 import { MindMap } from './MindMap'
 import { HtmlWidget } from './HtmlWidget'
-import { htmlWidgetHeight, MAX_HTML_WIDGET_LENGTH } from './htmlWidgetPolicy'
+import { htmlWidgetHeight, htmlWidgetWidth, MAX_HTML_WIDGET_LENGTH } from './htmlWidgetPolicy'
 import type { NoteEditor } from './useBlockRange'
 import { titleOf, type Page } from './model'
 import { BlockNoteSchema, type PartialBlock } from '@blocknote/core'
@@ -184,21 +184,22 @@ const liveEmbedBlock = createReactBlockSpec({
 
 const htmlWidgetBlock = createReactBlockSpec({
   type: 'listvaHtmlWidget', content: 'none',
-  propSchema: { html: { default: '' }, height: { default: 320 } },
+  propSchema: { html: { default: '' }, height: { default: 320 }, width: { default: 0 } },
 }, {
   render: ({ block, editor }) => {
     const { publicView, readOnly } = useContext(PageBlocks)
     return <HtmlWidget value={block.props} publicView={publicView} readOnly={readOnly}
       update={props => editor.updateBlock(block, { props })}/>
   },
-  toExternalHTML: ({ block }) => <div data-inlife-html-widget="" data-widget-height={block.props.height}>
+  toExternalHTML: ({ block }) => <div data-inlife-html-widget="" data-widget-height={block.props.height} data-widget-width={block.props.width}>
     <pre>{block.props.html}</pre>
   </div>,
   parse: element => {
     if (!element.hasAttribute('data-inlife-html-widget')) return
     const html = element.textContent ?? ''
     if (html.length > MAX_HTML_WIDGET_LENGTH) return
-    return { html, height: htmlWidgetHeight(Number(element.dataset.widgetHeight || 320)) }
+    return { html, height: htmlWidgetHeight(Number(element.dataset.widgetHeight || 320)),
+      width: htmlWidgetWidth(Number(element.dataset.widgetWidth || 0)) }
   },
 })
 
