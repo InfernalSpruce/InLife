@@ -8,6 +8,7 @@ import '../../src/styles.css'
 import '../../src/mobile.css'
 const initial = {id:'test',parentId:null,title:'Test',icon:'',databaseIds:[],blocks:[
   {id:'before',type:'paragraph',content:'Leading paragraph first line'},
+  {id:'middle',type:'bulletListItem',content:'Unselected private sibling',children:[{id:'nested',type:'paragraph',content:'Unselected private child'}]},
   {id:'after',type:'paragraph',content:'Trailing paragraph for selection testing.'},
 ]}
 function Fixture(){

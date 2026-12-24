@@ -8,7 +8,8 @@ import { FilePlus, Link2 } from 'lucide-react'
 import { BlockTypeIcon } from './blockTypeIcons'
 import { DriveFileDialog } from './DriveDocument'
 import { CalendarLinkDialog } from './GoogleCalendar'
-import { EditorBlockControls, type BlockActionsProps } from './BlockSideMenu'
+import { EditorBlockControls, textOf, type BlockActionsProps } from './BlockSideMenu'
+import { rootBlocks } from './useBlockRange'
 import { EditorFormattingToolbar } from './EditorFormattingToolbar'
 import { editorBlocks, titleOf, type Page, type ViewLayout } from './model'
 import { EmojiCatalogDialog } from './EmojiCatalog'
@@ -189,12 +190,21 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
     if (!selection.empty && selection.$from.sameParent(selection.$to) && selection.$from.parent.isTextblock &&
       selection.$from.parent.type.contentMatch.matchType(doc.type.schema.nodes.listvaPageLink) && editor.getSelectedText().trim()) setReferenceAt({ doc, selection, query: editor.getSelectedText() })
   }
-  const [aiAt, setAiAt] = useState<{ doc: typeof editor.prosemirrorState.doc; selection: typeof editor.prosemirrorState.selection; text: string; selected: boolean; replace: boolean }>()
+  const [aiAt, setAiAt] = useState<{ doc: typeof editor.prosemirrorState.doc; selection: typeof editor.prosemirrorState.selection; text: string; selected: boolean; replace: boolean; blockIds?: string[] }>()
   function openAi(pageOnly = false) {
     const { doc, selection } = editor.prosemirrorState
     const selected = !pageOnly && !selection.empty && !!editor.getSelectedText().trim()
     setAiAt({ doc, selection, text: selected ? editor.getSelectedText() : doc.textBetween(0, doc.content.size, '\n'), selected,
       replace: selected && selection.$from.sameParent(selection.$to) && selection.$from.parent.isTextblock })
+  }
+  function openAiBlocks(ids: string[]) {
+    const blocks = rootBlocks(editor, ids)
+    if (!blocks.length) return
+    const { doc, selection } = editor.prosemirrorState
+    const editableTypes = ['paragraph', 'heading', 'bulletListItem', 'numberedListItem', 'checkListItem', 'toggleListItem', 'quote', 'codeBlock']
+    setAiAt({ doc, selection, selected: true, blockIds: blocks.map(block => block.id),
+      text: blocks.map((block, index) => (blocks.length > 1 ? 'Блок ' + (index + 1) + ':\n' : '') + textOf(block.content)).join('\n\n'),
+      replace: blocks.every(block => editableTypes.includes(block.type) && Array.isArray(block.content)) })
   }
   const lastAiRequest = useRef(aiRequest)
   useEffect(() => {
@@ -208,13 +218,23 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
       setAiAt(undefined)
       return
     }
+    const blocks = aiAt.blockIds && rootBlocks(editor, aiAt.blockIds)
+    if (blocks && blocks.length !== aiAt.blockIds!.length) {
+      onError('Выбранные блоки изменились. Открой ChatGPT снова.')
+      setAiAt(undefined)
+      return
+    }
+    const rewrites = blocks && (blocks.length === 1 ? [text] : text.trim().split(/\r?\n/))
+    if (blocks && replace && (!aiAt.replace || rewrites?.length !== blocks.length)) return
     editor.transact(tr => {
-      if (replace) {
+      if (blocks && replace) {
+        blocks.forEach((block, index) => editor.updateBlock(block, { content: rewrites![index] }))
+      } else if (replace) {
         tr.setSelection(aiAt.selection)
         editor.insertInlineContent(text)
       } else {
         const lines = text.split(/\r?\n/).map(line => ({ type: 'paragraph' as const, content: line }))
-        editor.insertBlocks(lines, editor.document.at(-1)!, 'after')
+        editor.insertBlocks(lines, blocks?.at(-1) ?? editor.document.at(-1)!, 'after')
       }
     })
     setAiAt(undefined)
@@ -308,7 +328,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
       onChange(blocks)
     }}>
       {!readOnly && <FormattingToolbarController formattingToolbar={EditorFormattingToolbar}/>}
-      {!readOnly && <EditorBlockControls page={page} onMobileSelection={onMobileSelection} clearMobileSelection={clearMobileSelection} destinations={destinations} sendToPage={sendToPage} toSubpage={toSubpage} onError={onError} saveComment={saveComment} exportBlocks={exportBlocks} editSource={setAssetAt} editMediaSize={setSizeAt} persistIds={() => onChange(editor.document)} />}
+      {!readOnly && <EditorBlockControls page={page} onMobileSelection={onMobileSelection} clearMobileSelection={clearMobileSelection} destinations={destinations} sendToPage={sendToPage} toSubpage={toSubpage} onError={onError} saveComment={saveComment} exportBlocks={exportBlocks} openAiBlocks={!publicView && hasChatGPT() ? openAiBlocks : undefined} editSource={setAssetAt} editMediaSize={setSizeAt} persistIds={() => onChange(editor.document)} />}
       {!readOnly && <SuggestionMenuController triggerCharacter="/" getItems={async query => {
         const items = getDefaultReactSlashMenuItems(editor).filter(item => !('key' in item && (item.key === 'heading_5' || item.key === 'heading_6' || item.key === 'emoji')))
         items.push({ title: 'Сворачиваемый заголовок 4', aliases: ['heading 4', 'раскрываемый заголовок', 'toggle'],
@@ -434,7 +454,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
           })}</div>
         </div>}
       </section> : null}
-      {aiAt && <ChatGPTDialog selected={aiAt.selected} context={aiAt.text} close={()=>setAiAt(undefined)} configure={openAiSettings} append={text=>applyAi(text,false)} replace={aiAt.replace ? text=>applyAi(text,true) : undefined}/>}
+      {aiAt && <ChatGPTDialog selected={aiAt.selected} blockCount={aiAt.blockIds?.length} context={aiAt.text} close={()=>setAiAt(undefined)} configure={openAiSettings} append={text=>applyAi(text,false)} replace={aiAt.replace ? text=>applyAi(text,true) : undefined}/>}
       {blockReference && <DismissibleDialog ref={referenceDialog} className="cloud-dialog bookmark-dialog" aria-label="Ссылка на блок"
         onCancel={event => { event.preventDefault(); insertBlockReference(false) }}>
         <form onSubmit={event => { event.preventDefault(); insertBlockReference(true) }}>

@@ -32,6 +32,7 @@ import {
   List,
   Lightbulb,
   MessageSquare,
+  MessageSquareText,
   PaintBucket,
   Plus,
   Repeat2,
@@ -86,12 +87,13 @@ export type BlockActionsProps = {
   saveComment?: (blockId: string, text: string) => void
   onError: (message: string) => void
   editSource?: (id: string) => void
+  openAiBlocks?: (ids: string[]) => void
   editMediaSize?: (id: string) => void
   onMobileSelection?: (selected: boolean) => void
   clearMobileSelection?: number
 }
 
-function textOf(content: unknown): string {
+export function textOf(content: unknown): string {
   if (typeof content === 'string') return content
   if (Array.isArray(content)) return content.map(textOf).join('')
   if (content && typeof content === 'object') {
@@ -170,6 +172,7 @@ export function EditorBlockControls({
   onError,
   persistIds,
   editSource,
+  openAiBlocks,
   editMediaSize,
   exportBlocks,
   onMobileSelection,
@@ -880,6 +883,7 @@ export function EditorBlockControls({
               {source && editSource && item('Изменить источник', FilePenLine, () => finish(() => editSource(source.id)))}
               {source && (source.type === 'image' || source.type === 'video') && source.props.url && editMediaSize &&
                 item('Размер на странице', Scale, () => finish(() => editMediaSize(source.id)))}
+              {openAiBlocks && blocks.length > 0 && item('ChatGPT', MessageSquareText, () => finish(() => openAiBlocks(request.ids)))}
               {item(synced ? 'Копировать синхро-блок' : 'Копировать', ClipboardCopy, () => command('copy'), 'Ctrl+C')}
               {item('Вырезать', Scissors, () => command('cut'), 'Ctrl+X')}
               {item('Дублировать', Copy, () => finish(() => duplicate(request.ids)), 'Ctrl+D')}
