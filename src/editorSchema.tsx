@@ -292,7 +292,8 @@ const pageLink = createReactInlineContentSpec({
     const { getPage, updateIcon, pageHref, openPage } = useContext(PageBlocks)
     const page = getPage?.(inlineContent.props.pageId)
     const Icon = itemIcon(page?.icon)
-    if (!inlineContent.props.pageId) return <span className="inline-page-reference deleted-page-reference" title="Удалённая страница">
+    if (!inlineContent.props.pageId || getPage && !page) return <span className="inline-page-reference deleted-page-reference"
+      title={inlineContent.props.pageId ? "Страница недоступна" : "Удалённая страница"}>
       <span contentEditable={false}><FileText size={16} aria-hidden="true"/></span>
       <span ref={contentRef}/>
     </span>

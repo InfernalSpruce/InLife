@@ -28,11 +28,13 @@ function Fixture(){
  const [page,setPage]=useState(initial)
  const [destination,setDestination]=useState(target)
  const [opened,setOpened]=useState('')
+ const [targetHidden,setTargetHidden]=useState(false)
 
  return <main className="main-shell"><div style={{margin: '35px auto',width:'min(85vw, 430px)'}}>
- <Editor page={page as any} scope="local" theme="light" linkablePages={[destination as any]} getPage={id=>id===destination.id?destination as any:undefined}
+ <Editor page={page as any} scope="local" theme="light" linkablePages={targetHidden?[]:[destination as any]} getPage={id=>!targetHidden&&id===destination.id?destination as any:undefined}
  openPage={setOpened} onError={console.error} onChange={(blocks:any)=>setPage(old=>({...old,blocks}))}/>
  <button id="rename-target" onClick={()=>setDestination({...destination,title:'Renamed target'})}>Rename test page</button>
+ <button id="toggle-target" onClick={()=>setTargetHidden(hidden=>!hidden)}>Toggle test page availability</button>
  <output id="opened-target">{opened}</output>
  </div></main>
 }
