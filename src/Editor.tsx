@@ -14,6 +14,8 @@ import { editorBlocks, titleOf, type Page, type ViewLayout } from './model'
 import { EmojiCatalogDialog } from './EmojiCatalog'
 import { itemIcon } from './IconPicker'
 import { normalizeSearch } from './workspaceSearch'
+import { resolveBlockReference } from './blockReferences'
+import { DismissibleDialog } from './DismissibleDialog'
 import { PageLinkPicker } from './PageLinkPicker'
 import { layouts } from './ViewSettings'
 import { editorSchema, PageBlocks, type PageLinkStyle } from './editorSchema'
@@ -27,7 +29,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
   onMobileSelection?: BlockActionsProps['onMobileSelection']
   clearMobileSelection?: number
   pageHref?: (id: string) => string
-  openPage?: (id: string) => void
+  openPage?: (id: string, blockId?: string) => void
   exportBlocks?: BlockActionsProps['exportBlocks']
   destinations?: Page[]
   sendToPage?: BlockActionsProps['sendToPage']
@@ -163,11 +165,11 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
   const [emojiAt, setEmojiAt] = useState<string>()
   const existingEmoji = emojiAt ? editor.getBlock(emojiAt) : undefined
   const [linkAt, setLinkAt] = useState<string | null>(null)
-  const [referenceAt, setReferenceAt] = useState<Pick<typeof editor.prosemirrorState, 'doc' | 'selection'>>()
+  const [referenceAt, setReferenceAt] = useState<Pick<typeof editor.prosemirrorState, 'doc' | 'selection'> & { query: string }>()
   function createReference() {
     const { doc, selection } = editor.prosemirrorState
     if (!selection.empty && selection.$from.sameParent(selection.$to) && selection.$from.parent.isTextblock &&
-      selection.$from.parent.type.contentMatch.matchType(doc.type.schema.nodes.listvaPageLink) && editor.getSelectedText().trim()) setReferenceAt({ doc, selection })
+      selection.$from.parent.type.contentMatch.matchType(doc.type.schema.nodes.listvaPageLink) && editor.getSelectedText().trim()) setReferenceAt({ doc, selection, query: editor.getSelectedText() })
   }
   const [aiAt, setAiAt] = useState<{ doc: typeof editor.prosemirrorState.doc; selection: typeof editor.prosemirrorState.selection; text: string; selected: boolean; replace: boolean }>()
   function openAi() {
@@ -202,6 +204,19 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
   const [sizeAt, setSizeAt] = useState<string>()
   const sizing = sizeAt ? editor.getBlock(sizeAt) : undefined
   const [bookmark, setBookmark] = useState<{ id: string; url: string; pasted?: boolean }>()
+  const [blockReference, setBlockReference] = useState<{ pageId: string; blockId: string; label: string; url: string; doc: typeof editor.prosemirrorState.doc; selection: typeof editor.prosemirrorState.selection }>()
+  const referenceDialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => { if (blockReference && !referenceDialog.current?.open) referenceDialog.current?.showModal() }, [!!blockReference])
+  function insertBlockReference(named: boolean) {
+    const saved = blockReference
+    setBlockReference(undefined)
+    if (!saved || editor.prosemirrorState.doc !== saved.doc) return
+    editor.transact(tr => {
+      tr.setSelection(saved.selection)
+      editor.insertInlineContent([{ type: 'listvaPageLink', props: { pageId: saved.pageId, blockId: saved.blockId, keepInline: true }, content: [{ type: 'text', text: named ? saved.label.trim() || 'Блок' : saved.url, styles: {} }] }])
+    })
+    requestAnimationFrame(() => editor.focus())
+  }
   function keepPastedLink() {
     if (!bookmark) return
     const url = bookmarkUrl(bookmark.url)
@@ -212,7 +227,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
     setBookmark(undefined)
   }
   function insertPageReference(target: Page) {
-    editor.insertInlineContent([{ type: 'listvaPageLink', props: { pageId: target.id, keepInline: true },
+    editor.insertInlineContent([{ type: 'listvaPageLink', props: { pageId: target.id, keepInline: true, blockId: '' },
       content: [{ type: 'text', text: titleOf(target), styles: {} }] }, ' '])
   }
   const empty = page.blocks.every(block => (!block.type || block.type === 'paragraph') && !block.children?.length
@@ -231,7 +246,11 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
       if (block.type === 'codeBlock') return
       event.preventDefault()
       event.stopPropagation()
-      setBookmark({ id: block.id, url: plain, pasted: true })
+      const reference = pageHref && getPage && resolveBlockReference(plain, getPage, pageHref)
+      if (reference) {
+        const { doc, selection } = editor.prosemirrorState
+        setBlockReference({ ...reference, url: plain, doc, selection })
+      } else setBookmark({ id: block.id, url: plain, pasted: true })
     }} onChange={() => {
       if (!readOnly && matchMedia('(max-width: 680px)').matches) requestAnimationFrame(() => {
         const selection = window.getSelection()
@@ -373,6 +392,19 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
         </div>}
       </section> : null}
       {aiAt && <ChatGPTDialog selected={aiAt.selected} context={aiAt.text} close={()=>setAiAt(undefined)} append={text=>applyAi(text,false)} replace={aiAt.replace ? text=>applyAi(text,true) : undefined}/>}
+      {blockReference && <DismissibleDialog ref={referenceDialog} className="cloud-dialog bookmark-dialog" aria-label="Ссылка на блок"
+        onCancel={event => { event.preventDefault(); insertBlockReference(false) }}>
+        <form onSubmit={event => { event.preventDefault(); insertBlockReference(true) }}>
+          <div className="dialog-heading"><h2>Ссылка на блок</h2></div>
+          <label>Текст ссылки<input autoFocus value={blockReference.label} maxLength={180}
+            onChange={event => setBlockReference({ ...blockReference, label: event.target.value })}/></label>
+          <label>Адрес<input readOnly value={blockReference.url}/></label>
+          <div className="bookmark-actions">
+            <button type="button" className="button ghost small" onClick={() => insertBlockReference(false)}>Оставить URL</button>
+            <button type="submit" className="button primary small">Вставить название</button>
+          </div>
+        </form>
+      </DismissibleDialog>}
       {bookmark && <BookmarkDialog value={{ ...emptyBookmark, url: bookmark.url }} pasted={bookmark.pasted}
         close={keepPastedLink} keepLink={keepPastedLink} save={props => {
           const target = editor.getBlock(bookmark.id)
@@ -434,7 +466,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
           editor.setTextCursorPosition(source, 'end')
           insertOrUpdateBlockForSlashMenu(editor, { type: 'listvaDrive', props: file })
         }}/>}
-      {referenceAt && linkablePages && <PageLinkPicker inlineOnly pages={linkablePages}
+      {referenceAt && linkablePages && <PageLinkPicker inlineOnly initialQuery={referenceAt.query} pages={linkablePages}
         close={() => { setReferenceAt(undefined); requestAnimationFrame(() => editor.focus()) }}
         choose={target => {
           const saved = referenceAt
@@ -445,7 +477,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
           }
           editor.transact(tr => {
             tr.setSelection(saved.selection)
-            editor.insertInlineContent([{ type: 'listvaPageLink', props: { pageId: target.id, keepInline: true },
+            editor.insertInlineContent([{ type: 'listvaPageLink', props: { pageId: target.id, keepInline: true, blockId: '' },
               content: [{ type: 'text', text: titleOf(target), styles: {} }] }])
           })
           requestAnimationFrame(() => editor.focus())

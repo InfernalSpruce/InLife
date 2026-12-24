@@ -678,7 +678,10 @@ test('Buildin block links and mentions accept compact target IDs without a URL',
   })
   const archive = await readBuildinSelection(mock, new Set([root, child]), () => {})
   const target = archive.pages.find(page => page.title === 'Lesson').id
-  for (const block of archive.pages.find(page => page.title === 'Root').blocks) {
+  const importedBlocks = archive.pages.find(page => page.title === 'Root').blocks
+  assert.equal(importedBlocks[0].content[0].props.keepInline, true)
+  assert.equal(importedBlocks[1].content[0].props.keepInline, false)
+  for (const block of importedBlocks) {
     assert.equal(block.content[0].type, 'listvaPageLink')
     assert.equal(block.content[0].props.pageId, target)
   }

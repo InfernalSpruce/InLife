@@ -40,16 +40,16 @@ function colors(value: Dict) {
 
 export function buildinInline(input: unknown) {
   const value = typeof input === 'string' ? [{ plain_text: input }] : list(input)
-  return value.flatMap(part => {
+  return value.map(part => {
     const raw = buildinObject(part)
     const source = buildinObject(raw.text)
     const equation = buildinObject(raw.equation)
     const mention = buildinObject(raw.mention)
-    const page = buildinId(buildinObject(mention.page).id)
-    const database = buildinId(buildinObject(mention.database).id)
+    const page = buildinId(buildinObject(mention.page).id ?? mention.page_id ?? (mention.type === 'page' ? mention.id : undefined))
+    const database = buildinId(buildinObject(mention.database).id ?? mention.database_id ?? (mention.type === 'database' ? mention.id : undefined))
     const label = text(raw.plain_text) || text(source.content) || text(equation.expression)
       || (page ? 'Страница Buildin' : database ? 'База Buildin' : '')
-    if (!label) return []
+    if (!label) return
     const style = buildinObject(raw.annotations)
     const { textColor, backgroundColor } = colors(style)
     const item = { type: 'text' as const, text: label, styles: {
@@ -58,10 +58,11 @@ export function buildinInline(input: unknown) {
       ...((style.code === true || raw.type === 'equation') && { code: true as const }),
       ...(textColor && { textColor }), ...(backgroundColor && { backgroundColor }),
     } }
+    if (page || database) return { type: 'listvaPageLink' as const, props: { pageId: (page ?? database)!, keepInline: true, blockId: '' }, content: [item] }
     const href = buildinUrl(raw.href, true) ?? buildinUrl(buildinObject(source.link).url, true)
       ?? (page ? 'https://buildin.ai/docs/' + page : database ? 'https://buildin.ai/database/' + database : undefined)
-    return [href ? { type: 'link' as const, href, content: [item] } : item]
-  })
+    return href ? { type: 'link' as const, href, content: [item] } : item
+  }).filter(part => part !== undefined)
 }
 
 const plain = (input: unknown) => buildinInline(input).map(part => part.type === 'text' ? part.text : part.content[0].text).join('')

@@ -1,3 +1,4 @@
+import { blockPath } from './blockReferences'
 import { PageNavigation } from './PageNavigationButtons'
 import { NativeTitleBar, nativeTitleBar } from './NativeTitleBar'
 import { PageLinkCard } from './PageLinkCard'
@@ -536,9 +537,10 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
   }
 
 
-  function openPage(id: string) {
+  function openPage(id: string, blockId?: string) {
     savePageScroll()
-    setReveal(null)
+    const path = blockId && blockPath(pageMap.get(id)?.blocks ?? [], blockId)
+    setReveal(path ? { pageId: id, path } : null)
     setPreview(null)
     setSidePageId('')
     if (activeTab) {

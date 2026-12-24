@@ -1,3 +1,4 @@
+import { blockPath } from './blockReferences'
 import { PageLinkCard } from './PageLinkCard'
 import { useMemo, useState } from 'react'
 import { DatabaseTable, EditableCell } from './DatabaseTable'
@@ -23,7 +24,14 @@ export function SharedWorkspace({ source, id, token, theme }: { source: Publishe
   const [treeOpen, setTreeOpen] = useState(() => readPagePreference(viewScope, 'tree') !== 'false')
   const [checked, setChecked] = useState<Record<string, boolean>>({})
   const activeViews = usePageViews(viewScope)
-  const navigate = (id: string) => { if (pages.has(id)) location.hash = encodeURIComponent(id) }
+  const [reveal, setReveal] = useState<{ pageId: string; path: number[] }>()
+  const navigate = (id: string, block?: string) => {
+    const target = pages.get(id)
+    if (!target) return
+    const path = block && blockPath(target.blocks, block)
+    setReveal(path ? { pageId: id, path } : undefined)
+    location.hash = encodeURIComponent(id)
+  }
   const updateDatabase = (id: string, update: (database: Database) => Database) => change(current => ({
     ...current, databases: current.databases.map(database => database.id === id ? update(database) : database),
   }))
@@ -156,6 +164,9 @@ export function SharedWorkspace({ source, id, token, theme }: { source: Publishe
     return block.type === 'checkListItem' ? { ...block, type: 'listvaSharedCheck', id, children }
       : { ...block, id, children }
   })
+  const linkedBlock = new URLSearchParams(location.search).get('block')
+  const linkedBlockPath = linkedBlock && blockPath(page.blocks, linkedBlock)
+  const initialReveal = linkedBlockPath ? { path: linkedBlockPath } : null
   const editorPage = { ...page, blocks: page.blocks.length ? withLocalIds(page.blocks) : [{ type: 'paragraph' as const }] }
   async function download() {
     if (!page) return
@@ -209,7 +220,7 @@ export function SharedWorkspace({ source, id, token, theme }: { source: Publishe
           ? block.content.map(part => typeof part === 'string' ? part : 'text' in part ? part.text : '').join('') : ''}
       </button>)}
     </nav>}
-    <Editor key={page.id} page={editorPage} theme={theme} scope="local" readOnly publicView
+    <Editor key={page.id} page={editorPage} reveal={reveal?.pageId === page.id ? reveal : initialReveal} openPage={navigate} theme={theme} scope="local" readOnly publicView
       sharedChecks={{ values: { ...savedChecks, ...checked }, change: (id, value) => {
         const key = checkKeys.get(id)
         if (key) rememberPagePreference(viewScope, key, String(value))

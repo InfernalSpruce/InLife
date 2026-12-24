@@ -2794,3 +2794,6 @@ body:has([data-column-drop]) .prosemirror-dropcursor-block { visibility: hidden;
   .native-navigation .icon-button { width: 27px; }
   .native-window-controls button { width: 36px; }
 }
+.block-reference-edit { display: inline-flex; vertical-align: middle; }
+.block-reference-edit button { display: inline-grid; place-items: center; padding: 2px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
+.block-reference-edit button:hover, .block-reference-edit button:focus-visible { color: var(--accent-dark); }

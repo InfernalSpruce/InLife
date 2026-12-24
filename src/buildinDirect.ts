@@ -743,29 +743,31 @@ async function collectBuildinSelection(source: BuildinSource, ids: Set<string>, 
   if (!pages.size) throw new Error('В выбранном пространстве Buildin нет доступных страниц или баз. ' + [...warnings].slice(0, 2).join(' '))
   if (omitted) warnings.add('Пропущено недоступных частей: ' + omitted + '.')
 
-  function linkInline(content: Extract<NoteBlock['content'], unknown[]>, ownerId: string) {
-    return content.map(part => {
-        if (typeof part !== 'object' || part.type !== 'link') return part
-        const match = /^https:\/\/(?:[a-z0-9-]+\.)?buildin\.ai\/(?:(?:docs|page|database)\/)?(?:[^/?#]*[-_])?([a-f0-9-]{36}|[a-f0-9]{32})(?:[?#/]|$)/i.exec(part.href)
-        const id = match && buildinId(match[1])
-        const databaseParent = id && inlineOwners.get(id)
-        const page = id && (pages.get(id) ?? pages.get('host:' + id) ?? (databaseParent ? pageByInternalId.get(databaseParent) : undefined))
-        return page && page.id !== ownerId ? { type: 'listvaPageLink' as const, props: { pageId: page.id, keepInline: false }, content: part.content } : part
-    })
+  async function linkInline(content: Extract<NoteBlock['content'], unknown[]>, ownerId: string) {
+    return Promise.all(content.map(async part => {
+      if (typeof part !== 'object' || !part || (part.type !== 'link' && part.type !== 'listvaPageLink')) return part
+      const reference = part.type === 'listvaPageLink'
+      const match = part.type === 'link' && /^https:\/\/(?:[a-z0-9-]+\.)?buildin\.ai\/[^?#]*?([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|[a-f0-9]{32})(?:[?#/]|$)/i.exec(part.href)
+      const id = reference ? buildinId(part.props?.pageId) : match && buildinId(match[1])
+      const databaseParent = id && inlineOwners.get(id)
+      const page = id && (pages.get(id) ?? pages.get('host:' + id) ?? (databaseParent ? pageByInternalId.get(databaseParent) : undefined))
+      if (page && (reference || page.id !== ownerId)) return { type: 'listvaPageLink' as const, props: { pageId: page.id, keepInline: reference, blockId: '' }, content: part.content }
+      return reference ? { ...part, props: { pageId: id ? await mapId(id) : '', keepInline: true, blockId: '' } } : part
+    }))
   }
-  function linkPages(items: NoteBlock[], ownerId: string) {
+  async function linkPages(items: NoteBlock[], ownerId: string) {
     for (const block of items) {
-      if (Array.isArray(block.content)) block.content = linkInline(block.content, ownerId)
+      if (Array.isArray(block.content)) block.content = await linkInline(block.content, ownerId)
       else if (block.content && typeof block.content === 'object' && block.content.type === 'tableContent') {
         for (const row of block.content.rows) for (const cell of row.cells) {
           if (typeof cell === 'object' && !Array.isArray(cell) && 'content' in cell && Array.isArray(cell.content))
-            cell.content = linkInline(cell.content, ownerId)
+            cell.content = await linkInline(cell.content, ownerId)
         }
       }
-      if (block.children) linkPages(block.children, ownerId)
+      if (block.children) await linkPages(block.children, ownerId)
     }
   }
-  for (const value of pages.values()) linkPages(value.blocks, value.id)
+  for (const value of pages.values()) await linkPages(value.blocks, value.id)
   checkBuildinDatabaseLinks([...databases.values()], warning => warnings.add(warning))
   const archive: BuildinArchive = { format: 'listva-buildin-1', space: { id: source.id, name: source.name },
     pages: [...pages.values()], databases: [...databases.values()], attachments: [], warnings: [...warnings] }

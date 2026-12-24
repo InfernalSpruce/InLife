@@ -31,8 +31,8 @@ function comparableInline(content: unknown): unknown {
   }
   return content.map(item => {
     if (item?.type === 'listvaPageLink') {
-      const { keepInline, ...props } = item.props ?? {}
-      return { ...item, props: { ...props, ...(keepInline ? { keepInline } : {}) },
+      const { keepInline, blockId, ...props } = item.props ?? {}
+      return { ...item, props: { ...props, ...(keepInline ? { keepInline } : {}), ...(blockId ? { blockId } : {}) },
         content: comparableInline(item.content) }
     }
     if (item?.type === 'link') return { ...item, content: comparableInline(item.content) }

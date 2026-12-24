@@ -138,7 +138,7 @@ export function copyPageContent(page: Page, ids: ReadonlyMap<string, string>) {
     const item = Object.fromEntries(Object.entries(value).map(([key, child]) => [key, rewriteLinks(child)]))
     const props = item.props
     if (item.type === 'listvaPageLink' && props && typeof props === 'object' && 'pageId' in props && typeof props.pageId === 'string') {
-      props.pageId = ids.get(props.pageId) ?? props.pageId
+      if (!('blockId' in props && props.blockId)) props.pageId = ids.get(props.pageId) ?? props.pageId
     }
     if (item.type === 'link' && typeof item.href === 'string' && item.href.startsWith('#')) {
       const target = ids.get(item.href.slice(1))

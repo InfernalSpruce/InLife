@@ -93,7 +93,7 @@ export function prepareWorkspacePage(page: Page, databaseIds: Set<string>, pages
         const destination = part.href.startsWith('#') ? part.href.slice(1) : ''
         if (!pagesById.has(destination)) return part
         converted = true
-        return { type: 'listvaPageLink' as const, props: { pageId: destination, keepInline: false }, content: part.content }
+        return { type: 'listvaPageLink' as const, props: { pageId: destination, keepInline: false, blockId: '' }, content: part.content }
       })
       if (imported && block.type === 'paragraph' && !children?.length) {
         const parts = content.filter(part => typeof part !== 'string'

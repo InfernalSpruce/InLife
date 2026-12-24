@@ -12,9 +12,9 @@ const formats = [
   ['medium', 'Средняя', CreditCard], ['card', 'Большая', CreditCard],
 ] as const
 
-export function PageLinkPicker({ pages, close, choose, inlineOnly = false }: { inlineOnly?: boolean; pages: Page[]; close: () => void; choose: (page: Page, format: PageLinkFormat) => void }) {
+export function PageLinkPicker({ pages, close, choose, inlineOnly = false, initialQuery = '' }: { initialQuery?: string; inlineOnly?: boolean; pages: Page[]; close: () => void; choose: (page: Page, format: PageLinkFormat) => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(initialQuery)
   const [format, setFormat] = useState<PageLinkFormat>('row')
   useEffect(() => { if (!dialog.current?.open) dialog.current?.showModal() }, [])
   const needle = normalizeSearch(query.trim())

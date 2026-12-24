@@ -1,3 +1,4 @@
+import { blockPath } from './blockReferences'
 import { HTML_WIDGET_PRIVATE } from './htmlWidgetPolicy'
 import { isCoverPreset } from './coverPresets'
 import { boardGroups } from './boardGroups'
@@ -153,8 +154,13 @@ export function publishedDocument(workspace: Workspace, root: string, includeChi
     return content.flatMap<Inline[number]>(part => {
       if (typeof part !== 'object' || part === null) return [part]
       if (part.type === 'listvaPageLink' && part.props?.pageId && excluded.has(part.props.pageId)) return []
+      if (part.type === 'listvaPageLink' && part.props?.blockId && !blockPath(byId.get(part.props.pageId ?? '')?.blocks ?? [], part.props.blockId)) return []
       if (part.type === 'listvaPageLink' && (!part.props?.pageId || !publicIds.has(part.props.pageId)))
         return part.props?.keepInline ? [] : part.content ?? []
+      if (part.type === 'listvaPageLink' && part.props?.blockId) {
+        const label = typeof part.content === 'string' ? part.content : part.content?.map(item => item.text).join('') ?? ''
+        if (/^https?:\/\//i.test(label)) return [{ ...part, content: [{ type: 'text', text: 'Ссылка на блок', styles: {} }] }]
+      }
       if (part.type === 'link') {
         if (privateExternalUrl(part.href)) return [{ type: 'text', text: 'Внешняя ссылка с ограниченным доступом', styles: {} }]
         if (part.href.startsWith('#') && excluded.has(part.href.slice(1))) return []

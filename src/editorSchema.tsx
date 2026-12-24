@@ -1,3 +1,5 @@
+import { blockReferenceUrl, blockPath } from './blockReferences'
+import { DismissibleDialog } from './DismissibleDialog'
 import { visitBlockPageLinks } from './backlinks'
 import { bindAnchoredPopover } from './useAnchoredPopover'
 import { bookmarkUrl, previewImage, WebBookmark } from './WebBookmark'
@@ -20,9 +22,9 @@ import type { NoteEditor } from './useBlockRange'
 import { titleOf, type Page } from './model'
 import { BlockNoteSchema, type PartialBlock } from '@blocknote/core'
 import { createReactBlockSpec, createReactInlineContentSpec, useEditorState, FileBlockWrapper, ResizableFileBlockWrapper, ImageToExternalHTML, VideoBlock, VideoToExternalHTML, AudioBlock, AudioToExternalHTML } from '@blocknote/react'
-import { FileText, Image, Table2, Video, Volume2 } from 'lucide-react'
+import { FileText, Link2, Pencil, Image, Table2, Video, Volume2 } from 'lucide-react'
 import { ImageAsset } from './PageMedia'
-import { createContext, lazy, Suspense, useContext, useEffect, useRef, type ComponentProps, type ReactNode } from 'react'
+import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 
 export type PageLinkStyle = { appearance: string; showIcon: boolean; showCover: boolean; label?: string; description?: string; cardColor?: string; coverLayout?: string; dimCover?: boolean }
 
@@ -35,7 +37,7 @@ export const PageBlocks = createContext<{
   createAi?: () => void
   sharedChecks?: { values: Record<string, boolean>; change: (id: string, value: boolean) => void }
   pageHref?: (id: string) => string
-  openPage?: (id: string) => void
+  openPage?: (id: string, blockId?: string) => void
   getPage?: (id: string) => Page | undefined
   updateIcon?: (id: string, icon: string) => void
   renderDatabase?: (id: string) => ReactNode
@@ -287,38 +289,60 @@ const inlineEmoji = createReactInlineContentSpec({
 })
 
 const pageLink = createReactInlineContentSpec({
-  type: 'listvaPageLink', propSchema: { pageId: { default: '' }, keepInline: { default: false } }, content: 'styled',
+  type: 'listvaPageLink', propSchema: { pageId: { default: '' }, keepInline: { default: false }, blockId: { default: '' } }, content: 'styled',
 }, {
-  render: ({ inlineContent, contentRef }) => {
-    const { getPage, updateIcon, pageHref, openPage } = useContext(PageBlocks)
+  render: ({ inlineContent, contentRef, updateInlineContent }) => {
+    const { getPage, updateIcon, pageHref, openPage, readOnly } = useContext(PageBlocks)
     const page = getPage?.(inlineContent.props.pageId)
-    const Icon = itemIcon(page?.icon)
-    if (!inlineContent.props.pageId || getPage && !page) return <span className="inline-page-reference deleted-page-reference"
-      title={inlineContent.props.pageId ? "Страница недоступна" : "Удалённая страница"}>
+    const blockId = inlineContent.props.blockId
+    const Icon = blockId ? Link2 : itemIcon(page?.icon)
+    const [label, setLabel] = useState<string>()
+    const dialog = useRef<HTMLDialogElement>(null)
+    useEffect(() => { if (label !== undefined && !dialog.current?.open) dialog.current?.showModal() }, [label !== undefined])
+    if (!inlineContent.props.pageId || getPage && (!page || blockId && !blockPath(page.blocks, blockId))) return <span className="inline-page-reference deleted-page-reference"
+      title={blockId ? "Блок недоступен" : inlineContent.props.pageId ? "Страница недоступна" : "Удалённая страница"}>
       <span contentEditable={false}><FileText size={16} aria-hidden="true"/></span>
       <span ref={contentRef}/>
     </span>
     return <span className="inline-page-reference">
       <span contentEditable={false} onMouseDown={event => event.stopPropagation()}>
-        {page?.icon && updateIcon ? <IconPicker value={page.icon} fallback="file" className="inline-page-icon" size={16}
+        {!blockId && page?.icon && updateIcon ? <IconPicker value={page.icon} fallback="file" className="inline-page-icon" size={16}
           label={'Изменить иконку страницы «' + titleOf(page) + '»'} onChange={icon => updateIcon(page.id, icon)} /> : <Icon size={16} aria-hidden="true"/>}
       </span>
-      <a href={pageHref?.(inlineContent.props.pageId) ?? '#' + inlineContent.props.pageId} ref={contentRef} title="Перейти на страницу" onClick={event => {
+      <a href={blockId ? blockReferenceUrl(pageHref?.(inlineContent.props.pageId) ?? '#' + encodeURIComponent(inlineContent.props.pageId), blockId) : pageHref?.(inlineContent.props.pageId) ?? '#' + inlineContent.props.pageId} ref={contentRef} title={blockId ? 'Перейти к блоку' : 'Перейти на страницу'} onClick={event => {
         event.stopPropagation()
         if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
           (event.detail > 0 && window.getSelection()?.isCollapsed === false)) return
         event.preventDefault()
-        if (openPage) openPage(inlineContent.props.pageId)
+        if (openPage) openPage(inlineContent.props.pageId, blockId || undefined)
+        else if (blockId) window.location.href = event.currentTarget.href
         else window.location.hash = inlineContent.props.pageId
       }} />
+      {blockId && !readOnly && <span contentEditable={false} className="block-reference-edit">
+        <button type="button" aria-label="Изменить текст ссылки на блок" title="Изменить текст ссылки"
+          onMouseDown={event => event.preventDefault()} onClick={event => {
+            event.stopPropagation(); setLabel(inlineContent.content.map(part => part.text).join(''))
+          }}><Pencil size={12}/></button>
+        {label !== undefined && <DismissibleDialog ref={dialog} className="cloud-dialog" aria-label="Изменить текст ссылки"
+          onClose={() => setLabel(undefined)}>
+          <form onSubmit={event => { event.preventDefault(); if (!label.trim()) return
+            updateInlineContent({ type: 'listvaPageLink', props: inlineContent.props, content: [{ type: 'text', text: label.trim(), styles: {} }] })
+            setLabel(undefined)
+          }}>
+            <label>Текст ссылки<input autoFocus required value={label} maxLength={180} onChange={event => setLabel(event.target.value)}/></label>
+            <div className="bookmark-actions"><button type="button" className="button ghost small" onClick={() => setLabel(undefined)}>Отмена</button>
+              <button type="submit" className="button primary small">Сохранить</button></div>
+          </form>
+        </DismissibleDialog>}
+      </span>}
     </span>
   },
   toExternalHTML: ({ inlineContent, contentRef }) =>
-    <span data-listva-page={inlineContent.props.pageId} data-keep-inline={String(inlineContent.props.keepInline)}>
+    <span data-listva-page={inlineContent.props.pageId} data-keep-inline={String(inlineContent.props.keepInline)} data-listva-block={inlineContent.props.blockId}>
       {inlineContent.props.pageId ? <a href={'#' + inlineContent.props.pageId} ref={contentRef}/> : <span ref={contentRef}/>}
     </span>,
   parse: element => element.dataset.listvaPage || element.hasAttribute('data-listva-page') && element.dataset.keepInline === 'true'
-    ? { pageId: element.dataset.listvaPage ?? '', keepInline: element.dataset.keepInline === 'true' } : undefined,
+    ? { pageId: element.dataset.listvaPage ?? '', keepInline: element.dataset.keepInline === 'true', blockId: element.dataset.listvaBlock ?? '' } : undefined,
 })
 
 const calloutBlock = createReactBlockSpec({
