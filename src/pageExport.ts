@@ -356,6 +356,8 @@ export async function exportFile(format: ExportFormat, workspace: Workspace, roo
     for (const part of parts) {
       ordered = part.kind === 'numberedListItem' ? ordered + 1 : 0
       let line = inlines(file, part.runs)
+        .replace(/^([ ]{0,3})(#{1,6}(?=\s|$)|[-+](?=\s|$)|-(?=-{2,}[ \t]*$))/gm, '$1\\$2')
+        .replace(/^([ ]{0,3}\d{1,9})([.)])(?=\s|$)/gm, '$1\\$2')
       if (part.grid?.length) {
         const row = (cells: string[]) => '| ' + cells.map(cell => escape(cell).replace(/\r?\n/g, '<br>')).join(' | ') + ' |'
         const rendered = part.gridRuns?.map(cells => '| ' + cells

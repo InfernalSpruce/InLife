@@ -141,3 +141,23 @@ test('exporting a visible database view does not include hidden attachments or p
   assert.match(outputText, /Visible value/)
   assert.match(JSON.stringify(exportPages(workspace, root, true)), /hidden-fixture.pdf/)
 })
+
+test('Markdown export does not reinterpret literal paragraph prefixes as structural blocks', async () => {
+  const virtual = '\0literal-markdown-storage'
+  const bundle = await rolldown({ input: './src/pageExport.ts', plugins: [{
+    name: 'literal markdown fixture', resolveId: request => request === './storage' ? virtual : null,
+    load: id => id === virtual ? 'export const attachmentParts = () => { throw new Error("Unexpected attachment read") }' : null,
+  }] })
+  const { output } = await bundle.generate({ format: 'es', codeSplitting: false })
+  await bundle.close()
+  const { exportFile } = await import('data:text/javascript;base64,' + Buffer.from(output[0].code).toString('base64'))
+  const raw = ['# не заголовок', '- не список', '+ не список', '1. не список', '2) не список', '---', 'обычный текст']
+  const page = { id: 'p', title: 'План', parentId: null, databaseIds: [], blocks: [
+    ...raw.map(content => ({ type: 'paragraph', content })), { type: 'heading', props: { level: 1 }, content: 'Заголовок' },
+    { type: 'bulletListItem', content: 'Список' }, { type: 'numberedListItem', content: 'Номер' }, { type: 'divider' },
+  ] }
+  const result = await exportFile('md', { schema: 1, pages: [page], databases: [] }, page, false, 'fixture')
+  const markdown = await result.blob.text()
+  assert.ok(markdown.includes('\\# не заголовок\n\n\\- не список\n\n\\+ не список\n\n1\\. не список\n\n2\\) не список\n\n\\---\n\nобычный текст'))
+  assert.ok(markdown.includes('## Заголовок\n\n- Список\n\n1. Номер\n\n---'))
+})
