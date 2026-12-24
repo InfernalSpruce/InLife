@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict'
+const [vitePort='5195',cdpPort='9241']=process.argv.slice(2)
+const page=(await (await fetch('http://127.0.0.1:'+cdpPort+'/json/list')).json()).find(x=>x.type==='page')
+const ws=new WebSocket(page.webSocketDebuggerUrl)
+await new Promise(r=>ws.onopen=r)
+let id=0
+function call(method,params={}) {return new Promise((resolve,reject)=>{let n=++id;const listener=e=>{const d=JSON.parse(e.data);if(d.id!==n)return;ws.removeEventListener('message',listener);d.error?reject(d.error):resolve(d.result)};ws.addEventListener('message',listener);ws.send(JSON.stringify({id:n,method,params}))})}
+async function ev(expression){const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description??r.exceptionDetails.text);return r.result.value}
+const wait=ms=>new Promise(r=>setTimeout(r,ms))
+async function until(expression){for(let i=0;i<80;i++){const value=await ev(expression);if(value)return value;await wait(100)}throw Error(expression+"\n"+await ev("document.body.innerText.slice(0,1000)"))}
+try{
+ await call('Runtime.enable'); ws.addEventListener('message',e=>{const d=JSON.parse(e.data);if(d.method==='Runtime.exceptionThrown')console.log(d.params.exceptionDetails.exception?.description??d.params.exceptionDetails.text)})
+ await call('Network.enable');await call('Network.setBlockedURLs',{urls:['https://*']})
+ await call('Page.navigate',{url:'http://127.0.0.1:'+vitePort+'/tests/fixtures/page-child-links.html#parent'})
+ await until("document.querySelector('.page-heading h1 input')?.value==='Parent'")
+ const before=await ev("({generated:[...document.querySelectorAll('main.content > .children button')].map(e=>e.textContent),explicit:document.querySelector('[data-id=explicit-link] .page-link-title')?.textContent})")
+ console.log('Parent links',before)
+ assert.deepEqual(before.generated,[],'No uneditable synthetic subpage links')
+ assert.equal(before.explicit,'Linked child','Intentional link remains')
+ await ev("location.hash='unlinked-child'")
+ await until("document.querySelector('.page-heading h1 input')?.value==='Unlinked child'")
+ assert.ok(await ev("document.querySelector('.bn-editor')?.innerText.includes('Do not delete this page')"))
+ await ev("location.hash='other-parent'")
+ await until("document.querySelector('.page-heading h1 input')?.value==='Other parent'")
+ assert.equal(await ev("document.querySelectorAll('main.content > .children').length"),0)
+ await ev("location.hash='parent'")
+ await until("document.querySelector('.page-heading h1 input')?.value==='Parent'")
+ // Delete a normal reference using the actual block menu; it must not return as a synthetic link.
+ const rect=await ev("document.querySelector('[data-id=explicit-link] .page-link-title').getBoundingClientRect().toJSON()")
+ await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:rect.left+3,y:rect.top+rect.height/2})
+ await until("!!document.querySelector('.block-grip[data-block-id=explicit-link]')")
+ await ev("document.querySelector('.block-grip[data-block-id=explicit-link]').click()")
+ await until("!!document.querySelector('.block-menu-layer:popover-open')")
+ await ev("Array.from(document.querySelectorAll('.block-menu-layer:popover-open button')).find(b=>b.textContent.includes('Удалить')).click()")
+ await until("!document.querySelector('[data-id=explicit-link] .page-link-title')")
+ assert.equal(await ev("document.querySelectorAll('main.content > .children').length"),0)
+ await until("(async()=>{const p=await readChildLinkTestPages();return !p.find(e=>e.id==='parent').blocks.some(b=>b.id==='explicit-link') && p.some(e=>e.id==='linked-child')})()")
+ await ev("location.reload()")
+ await until("document.querySelector('.page-heading h1 input')?.value==='Parent'")
+ assert.equal(await ev("document.querySelectorAll('main.content > .children,.bn-editor .page-link-title').length"),0)
+ // Sidebar creation still inserts a normal editable block instead of generating an undeletable row.
+ await ev("document.querySelector('[data-page-drop-target=parent] .page-row-actions button:last-child').click()")
+ await until("document.querySelector('.page-heading h1 input')?.value===''")
+ const added=await until("(async()=>{const p=await readChildLinkTestPages();return p?.find(e=>e.parentId==='parent'&&!['unlinked-child','linked-child'].includes(e.id))?.id})()")
+ await ev("location.hash='parent'")
+ await until("document.querySelector('.page-heading h1 input')?.value==='Parent'")
+ await until("document.querySelectorAll('.bn-editor .page-link-title').length===1")
+ const snapshot=await ev("readChildLinkTestPages()")
+ assert.ok(snapshot.find(p=>p.id==='parent').blocks.some(b=>b.type==='listvaSubpage' && b.props.pageId===added))
+ assert.ok(snapshot.find(p=>p.id==='unlinked-child')?.blocks[0].content==='Do not delete this page')
+ assert.ok(snapshot.find(p=>p.id==='other-child'))
+ console.log('PASS explicit links, preserved pages across all parents, new editable sidebar link')
+}finally{await call('Browser.close').catch(()=>{});ws.close()}

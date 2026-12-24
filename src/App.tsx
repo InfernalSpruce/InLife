@@ -499,7 +499,6 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
   const path = page ? ancestry(pages, page.id) : []
   const CurrentPageIcon = itemIcon(page?.icon)
   const placed = useMemo(() => blockPlacements(page?.blocks ?? []), [page?.blocks])
-  const children = pageTree.filter(item => item.parentId === page?.id && !placed.pages.has(item.id))
   const backlinks = useMemo(() => backlinksByPage(pages), [pages]).get(page?.id ?? '')
   const favorites = useMemo(() => pages.filter(item => item.favorite), [pages])
   const sidePage = pageMap.get(sidePageId)
@@ -607,7 +606,13 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
 
   function addPage(parentId: string | null, open = true) {
     const next = createPage(parentId, open ? '' : 'Новая подстраница')
-    change(workspace => ({ ...workspace, pages: [...workspace.pages, next] }))
+    change(workspace => {
+      const updated = { ...workspace, pages: [...workspace.pages, next] }
+      if (!parentId || !open) return updated
+      // Sidebar-created children get a normal link block; deleting it leaves the child in the tree.
+      return editWorkspacePage(updated, parentId, parent => ({ ...parent,
+        blocks: [...parent.blocks, { id: crypto.randomUUID(), type: 'listvaSubpage', props: { pageId: next.id } }] }))
+    })
     if (open) { setNewPage(next.id); openPage(next.id) }
     return next.id
   }
@@ -969,13 +974,10 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
   }
   function exportRender(host: Page, mode: 'current' | 'full') {
     const placements = blockPlacements(host.blocks)
-    const unlinked = pages.filter(item => item.parentId === host.id && !placements.pages.has(item.id))
     return <div className="main-shell">
       {host.cover && <PageCover value={host.cover} position={host.coverPosition} change={() => {}} readOnly/>}
       <main className={'content' + (host.fullWidth ? ' content-wide' : '') + (host.smallText ? ' content-small' : '') + (host.cover ? ' has-page-cover' : '')} data-page-font={host.font}>
         {renderHeading(host, mode)}
-        {!!unlinked.length && <div className="children">{unlinked.map(item =>
-          <button type="button" className="child-page" key={item.id}><FileText size={17}/>{titleOf(item)}<ChevronRight size={15}/></button>)}</div>}
         {host.databaseIds.filter(id => !placements.databases.has(id)).map(id => <div key={id}>{renderDatabase(id, host, mode)}</div>)}
       </main>
     </div>
@@ -1324,9 +1326,6 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
               </form>
             </details>
           </div>}
-          {!!children.length && <div className="children">{children.map(item =>
-            <button className="child-page" key={item.id} onClick={() => openPage(item.id)}><FileText size={17} />{titleOf(item)}<ChevronRight size={15} /></button>
-          )}</div>}
           {page.databaseIds.filter(id => !placed.databases.has(id)).map(id => renderDatabase(id))}
           {!!backlinks?.length && <details className="backlinks" key={page.id}>
             <summary><ChevronRight size={14} aria-hidden="true" /> Ссылки на эту страницу <span>{backlinks.length}</span></summary>
