@@ -1,7 +1,8 @@
-import { ComponentsContext, FormattingToolbar, useComponentsContext, useUIMode, type ComponentProps } from '@blocknote/react'
-import { Check, ChevronDown } from 'lucide-react'
+import { ComponentsContext, FormattingToolbar, getFormattingToolbarItems, useEditorState, useComponentsContext, useUIMode, type ComponentProps } from '@blocknote/react'
+import { Check, ChevronDown, FileText } from 'lucide-react'
 import { createPortal } from 'react-dom'
-import { useId, useRef, useState } from 'react'
+import { useContext, useId, useRef, useState } from 'react'
+import { PageBlocks } from './editorSchema'
 import { useAnchoredPopover } from './useAnchoredPopover'
 
 function KeyboardBlockTypeSelect({ items, isDisabled, portalElement }: ComponentProps['FormattingToolbar']['Select']) {
@@ -43,13 +44,27 @@ function KeyboardBlockTypeSelect({ items, isDisabled, portalElement }: Component
   </>
 }
 
+function ReferenceButton() {
+  const { createReference } = useContext(PageBlocks)
+  const Components = useComponentsContext()!
+  const canReference = useEditorState({ selector: ({ editor }) => {
+    const { selection } = editor.prosemirrorState
+    return !selection.empty && selection.$from.sameParent(selection.$to) &&
+      selection.$from.parent.isTextblock && !!editor.getSelectedText().trim()
+  } })
+  if (!createReference || !canReference) return null
+  return <Components.FormattingToolbar.Button className="bn-button" label="Создать референсную ссылку"
+    mainTooltip="Создать референсную ссылку" icon={<FileText size={17}/>} onClick={createReference}/>
+}
+
 export function EditorFormattingToolbar() {
   const components = useComponentsContext()!
   const mode = useUIMode()
-  if (mode !== 'mobile') return <FormattingToolbar/>
+  const toolbar = <FormattingToolbar>{getFormattingToolbarItems()}<ReferenceButton key="page-reference"/></FormattingToolbar>
+  if (mode !== 'mobile') return toolbar
   // Mantine's menu can move focus away from the editor on a virtual keyboard.
   // Keep the normal toolbar items, replacing just the mobile type dropdown.
   return <ComponentsContext.Provider value={{ ...components, FormattingToolbar: {
     ...components.FormattingToolbar, Select: KeyboardBlockTypeSelect,
-  } }}><FormattingToolbar/></ComponentsContext.Provider>
+  } }}>{toolbar}</ComponentsContext.Provider>
 }

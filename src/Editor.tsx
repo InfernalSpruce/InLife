@@ -11,7 +11,7 @@ import { CalendarLinkDialog } from './GoogleCalendar'
 import { EditorBlockControls, type BlockActionsProps } from './BlockSideMenu'
 import { EditorFormattingToolbar } from './EditorFormattingToolbar'
 import { editorBlocks, titleOf, type Page, type ViewLayout } from './model'
-import { EmojiArtwork, EmojiCatalogDialog, findEmojis, loadEmojiCatalog } from './EmojiCatalog'
+import { EmojiCatalogDialog } from './EmojiCatalog'
 import { itemIcon } from './IconPicker'
 import { normalizeSearch } from './workspaceSearch'
 import { PageLinkPicker } from './PageLinkPicker'
@@ -162,6 +162,12 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
   const [emojiAt, setEmojiAt] = useState<string>()
   const existingEmoji = emojiAt ? editor.getBlock(emojiAt) : undefined
   const [linkAt, setLinkAt] = useState<string | null>(null)
+  const [referenceAt, setReferenceAt] = useState<Pick<typeof editor.prosemirrorState, 'doc' | 'selection'>>()
+  function createReference() {
+    const { doc, selection } = editor.prosemirrorState
+    if (!selection.empty && selection.$from.sameParent(selection.$to) && selection.$from.parent.isTextblock &&
+      editor.getSelectedText().trim()) setReferenceAt({ doc, selection })
+  }
   const [driveAt, setDriveAt] = useState<string | null>(null)
   const [calendarAt, setCalendarAt] = useState<string | null>(null)
   const [liveAt, setLiveAt] = useState<{ id: string; service: LiveService }>()
@@ -185,7 +191,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
   }
   const empty = page.blocks.every(block => (!block.type || block.type === 'paragraph') && !block.children?.length
     && (typeof block.content === 'string' ? !block.content.trim() : (!block.content || (Array.isArray(block.content) && !block.content.length))))
-  return <PageBlocks.Provider value={{ publicView, readOnly, scope, chooseEmoji: readOnly ? undefined : setEmojiAt, sharedChecks, pageHref, openPage, renderDatabase, renderPageLink, getPage, updateIcon }}>
+  return <PageBlocks.Provider value={{ publicView, readOnly, scope, chooseEmoji: readOnly ? undefined : setEmojiAt, sharedChecks, pageHref, openPage, renderDatabase, renderPageLink, getPage, updateIcon, createReference: !readOnly && linkablePages?.length ? createReference : undefined }}>
     <BlockNoteView className="notes-editor" editor={editor} theme={theme} editable={!readOnly} slashMenu={false} emojiPicker={false} sideMenu={false} formattingToolbar={false} onKeyDownCapture={handleContainerEnter} onPasteCapture={event => {
       if (readOnly || event.defaultPrevented || !editor.prosemirrorState.selection.empty ||
         !(event.target instanceof Element) || !event.target.closest('.bn-editor') ||
@@ -294,15 +300,6 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
         }).sort((a, b) => a.rank - b.rank)
         return filterSuggestionItems(ordered, query)
       }} />}
-      {!readOnly && <SuggestionMenuController triggerCharacter=":" getItems={async query => {
-        if (!query.trim()) return []
-        const data = await loadEmojiCatalog().catch(() => undefined)
-        return data ? findEmojis(data, query).slice(0, 24).map(item => ({
-          title: item.label,
-          icon: <EmojiArtwork emoji={item.emoji} size={20} hidden />,
-          onItemClick: () => editor.insertInlineContent([{ type: 'listvaInlineEmoji', props: { emoji: item.emoji } }]),
-        })) : []
-      }} />}
       {!readOnly && !!linkablePages?.length && <SuggestionMenuController triggerCharacter="@" shouldOpen={({ selection }) => {
         const { parent, parentOffset } = selection.$from
         const preceding = parent.textBetween(Math.max(0, parentOffset - 1), parentOffset)
@@ -405,6 +402,22 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
           if (!source) return
           editor.setTextCursorPosition(source, 'end')
           insertOrUpdateBlockForSlashMenu(editor, { type: 'listvaDrive', props: file })
+        }}/>}
+      {referenceAt && linkablePages && <PageLinkPicker inlineOnly pages={linkablePages}
+        close={() => { setReferenceAt(undefined); requestAnimationFrame(() => editor.focus()) }}
+        choose={target => {
+          const saved = referenceAt
+          setReferenceAt(undefined)
+          if (editor.prosemirrorState.doc !== saved.doc) {
+            onError('Текст изменился. Выделите его снова.')
+            return
+          }
+          editor.transact(tr => {
+            tr.setSelection(saved.selection)
+            editor.insertInlineContent([{ type: 'listvaPageLink', props: { pageId: target.id },
+              content: [{ type: 'text', text: titleOf(target), styles: {} }] }])
+          })
+          requestAnimationFrame(() => editor.focus())
         }}/>}
       {linkAt && linkablePages && <PageLinkPicker pages={linkablePages} close={() => setLinkAt(null)} choose={(target, format) => {
         const source = editor.getBlock(linkAt)

@@ -580,14 +580,26 @@ select > option.option-chip { display: block }
   border-radius: 6px; min-height: 32px; padding: 5px 8px
 }
 .notes-editor .bn-toggle-slot > [data-content-type=toggleListItem]:is(:not([data-background-color]), [data-background-color=default]) { background: color-mix(in srgb, currentColor 5%, transparent) }
-.notes-editor .bn-toggle-button { padding: 6px; border-radius: 6px }
+.notes-editor .bn-toggle-frame > .bn-toggle-button {
+  align-self: start; box-sizing: border-box; padding: 0 6px;
+  height: calc(1.5em + 6px); align-items: center; justify-content: center; border-radius: 6px;
+}
+.notes-editor .bn-toggle-frame:has(> .bn-toggle-slot > [data-content-type=toggleListItem]) > .bn-toggle-button {
+  height: calc(1.5em + 8px);
+}
+.notes-editor .bn-toggle-frame:has(> .bn-toggle-slot > [data-content-type=heading]:is(:not([data-level]),[data-level="1"])) > .bn-toggle-button { font-size: 28px }
+.notes-editor .bn-toggle-frame:has(> .bn-toggle-slot > [data-content-type=heading][data-level="2"]) > .bn-toggle-button { font-size: 23px }
+.notes-editor .bn-toggle-frame:has(> .bn-toggle-slot > [data-content-type=heading][data-level="3"]) > .bn-toggle-button { font-size: 19px }
+.notes-editor .bn-toggle-frame:has(> .bn-toggle-slot > [data-content-type=heading][data-level="4"]) > .bn-toggle-button { font-size: 16px }
+.notes-editor .bn-toggle-frame > .bn-toggle-button[aria-expanded=true] { transform: none }
+.notes-editor .bn-toggle-frame > .bn-toggle-button[aria-expanded=true] > svg { transform: rotate(90deg) }
 .notes-editor .bn-toggle-button:hover { background: color-mix(in srgb, currentColor 9%, transparent) }
 .notes-editor .block-tools { display: contents }
 .notes-editor .bn-menu-item.block-action { display: flex; align-items: center; gap: 8px }
 .notes-editor .block-action svg:last-child:not(:first-child) { margin-inline-start: auto }
 .notes-editor .block-conversions { max-height: min(58dvh, 360px); overflow: auto }
 .inline-page-reference { white-space: normal }
-.inline-page-reference > span { display: inline-flex; vertical-align: text-bottom; margin-inline-end: 2px }
+.inline-page-reference > span { display: inline-flex; align-items: center; vertical-align: middle; margin-inline-end: 3px; line-height: 1 }
 .inline-page-icon {
   display: inline-grid; place-items: center; width: 23px; height: 23px; border: 0; border-radius: 4px;
   padding: 0; color: var(--accent); background: transparent; vertical-align: middle

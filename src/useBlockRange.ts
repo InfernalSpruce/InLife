@@ -19,20 +19,20 @@ export function copyTree(block: NoteBlock): NoteBlock {
 
 export function rootBlocks(editor: NoteEditor, ids: string[]) {
   const selected = new Set(ids)
-  return ids.flatMap((id) => {
-    const block = editor.getBlock(id)
-    if (!block) return []
-    let parent = editor.getParentBlock(block)
-    while (parent) {
-      if (selected.has(parent.id)) return []
-      parent = editor.getParentBlock(parent)
+  const roots: EditorBlock[] = []
+  function visit(blocks: EditorBlock[]) {
+    for (const block of blocks) {
+      if (selected.has(block.id)) roots.push(block)
+      else visit(block.children)
     }
-    return [block]
-  })
+  }
+  visit(editor.document)
+  return roots
 }
 
 export function useBlockRange(editor: NoteEditor, owner: string, onMobilePaint?: (ids: string[]) => void) {
   const selected = useRef<string[]>([])
+  const anchor = useRef<string | undefined>(undefined)
   const paint = useCallback(
     (ids: string[], wholePage = false) => {
       const root = editor.domElement
@@ -51,10 +51,37 @@ export function useBlockRange(editor: NoteEditor, owner: string, onMobilePaint?:
             ?.classList.toggle('whole-block-selected', next.has(id))
       }
       selected.current = ids
+      if (!ids.length) anchor.current = undefined
+      else if (ids.length === 1) anchor.current = ids[0]
       onMobilePaint?.(ids)
     },
     [editor, onMobilePaint],
   )
+
+  const selectBlock = useCallback((id: string, shift: boolean, additive: boolean) => {
+    const root = editor.domElement
+    if (!root || !editor.getBlock(id)) return
+    const order = Array.from(root.querySelectorAll<HTMLElement>('.bn-block[data-id]'))
+      .filter(row => row.closest('.bn-editor') === root && row.getClientRects().length &&
+        !row.querySelector(':scope > .node-listvaColumn, :scope > .node-listvaColumns'))
+      .map(row => row.dataset.id!)
+    if (shift) {
+      const start = anchor.current ?? selected.current[0] ?? id
+      const a = order.indexOf(start), b = order.indexOf(id)
+      const range = a >= 0 && b >= 0 ? order.slice(Math.min(a, b), Math.max(a, b) + 1) : [id]
+      const ids = additive ? new Set([...selected.current, ...range]) : new Set(range)
+      paint(rootBlocks(editor, order.filter(value => ids.has(value))).map(block => block.id))
+      anchor.current = start
+    } else {
+      const ids = new Set(additive ? selected.current : [])
+      if (additive && ids.has(id)) ids.delete(id)
+      else ids.add(id)
+      paint(rootBlocks(editor, order.filter(value => ids.has(value))).map(block => block.id))
+      anchor.current = id
+    }
+    window.getSelection()?.removeAllRanges()
+    editor.focus()
+  }, [editor, paint])
 
   useEffect(() => {
     const root = editor.domElement
@@ -63,7 +90,7 @@ export function useBlockRange(editor: NoteEditor, owner: string, onMobilePaint?:
     if (!pane) return
     const controller = new AbortController()
     const options = { capture: true, signal: controller.signal }
-    let drag: { x: number; y: number; from: HTMLElement; group: Element; active: boolean } | null = null
+    let drag: { x: number; y: number; pointer: number; from: HTMLElement; group: Element; active: boolean } | null = null
     let frame = 0
     let lastY = 0
     const rows = (group: Element) =>
@@ -89,7 +116,10 @@ export function useBlockRange(editor: NoteEditor, owner: string, onMobilePaint?:
       const siblings = rows(drag.group)
       const a = siblings.indexOf(drag.from),
         b = siblings.indexOf(end)
-      paint(siblings.slice(Math.min(a, b), Math.max(a, b) + 1).map((el) => el.dataset.id!))
+      if (a < 0 || b < 0) return
+      const range = siblings.slice(Math.min(a, b), Math.max(a, b) + 1).map(el => el.dataset.id!)
+      paint(range)
+      anchor.current = drag.from.dataset.id
     }
     function autoscroll() {
       if (!drag?.active || !pane) return
@@ -113,7 +143,8 @@ export function useBlockRange(editor: NoteEditor, owner: string, onMobilePaint?:
         if (!(target instanceof Element)) return
         if (target.closest('[data-block-owner]')?.getAttribute('data-block-owner') === owner) return
         if (onMobilePaint) return
-        paint([])
+        const additive = event.ctrlKey || event.metaKey
+        if ((!event.shiftKey && !additive) || root.contains(target) || !pane.contains(target)) paint([])
         if (
           event.button !== 0 ||
           event.pointerType === 'touch' ||
@@ -124,7 +155,7 @@ export function useBlockRange(editor: NoteEditor, owner: string, onMobilePaint?:
         )
           return
         const bounds = root.getBoundingClientRect()
-        if (event.clientY < bounds.top - 6 || event.clientY > bounds.bottom + 12) return
+        if (event.clientY < bounds.top - 6) return
         // Inside the editor, including indentation and whitespace after a line,
         // let ProseMirror handle text ranges. Whole-block drag starts in the margins.
         if (root.contains(target)) return
@@ -133,14 +164,20 @@ export function useBlockRange(editor: NoteEditor, owner: string, onMobilePaint?:
         const group = root.querySelector(':scope > .bn-block-group')
         if (!group) return
         const from = nearest(group, event.clientY, event.clientX)
-        if (from) drag = { from, group, x: event.clientX, y: event.clientY, active: false }
+        if (!from) return
+        if (event.shiftKey || additive) {
+          event.preventDefault()
+          selectBlock(from.dataset.id!, event.shiftKey, additive)
+          return
+        }
+        drag = { from, group, x: event.clientX, y: event.clientY, pointer: event.pointerId, active: false }
       },
       options,
     )
     document.addEventListener(
       'pointermove',
       (event) => {
-        if (!drag) return
+        if (!drag || drag.pointer !== event.pointerId) return
         if (!drag.active && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return
         if (!drag.active) {
           drag.active = true
@@ -167,14 +204,15 @@ export function useBlockRange(editor: NoteEditor, owner: string, onMobilePaint?:
       },
       options,
     )
-    document.addEventListener('pointerup', end, options)
-    document.addEventListener('pointercancel', end, options)
+    const endPointer = (event: PointerEvent) => { if (drag?.pointer === event.pointerId) end() }
+    document.addEventListener('pointerup', endPointer, options)
+    document.addEventListener('pointercancel', endPointer, options)
     window.addEventListener('blur', end, { signal: controller.signal })
     return () => {
       controller.abort()
       end()
     }
-  }, [editor, owner, paint, onMobilePaint])
+  }, [editor, owner, paint, onMobilePaint, selectBlock])
 
-  return { selected, paint }
+  return { selected, paint, selectBlock }
 }

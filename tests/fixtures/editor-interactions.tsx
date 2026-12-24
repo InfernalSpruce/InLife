@@ -11,12 +11,16 @@ const initial = {id:'test', parentId:null, title:'Test', icon:'', databaseIds:[]
    {id:'nested1',type:'bulletListItem',content:'Nested alpha'},
    {id:'nested2',type:'bulletListItem',content:'Nested omega'},
  ]},
- {id:'after',type:'paragraph',content:'Trailing paragraph for selection testing with enough text to wrap across a couple of lines.'}
+ {id:'after',type:'paragraph',content:'Trailing paragraph for selection testing with enough text to wrap across a couple of lines.'},
+ {id:'toggle',type:'toggleListItem',content:'Toggle item'},
+ {id:'heading',type:'heading',props:{level:1,isToggleable:true},content:'Toggle heading'}
+
 ]}
+const target = {id:'ref-target',parentId:null,title:'Reference target',icon:'',databaseIds:[],blocks:[]}
 function Fixture(){
  const [page,setPage]=useState(initial)
  return <main className="main-shell"><div style={{margin: '35px auto',width:'min(85vw, 430px)'}}>
- <Editor page={page as any} scope="local" theme="light" onError={console.error} onChange={(blocks:any)=>setPage(old=>({...old,blocks}))}/>
+ <Editor page={page as any} scope="local" theme="light" linkablePages={[target as any]} getPage={id=>id===target.id?target as any:undefined} onError={console.error} onChange={(blocks:any)=>setPage(old=>({...old,blocks}))}/>
  </div></main>
 }
 createRoot(document.getElementById('root')!).render(<Fixture/>)

@@ -184,7 +184,7 @@ export function EditorBlockControls({
   const mobile = useMobileLayout()
   const [mobileIds, setMobileIds] = useState<string[]>([])
   const [sheetHeight, setSheetHeight] = useState(0)
-  const { selected, paint } = useBlockRange(editor, owner, mobile ? setMobileIds : undefined)
+  const { selected, paint, selectBlock } = useBlockRange(editor, owner, mobile ? setMobileIds : undefined)
   const [request, setRequest] = useState<Request | null>(null)
   const [sub, setSub] = useState<Sub | null>(null)
   const [query, setQuery] = useState('')
@@ -289,6 +289,12 @@ export function EditorBlockControls({
       (event) => {
         const grip = getGrip(event)
         if (!grip || event.button !== 0) return
+        if (event.shiftKey || event.ctrlKey || event.metaKey) {
+          event.preventDefault()
+          event.stopImmediatePropagation()
+          selectBlock(grip.dataset.blockId!, event.shiftKey, event.ctrlKey || event.metaKey)
+          return
+        }
         sideMenu.freezeMenu()
         pressed = { request: capture(grip), x: event.clientX, y: event.clientY, id: event.pointerId }
       },
@@ -446,7 +452,7 @@ export function EditorBlockControls({
       options,
     )
     return () => { clearMarker(); listeners.abort() }
-  }, [editor, owner, sideMenu, open, selected])
+  }, [editor, owner, sideMenu, open, selected, selectBlock])
 
   useLayoutEffect(() => {
     const el = box.current
@@ -549,8 +555,13 @@ export function EditorBlockControls({
     function editingInput(target: EventTarget | null) {
       return target instanceof Element && !!target.closest('input,textarea,select')
     }
+    function owns(target: EventTarget | null) {
+      if (!(target instanceof Element)) return false
+      return target.closest('.bn-editor') === editor.domElement ||
+        target.closest('[data-block-owner]')?.getAttribute('data-block-owner') === owner
+    }
     function clipboard(event: ClipboardEvent) {
-      if (editingInput(event.target) || !event.clipboardData) return
+      if (!owns(event.target) || editingInput(event.target) || !event.clipboardData) return
       const ids = request?.ids ?? selected.current
       if (!ids.length) return
       const roots = rootBlocks(editor, ids)
@@ -618,6 +629,7 @@ export function EditorBlockControls({
           if (!root || !(target instanceof Element) || target.closest('[role=textbox]:not(.bn-editor),dialog:not(.record-preview-center,.record-template-dialog),[popover]')) return
           const pane = root.closest('.side-pane-scroll,.record-template-dialog,.record-preview-center,.main-shell')
           const activePane = target.closest('.side-pane-scroll,.record-template-dialog,.record-preview-center,.main-shell')
+          if (target.closest('.bn-editor') && target.closest('.bn-editor') !== root) return
           if (!pane || (activePane ? activePane !== pane : target !== document.body || !pane.matches('.main-shell'))) return
           if (!activePane && document.querySelector('dialog[open],:popover-open')) return
           event.preventDefault()
@@ -628,14 +640,17 @@ export function EditorBlockControls({
           paint(editor.document.map(block => block.id), true)
           return
         }
+        if (!owns(event.target)) return
         const ids = request?.ids ?? selected.current
         if (!ids.length) return
         if ((event.ctrlKey || event.metaKey) && event.code === 'KeyD') {
           event.preventDefault()
+          event.stopImmediatePropagation()
           duplicate(ids)
           close()
         } else if (event.key === 'Delete' || event.key === 'Backspace') {
           event.preventDefault()
+          event.stopImmediatePropagation()
           editor.removeBlocks(rootBlocks(editor, ids))
           close()
           editor.focus()
@@ -647,7 +662,7 @@ export function EditorBlockControls({
       options,
     )
     return () => controller.abort()
-  }, [editor, request, selected, close, paint])
+  }, [editor, request, selected, close, paint, owner])
 
   function showSub(name: Sub, button: HTMLButtonElement, focus = false) {
     trigger.current = button

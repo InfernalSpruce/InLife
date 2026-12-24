@@ -29,6 +29,7 @@ export const PageBlocks = createContext<{
   readOnly?: boolean
   scope?: string
   chooseEmoji?: (id: string) => void
+  createReference?: () => void
   sharedChecks?: { values: Record<string, boolean>; change: (id: string, value: boolean) => void }
   pageHref?: (id: string) => string
   openPage?: (id: string) => void
@@ -268,10 +269,11 @@ const pageLink = createReactInlineContentSpec({
   render: ({ inlineContent, contentRef }) => {
     const { getPage, updateIcon, pageHref, openPage } = useContext(PageBlocks)
     const page = getPage?.(inlineContent.props.pageId)
+    const Icon = itemIcon(page?.icon)
     return <span className="inline-page-reference">
-      {page?.icon && updateIcon && <span contentEditable={false} onMouseDown={event => event.stopPropagation()}>
-        <IconPicker value={page.icon} fallback="file" className="inline-page-icon" size={16}
-          label={'Изменить иконку страницы «' + titleOf(page) + '»'} onChange={icon => updateIcon(page.id, icon)} />
+      {<span contentEditable={false} onMouseDown={event => event.stopPropagation()}>
+        {page?.icon && updateIcon ? <IconPicker value={page.icon} fallback="file" className="inline-page-icon" size={16}
+          label={'Изменить иконку страницы «' + titleOf(page) + '»'} onChange={icon => updateIcon(page.id, icon)} /> : <Icon size={16} aria-hidden="true"/>}
       </span>}
       <a href={pageHref?.(inlineContent.props.pageId) ?? '#' + inlineContent.props.pageId} ref={contentRef} title="Перейти на страницу" onClick={event => {
         event.stopPropagation()
