@@ -76,6 +76,3 @@ try{
  await anchored('.view-name-icon .field-icon-button')
  console.log('Database settings: font, light/dark, anchors, keyboard, detailed property and narrow viewport passed')
 }finally{await call('Browser.close').catch(()=>{});ws.close()}
-
-
-
