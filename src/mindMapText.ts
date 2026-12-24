@@ -61,7 +61,7 @@ export function amendMindMapText(content: Inline[], value: string): Inline[] {
     const last = parts.at(-1)
     if (last?.type === 'link' && part.type === 'link' && last.href === part.href)
       parts[parts.length - 1] = { ...last, content: [...last.content, ...part.content] }
-    else if (last?.type === 'listvaPageLink' && part.type === 'listvaPageLink' && last.props.pageId === part.props.pageId)
+    else if (last?.type === 'listvaPageLink' && part.type === 'listvaPageLink' && last.props.pageId === part.props.pageId && !!last.props.keepInline === !!part.props.keepInline)
       parts[parts.length - 1] = { ...last, content: [...last.content, ...part.content] }
     else parts.push(part)
     return parts

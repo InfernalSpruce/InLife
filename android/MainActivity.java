@@ -274,7 +274,7 @@ public final class MainActivity extends Activity {
         if (!isInLife(url) || !"GET".equals(request.getMethod()) || path == null) return null;
         if (request.isForMainFrame() && (path.isEmpty() || "/".equals(path))) path = "/index.html";
         if (!path.matches("/[A-Za-z0-9._/-]+") || path.contains("..")
-            || !(path.equals("/index.html") || path.equals("/inlife-startup.css") || path.equals("/inlife-mark.svg")
+            || !(path.equals("/index.html") || path.equals("/html-widget-frame.html") || path.equals("/inlife-startup.css") || path.equals("/inlife-mark.svg")
                 || path.equals("/cloud-setup.sql") || path.equals("/twemoji-license.txt") || path.startsWith("/assets/") || path.startsWith("/twemoji/") || path.startsWith("/guide-examples/")
                 || path.equals("/google-drive.webp") || path.equals("/google-calendar.webp")
                 || path.equals("/figma-brand.svg") || path.equals("/spotify-brand.svg") || path.equals("/onedrive-brand.svg"))) return null;
@@ -297,9 +297,10 @@ public final class MainActivity extends Activity {
             Map<String, String> headers = new HashMap<>();
             headers.put("Cache-Control", "no-store");
             headers.put("X-Content-Type-Options", "nosniff");
-            if (request.isForMainFrame()) {
+            boolean widgetFrame = path.equals("/html-widget-frame.html");
+            if (request.isForMainFrame() || widgetFrame) {
                 try (BufferedReader policy = new BufferedReader(new InputStreamReader(
-                    getAssets().open("site/security-headers.txt"), StandardCharsets.UTF_8))) {
+                    getAssets().open(widgetFrame ? "site/widget-security-headers.txt" : "site/security-headers.txt"), StandardCharsets.UTF_8))) {
                     for (String line; (line = policy.readLine()) != null;) {
                         int colon = line.indexOf(':');
                         if (colon > 0) headers.put(line.substring(0, colon), line.substring(colon + 1).trim());
@@ -494,7 +495,7 @@ public final class MainActivity extends Activity {
         String nonce = UUID.randomUUID().toString();
         String install = "(() => {"
             + "const receive = async event => {"
-            + "if(event.data !== " + JSONObject.quote(nonce) + " || !event.ports[0]) return;"
+            + "if((event.source && event.source !== window) || event.data !== " + JSONObject.quote(nonce) + " || !event.ports[0]) return;"
             + "window.removeEventListener('message',receive);"
             + "const port=event.ports[0]; try {"
             + "const blob=await fetch(" + JSONObject.quote(address) + ").then(response=>response.blob());"

@@ -1,7 +1,7 @@
 import { copyFile, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { assertPublicBuild } from './check-public-build.mjs'
-import { browserSecurityHeaders } from './browser-security-headers.mjs'
+import { appSecurityPath, browserSecurityHeaders, widgetSecurityHeaders } from './browser-security-headers.mjs'
 
 const output = process.argv[2]
 if (!output) throw new Error('Provide the path to .vercel/output')
@@ -9,7 +9,8 @@ const checked = await assertPublicBuild(path.join(output, 'static'))
 console.log('Проверено публичных файлов: ' + checked)
 await writeFile(path.join(output, 'config.json'), JSON.stringify({
   version: 3,
-  routes: [{ src: '/(.*)', headers: browserSecurityHeaders, continue: true }],
+  routes: [{ src: appSecurityPath, headers: browserSecurityHeaders, continue: true },
+    { src: '/html-widget-frame\\.html', headers: widgetSecurityHeaders, continue: true }],
 }))
 const endpoint = path.join(output, 'functions', 'api', 'bookmark-preview.func')
 await mkdir(endpoint, { recursive: true })

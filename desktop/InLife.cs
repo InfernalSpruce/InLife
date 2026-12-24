@@ -154,9 +154,9 @@ internal sealed class InLifeWindow : Form
                     if (!smoke)
                     {
                         await web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
-                            "window.inlifePortableUpdates = location.origin === 'https://inlife.example';" +
+                            "if (window.top === window) { window.inlifePortableUpdates = location.origin === 'https://inlife.example';" +
                             "window.inlifeLocalPreview = " + (Preview ? "true" : "false") + ";" +
-                            "window.inlifeSupabaseUsage = window.inlifePortableUpdates && !window.inlifeLocalPreview;");
+                            "window.inlifeSupabaseUsage = window.inlifePortableUpdates && !window.inlifeLocalPreview; }");
                         web.CoreWebView2.WebMessageReceived += ReceiveUpdate;
                     }
                     if (smoke)
@@ -242,6 +242,8 @@ internal sealed class InLifeWindow : Form
     private async void ReceiveUpdate(object sender, CoreWebView2WebMessageReceivedEventArgs message)
     {
         if (!OnSite(message.Source) || !Offline) return;
+        var source = new Uri(message.Source);
+        if (source.AbsolutePath != "/" && source.AbsolutePath != "/index.html") return;
         string value;
         try { value = message.TryGetWebMessageAsString(); }
         catch (ArgumentException) { return; }

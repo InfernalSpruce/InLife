@@ -213,7 +213,7 @@ export async function importNotes(input: File[], scope: string) {
       const source = part.href.split(/[?#]/, 1)[0]
       const local = source && relative(path, source)
       const page = local ? pages.get(local) : undefined
-      return page ? [{ type: 'listvaPageLink', props: { pageId: page.id }, content: part.content }] : part.content
+      return page ? [{ type: 'listvaPageLink', props: { pageId: page.id, keepInline: false }, content: part.content }] : part.content
     })
   }
   async function markdownBlocks(blocks: NoteBlock[], path: string): Promise<NoteBlock[]> {

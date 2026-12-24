@@ -1,4 +1,7 @@
 import { writeFile } from 'node:fs/promises'
-import { browserSecurityHeaders } from './browser-security-headers.mjs'
+import { dirname, join } from 'node:path'
+import { browserSecurityHeaders, widgetSecurityHeaders } from './browser-security-headers.mjs'
 
-await writeFile(process.argv[2], Object.entries(browserSecurityHeaders).map(pair => pair.join(': ')).join('\n') + '\n')
+const format = headers => Object.entries(headers).map(pair => pair.join(': ')).join('\n') + '\n'
+await writeFile(process.argv[2], format(browserSecurityHeaders))
+await writeFile(join(dirname(process.argv[2]), 'widget-security-headers.txt'), format(widgetSecurityHeaders))

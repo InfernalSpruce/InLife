@@ -50,7 +50,9 @@ function ReferenceButton() {
   const canReference = useEditorState({ selector: ({ editor }) => {
     const { selection } = editor.prosemirrorState
     return !selection.empty && selection.$from.sameParent(selection.$to) &&
-      selection.$from.parent.isTextblock && !!editor.getSelectedText().trim()
+      selection.$from.parent.isTextblock &&
+      !!selection.$from.parent.type.contentMatch.matchType(editor.prosemirrorState.schema.nodes.listvaPageLink) &&
+      !!editor.getSelectedText().trim()
   } })
   if (!createReference || !canReference) return null
   return <Components.FormattingToolbar.Button className="bn-button" label="Создать референсную ссылку"

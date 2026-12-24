@@ -1,0 +1,8 @@
+.html-widget { min-width: 0; width: 100%; border: 1px solid var(--border); border-radius: var(--inlife-card); overflow: hidden; }
+.html-widget-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 10px; }
+.html-widget-toolbar > span, .html-widget-toolbar > div { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.html-widget-preview { display: block; width: 100%; border: 0; background: white; }
+.html-widget-hint { color: var(--muted); font-size: 13px; margin: 8px 10px; }
+.html-widget-dialog { width: min(660px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto; }
+.html-widget-dialog textarea { box-sizing: border-box; width: 100%; height: clamp(120px, 32dvh, 280px); min-height: 100px; max-height: 45dvh; padding: 8px; border: 1px solid var(--border); background: var(--page); color: var(--ink); resize: vertical; font: 13px/1.5 monospace; }
+.html-widget-dialog .html-widget-hint { margin-inline: 0; }

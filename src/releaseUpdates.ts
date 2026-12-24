@@ -6,6 +6,10 @@ const tagPattern = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 export const androidVersion = typeof navigator === 'undefined' ? undefined
   : /\bInLifeAndroidUpdate\/(\d+\.\d+\.\d+)\b/.exec(navigator.userAgent)?.[1]
 
+export function isNativeMessageSource(source: MessageEventSource | null, host: Window) {
+  return source === null || source === host
+}
+
 export async function fetchNewRelease(signal: AbortSignal) {
   const response = await fetch(`https://api.github.com/repos/${releaseRepository}/releases/latest`, { signal })
   if (!response.ok) return null

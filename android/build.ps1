@@ -27,7 +27,7 @@ $activity = $activity.Replace('INLIFE_BUNDLED_VERSION', $webVersion)
 $assets = Join-Path $stage 'assets'
 $site = Join-Path $assets 'site'
 New-Item -ItemType Directory -Force -Path $site | Out-Null
-foreach ($name in @('index.html', 'cloud-setup.sql', 'inlife-startup.css', 'assets', 'twemoji', 'twemoji-license.txt', 'guide-examples', 'inlife-mark.svg', 'google-drive.webp', 'google-calendar.webp', 'figma-brand.svg', 'spotify-brand.svg', 'onedrive-brand.svg')) {
+foreach ($name in @('index.html', 'html-widget-frame.html', 'cloud-setup.sql', 'inlife-startup.css', 'assets', 'twemoji', 'twemoji-license.txt', 'guide-examples', 'inlife-mark.svg', 'google-drive.webp', 'google-calendar.webp', 'figma-brand.svg', 'spotify-brand.svg', 'onedrive-brand.svg')) {
   Copy-Item -LiteralPath (Join-Path $WebDist $name) -Destination $site -Recurse
 }
 node (Join-Path $PSScriptRoot '../scripts/android-security-headers.mjs') (Join-Path $site 'security-headers.txt')

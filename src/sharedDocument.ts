@@ -1,3 +1,4 @@
+import { HTML_WIDGET_PRIVATE } from './htmlWidgetPolicy'
 import { isCoverPreset } from './coverPresets'
 import { boardGroups } from './boardGroups'
 import { liveServiceLink, providerVideo } from './embeddedSources'
@@ -164,6 +165,8 @@ export function publishedDocument(workspace: Workspace, root: string, includeChi
   }
   function sanitize(blocks: Page['blocks'], allowDatabases: boolean): Page['blocks'] {
     return blocks.flatMap<Page['blocks'][number]>(block => {
+      if (block.type === 'listvaHtmlWidget') return [{ id: block.id, type: 'paragraph', content: HTML_WIDGET_PRIVATE,
+        children: block.children && sanitize(block.children, allowDatabases) }]
       if (block.type === 'listvaCalendar') return [{ id: block.id, type: 'paragraph', content: 'Google Календарь доступен в личном пространстве.' }]
       if (block.type === 'listvaDrive') return [{
         id: block.id, type: 'paragraph', content: 'Документ Google Диска доступен в личном пространстве.',

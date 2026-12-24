@@ -1,3 +1,4 @@
+import { HTML_WIDGET_EXPORT } from './htmlWidgetPolicy'
 import { strToU8, zip } from 'fflate'
 import { visibleWorkspacePages } from './pageBranches'
 import { isLiveService, liveServices, liveServiceLink, providerVideo } from './embeddedSources'
@@ -115,7 +116,7 @@ export function exportPages(workspace: Workspace, root: Page, descendants: boole
   }
   function hasBody(blocks: Page['blocks']): boolean {
     return blocks.some(block => inlineRuns(block.content).some(run => run.text.trim())
-      || ['listvaDatabase', 'listvaSubpage', 'listvaDrive', 'listvaCalendar', 'listvaBookmark', 'listvaLiveEmbed', 'listvaEmoji', 'image', 'file', 'video', 'audio', 'table', 'divider'].includes(block.type ?? '')
+      || ['listvaDatabase', 'listvaSubpage', 'listvaDrive', 'listvaCalendar', 'listvaBookmark', 'listvaLiveEmbed', 'listvaHtmlWidget', 'listvaEmoji', 'image', 'file', 'video', 'audio', 'table', 'divider'].includes(block.type ?? '')
       || !!block.children && hasBody(block.children))
   }
   const recordFiles = (fields: Database['fields'], row: Row): Part[] => fields.filter(field => field.kind === 'files')
@@ -196,12 +197,12 @@ export function exportPages(workspace: Workspace, root: Page, descendants: boole
         const media = ['image', 'file', 'video', 'audio'].includes(block.type ?? '')
         const name = props.caption || props.name || (block.type === 'image' ? 'Изображение' : 'Вложение')
         const file = media && props.url ? { name, source: props.url, image: block.type === 'image' } : undefined
-        const runs = inlineRuns(block.content)
+        const runs = block.type === 'listvaHtmlWidget' ? [{ text: HTML_WIDGET_EXPORT }] : inlineRuns(block.content)
         for (const run of runs) if (run.target) linked.add(run.target)
         const content = block.content as { rows?: { cells: unknown[] }[] } | undefined
         const gridRuns = block.type === 'table' ? content?.rows?.map(row => row.cells.map(inlineRuns)) : undefined
         const grid = gridRuns?.map(row => row.map(cell => cell.map(run => run.text).join('')))
-        const kind = block.type === 'checkListItem' ? (props.checked ? 'checked' : 'unchecked') : block.type ?? 'paragraph'
+        const kind = block.type === 'listvaHtmlWidget' ? 'paragraph' : block.type === 'checkListItem' ? (props.checked ? 'checked' : 'unchecked') : block.type ?? 'paragraph'
         if (!runs.some(run => run.text) && !sections?.length && !file && !grid?.length && kind !== 'divider') return []
         return [{ kind, runs, level: props.level, sections, file, grid, gridRuns, tone: props.backgroundColor, language: props.language, icon: props.icon }]
       })

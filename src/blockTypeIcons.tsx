@@ -13,7 +13,7 @@ const icons: Record<string, LucideIcon> = {
   bullet_list: List, numbered_list: ListOrdered, check_list: ListTodo, toggle_list: ListCollapse,
   subpage: FilePlus, pageLink: Link2, database: Database, linkedDatabase: Link2, table: Table2,
   image: Image, video: Video, audio: AudioLines, file: Paperclip,
-  code_block: Code, formula: Sigma, mindMap: GitFork, emoji: Smile, bookmark: Bookmark, synced: Repeat2,
+  code_block: Code, htmlWidget: Code, formula: Sigma, mindMap: GitFork, emoji: Smile, bookmark: Bookmark, synced: Repeat2,
 }
 
 export function BlockTypeIcon({ name, size = 16 }: { name: string; size?: number }) {

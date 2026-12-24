@@ -1,7 +1,7 @@
 import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDownToLine, X } from 'lucide-react'
-import { androidVersion, fetchNewRelease } from './releaseUpdates'
+import { androidVersion, fetchNewRelease, isNativeMessageSource } from './releaseUpdates'
 
 type Release = NonNullable<Awaited<ReturnType<typeof fetchNewRelease>>>
 type UpdateBridge = EventTarget & { postMessage: (message: string) => void }
@@ -30,7 +30,7 @@ export function useAppUpdates(beforeRestart: () => Promise<boolean>) {
     if (!androidVersion) return
     let port: MessagePort | undefined
     function connect(event: MessageEvent) {
-      if (event.data !== 'inlife:android-update' || !event.ports[0]) return
+      if (!isNativeMessageSource(event.source, window) || event.data !== 'inlife:android-update' || !event.ports[0]) return
       port?.close()
       port = event.ports[0]
       port.onmessage = ({ data }) => {

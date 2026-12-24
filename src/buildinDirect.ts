@@ -750,7 +750,7 @@ async function collectBuildinSelection(source: BuildinSource, ids: Set<string>, 
         const id = match && buildinId(match[1])
         const databaseParent = id && inlineOwners.get(id)
         const page = id && (pages.get(id) ?? pages.get('host:' + id) ?? (databaseParent ? pageByInternalId.get(databaseParent) : undefined))
-        return page && page.id !== ownerId ? { type: 'listvaPageLink' as const, props: { pageId: page.id }, content: part.content } : part
+        return page && page.id !== ownerId ? { type: 'listvaPageLink' as const, props: { pageId: page.id, keepInline: false }, content: part.content } : part
     })
   }
   function linkPages(items: NoteBlock[], ownerId: string) {

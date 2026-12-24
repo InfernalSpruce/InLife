@@ -91,13 +91,13 @@ export function prepareWorkspacePage(page: Page, databaseIds: Set<string>, pages
         const destination = part.href.startsWith('#') ? part.href.slice(1) : ''
         if (!pagesById.has(destination)) return part
         converted = true
-        return { type: 'listvaPageLink' as const, props: { pageId: destination }, content: part.content }
+        return { type: 'listvaPageLink' as const, props: { pageId: destination, keepInline: false }, content: part.content }
       })
       if (imported && block.type === 'paragraph' && !children?.length) {
         const parts = content.filter(part => typeof part !== 'string'
           ? part.type !== 'text' || !!part.text.trim() : !!part.trim())
         const only = parts.length === 1 ? parts[0] : undefined
-        if (typeof only === 'object' && only?.type === 'listvaPageLink' && only.props?.pageId && Array.isArray(only.content)) {
+        if (typeof only === 'object' && only?.type === 'listvaPageLink' && !only.props?.keepInline && only.props?.pageId && Array.isArray(only.content)) {
           const destination = pagesById.get(only.props.pageId)
           const styled = only.content.some(part => Object.keys(part.styles ?? {}).length)
             || Object.entries(block.props ?? {}).some(([key, value]) => value !== undefined

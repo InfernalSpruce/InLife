@@ -14,6 +14,8 @@ import { calendarLink, GoogleCalendar } from './GoogleCalendar'
 import { driveLink } from './driveLink'
 import { IconPicker, itemIcon } from './IconPicker'
 import { MindMap } from './MindMap'
+import { HtmlWidget } from './HtmlWidget'
+import { htmlWidgetHeight, MAX_HTML_WIDGET_LENGTH } from './htmlWidgetPolicy'
 import type { NoteEditor } from './useBlockRange'
 import { titleOf, type Page } from './model'
 import { BlockNoteSchema, type PartialBlock } from '@blocknote/core'
@@ -175,6 +177,26 @@ const liveEmbedBlock = createReactBlockSpec({
   },
 })
 
+const htmlWidgetBlock = createReactBlockSpec({
+  type: 'listvaHtmlWidget', content: 'none',
+  propSchema: { html: { default: '' }, height: { default: 320 } },
+}, {
+  render: ({ block, editor }) => {
+    const { publicView, readOnly } = useContext(PageBlocks)
+    return <HtmlWidget value={block.props} publicView={publicView} readOnly={readOnly}
+      update={props => editor.updateBlock(block, { props })}/>
+  },
+  toExternalHTML: ({ block }) => <div data-inlife-html-widget="" data-widget-height={block.props.height}>
+    <pre>{block.props.html}</pre>
+  </div>,
+  parse: element => {
+    if (!element.hasAttribute('data-inlife-html-widget')) return
+    const html = element.textContent ?? ''
+    if (html.length > MAX_HTML_WIDGET_LENGTH) return
+    return { html, height: htmlWidgetHeight(Number(element.dataset.widgetHeight || 320)) }
+  },
+})
+
 const bookmarkBlock = createReactBlockSpec({
   type: 'listvaBookmark', content: 'none',
   propSchema: { url: { default: '' }, title: { default: '' }, description: { default: '' }, image: { default: '' }, style: { default: 'wide' } },
@@ -264,17 +286,17 @@ const inlineEmoji = createReactInlineContentSpec({
 })
 
 const pageLink = createReactInlineContentSpec({
-  type: 'listvaPageLink', propSchema: { pageId: { default: '' } }, content: 'styled',
+  type: 'listvaPageLink', propSchema: { pageId: { default: '' }, keepInline: { default: false } }, content: 'styled',
 }, {
   render: ({ inlineContent, contentRef }) => {
     const { getPage, updateIcon, pageHref, openPage } = useContext(PageBlocks)
     const page = getPage?.(inlineContent.props.pageId)
     const Icon = itemIcon(page?.icon)
     return <span className="inline-page-reference">
-      {<span contentEditable={false} onMouseDown={event => event.stopPropagation()}>
+      <span contentEditable={false} onMouseDown={event => event.stopPropagation()}>
         {page?.icon && updateIcon ? <IconPicker value={page.icon} fallback="file" className="inline-page-icon" size={16}
           label={'Изменить иконку страницы «' + titleOf(page) + '»'} onChange={icon => updateIcon(page.id, icon)} /> : <Icon size={16} aria-hidden="true"/>}
-      </span>}
+      </span>
       <a href={pageHref?.(inlineContent.props.pageId) ?? '#' + inlineContent.props.pageId} ref={contentRef} title="Перейти на страницу" onClick={event => {
         event.stopPropagation()
         if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
@@ -286,8 +308,8 @@ const pageLink = createReactInlineContentSpec({
     </span>
   },
   toExternalHTML: ({ inlineContent, contentRef }) =>
-    <span data-listva-page={inlineContent.props.pageId}><a href={'#' + inlineContent.props.pageId} ref={contentRef} /></span>,
-  parse: element => element.dataset.listvaPage ? { pageId: element.dataset.listvaPage } : undefined,
+    <span data-listva-page={inlineContent.props.pageId} data-keep-inline={String(inlineContent.props.keepInline)}><a href={'#' + inlineContent.props.pageId} ref={contentRef} /></span>,
+  parse: element => element.dataset.listvaPage ? { pageId: element.dataset.listvaPage, keepInline: element.dataset.keepInline === 'true' } : undefined,
 })
 
 const calloutBlock = createReactBlockSpec({
@@ -518,6 +540,7 @@ export const editorSchema = BlockNoteSchema.create().extend({ blockSpecs: {
   listvaDrive: driveBlock(),
   listvaCalendar: calendarBlock(),
   listvaLiveEmbed: liveEmbedBlock(),
+  listvaHtmlWidget: htmlWidgetBlock(),
   audio: audioBlock(),
   video: videoBlock(),
   image: imageBlock(),

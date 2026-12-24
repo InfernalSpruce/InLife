@@ -166,7 +166,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
   function createReference() {
     const { doc, selection } = editor.prosemirrorState
     if (!selection.empty && selection.$from.sameParent(selection.$to) && selection.$from.parent.isTextblock &&
-      editor.getSelectedText().trim()) setReferenceAt({ doc, selection })
+      selection.$from.parent.type.contentMatch.matchType(doc.type.schema.nodes.listvaPageLink) && editor.getSelectedText().trim()) setReferenceAt({ doc, selection })
   }
   const [driveAt, setDriveAt] = useState<string | null>(null)
   const [calendarAt, setCalendarAt] = useState<string | null>(null)
@@ -186,7 +186,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
     setBookmark(undefined)
   }
   function insertPageReference(target: Page) {
-    editor.insertInlineContent([{ type: 'listvaPageLink', props: { pageId: target.id },
+    editor.insertInlineContent([{ type: 'listvaPageLink', props: { pageId: target.id, keepInline: true },
       content: [{ type: 'text', text: titleOf(target), styles: {} }] }, ' '])
   }
   const empty = page.blocks.every(block => (!block.type || block.type === 'paragraph') && !block.children?.length
@@ -237,7 +237,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
           [group, ['subpage', 'pageLink', 'database', 'linkedDatabase', 'table']],
           ['Медиа и файлы', ['image', 'video', 'audio', 'file', 'bookmark']],
           ['Интеграции', ['googleDrive', 'googleCalendar', 'figma', 'spotify', 'onedrive']],
-          ['Дополнительно', ['synced', 'code_block', 'formula', 'mindMap', 'emoji']],
+          ['Дополнительно', ['synced', 'code_block', 'htmlWidget', 'formula', 'mindMap', 'emoji']],
         ] as const
         const menuKeys = new Map<string, { group: string; rank: number }>()
         groups.forEach(([label, keys], index) => keys.forEach((key, rank) =>
@@ -251,6 +251,8 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
           onItemClick: () => { const block=insertOrUpdateBlockForSlashMenu(editor,{ type:'listvaFormula' }); editor.setTextCursorPosition(block) } },
           { title: 'Интеллект-карта', group: 'Основные блоки', aliases: ['mind map','карта'],
           onItemClick: () => insertOrUpdateBlockForSlashMenu(editor,{type:'listvaMindMap',children:[{type:'paragraph'}]}) })
+        items.push({ title: 'HTML-виджет', aliases: ['html', 'javascript', 'css', 'виджет', 'код'],
+          onItemClick: () => insertOrUpdateBlockForSlashMenu(editor, { type: 'listvaHtmlWidget' }) })
         if (createSubpage) items.push({ title: 'Подстраница', group, aliases: ['page', 'страница'],
           onItemClick: () => insertOrUpdateBlockForSlashMenu(editor, { type: 'listvaSubpage', props: { pageId: createSubpage() } }) })
         if (createDatabase) items.push({ title: 'База данных', group, aliases: ['database', 'база'],
@@ -288,6 +290,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
         items.push({ title: 'Эмодзи', aliases: ['emoji', 'смайлик', 'эмодзи'],
           onItemClick: () => setEmojiAt(editor.getTextCursorPosition().block.id) })
         const customKeys: Record<string, string> = {
+          'HTML-виджет': 'htmlWidget',
           'Эмодзи': 'emoji',
           'Сворачиваемый заголовок 4': 'toggle_heading_4', 'Акцентный блок': 'callout', 'Формула LaTeX': 'formula', 'Интеллект-карта': 'mindMap',
           'Синхро-блок': 'synced', 'Веб-закладка': 'bookmark', 'Подстраница': 'subpage', 'Ссылка на страницу': 'pageLink', 'База данных': 'database',
@@ -414,7 +417,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
           }
           editor.transact(tr => {
             tr.setSelection(saved.selection)
-            editor.insertInlineContent([{ type: 'listvaPageLink', props: { pageId: target.id },
+            editor.insertInlineContent([{ type: 'listvaPageLink', props: { pageId: target.id, keepInline: true },
               content: [{ type: 'text', text: titleOf(target), styles: {} }] }])
           })
           requestAnimationFrame(() => editor.focus())

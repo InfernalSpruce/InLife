@@ -1,6 +1,7 @@
 import {useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Editor} from '../../src/Editor'
+import {prepareWorkspacePage} from '../../src/workspaceBlocks'
 import '@fontsource-variable/inter'
 import '@blocknote/mantine/style.css'
 import '../../src/styles.css'
@@ -13,10 +14,16 @@ const initial = {id:'test', parentId:null, title:'Test', icon:'', databaseIds:[]
  ]},
  {id:'after',type:'paragraph',content:'Trailing paragraph for selection testing with enough text to wrap across a couple of lines.'},
  {id:'toggle',type:'toggleListItem',content:'Toggle item'},
- {id:'heading',type:'heading',props:{level:1,isToggleable:true},content:'Toggle heading'}
+ {id:'heading',type:'heading',props:{level:1,isToggleable:true},content:'Toggle heading'},
+ {id:'code',type:'codeBlock',props:{language:'javascript'},content:'const value = 123'}
 
 ]}
 const target = {id:'ref-target',parentId:null,title:'Reference target',icon:'',databaseIds:[],blocks:[]}
+const reference = {type:'listvaPageLink',props:{pageId:target.id,keepInline:true},content:[{type:'text',text:target.title,styles:{}}]}
+const imported = {...initial,id:'buildin-owner',blocks:[{id:'ref',type:'paragraph',content:[reference]}]}
+const normalized = prepareWorkspacePage(imported as any,new Set(),new Map([[target.id,target as any]]))
+if (normalized.blocks[0].type !== 'paragraph' || !Array.isArray(normalized.blocks[0].content) ||
+    normalized.blocks[0].content[0]?.type !== 'listvaPageLink') throw new Error('Named reference lost during workspace normalization')
 function Fixture(){
  const [page,setPage]=useState(initial)
  return <main className="main-shell"><div style={{margin: '35px auto',width:'min(85vw, 430px)'}}>
