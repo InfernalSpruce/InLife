@@ -794,7 +794,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
             <button className="button ghost small add-row" onClick={() => createRow()}><Plus size={16} /> Добавить строку</button>
           </td></tr>
         </tbody>
-        {(!exportMode || hasVisibleTotals) && <tfoot><tr className="column-totals" data-has-totals={hasVisibleTotals || undefined}>
+        {!!database.rows.length && (!exportMode || hasVisibleTotals) && <tfoot><tr className="column-totals" data-has-totals={hasVisibleTotals || undefined}>
           <td aria-hidden="true"/>
           {columns.map(({ id, name, field }) => {
             const total = columnTotals.get(id)

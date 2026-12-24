@@ -985,7 +985,8 @@ button.view-more[data-active=true] { color: var(--accent-dark); background: var(
 .calendar-more { margin-top: 2px; display: block }
 .board-scroll { display: grid; grid-template-columns: minmax(max-content, 1fr); padding: 10px 12px 14px; font-size: 13px; line-height: 1.45 }
 .board-lane + .board-lane { margin-top: 16px }
-.board-lane-title { position: sticky; inset-inline-start: 0; width: max-content; margin: 0 0 12px; display: flex; gap: 8px; align-items: center; font-size: 13px }
+.board-lane:has(> .board-lane-title) { display: grid; row-gap: 12px; }
+.database .board-lane-title { position: sticky; inset-inline-start: 0; width: max-content; margin: 0; display: flex; gap: 8px; align-items: center; font-size: 13px }
 .board-lane-title span { color: var(--muted); font-weight: 400 }
 .board-columns { gap: 12px }
 .board-column, [data-theme=dark] .board-column {
@@ -1858,7 +1859,7 @@ html:has(.view-settings-dialog[open]) { overflow: hidden }
 .board-card,.view-record,.timeline-entry { cursor: pointer; }
 .view-cards-gallery .view-record-title::after { content: none; }
 .sidebar-favorites .tree-page { padding-inline-start: 9px; }
-.board-column-title { margin-bottom: 8px; }
+.database .board-column-title { margin-bottom: 10px; }
 .board-column-title h3,.board-lane-title { font-size: 15px; }
 :is(.board-column-title,.board-lane-title,.table-group-heading) .option-chip { font-size: 14px; padding: 3px 7px; }
 .table-scroll .table-group-heading th { padding-bottom: 10px; }
@@ -2066,7 +2067,8 @@ tr:is(:hover,:focus-within,[data-selected=true]) .record-select-cell input,
   max-height: calc(var(--popover-height, 100dvh) - 16px); overflow: auto; overscroll-behavior: contain;
   padding: 6px; border-radius: 11px; font: 500 13px/1.4 var(--inlife-ui-font);
 }
-.view-quick-name { display: grid; grid-template-columns: 19px minmax(0,1fr); align-items: center; gap: 9px; padding: 4px 6px 6px; }
+.view-quick-name { display: grid; grid-template-columns: 34px minmax(0,1fr); align-items: center; gap: 6px; padding: 4px 6px 6px; }
+.view-quick-name .field-icon-button { width: 34px; height: 34px; border: 1px solid var(--border); border-radius: 6px; }
 .view-quick-name input { width: 100%; min-width: 0; min-height: 34px; padding: 4px 8px; color: var(--ink);
   background: var(--page); border: 1px solid var(--border); border-radius: 6px; }
 .view-quick-action, .view-quick-switch { width: 100%; min-height: 34px; display: flex; align-items: center; gap: 9px;
@@ -2816,9 +2818,9 @@ html:has(.app-shell[data-native-chrome]), body:has(.app-shell[data-native-chrome
 .anchored-icon-picker .dialog-top h2 { font-size: 15px; margin: 3px 0 0; }
 .anchored-icon-picker .emoji-grid { max-height: min(32dvh,240px); overflow: auto; }
 .field-menu-heading .field-name-icon { flex: none; width: 32px; min-height: 32px; }
-.view-name-settings { display: flex; align-items: flex-end; gap: 8px; }
+.view-name-settings { display: flex; align-items: flex-end; gap: 6px; }
 .view-name-settings .view-name { flex: 1; min-width: 0; }
-.view-name-icon { display: grid; gap: 5px; font-size: 13px; color: var(--ink); }
+.view-name-icon { flex: 0 0 34px; font-size: 13px; color: var(--ink); }
 .view-name-icon-control { display: flex; align-items: center; gap: 3px; min-height: 34px; }
 .view-name-icon-control .field-icon-button { width: 34px; height: 34px; border: 1px solid var(--border); border-radius: 6px; }
 .view-settings-panel .view-display-settings h3,.view-settings-panel .view-fields-panel h3 { font-size: 15px; }

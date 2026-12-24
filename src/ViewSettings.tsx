@@ -78,7 +78,6 @@ export function ViewSettings({ view, fields, candidates, resolvedDisplayId, upda
     {active === 'view' && <>
       <div className="view-name-settings">
         <div className="view-name-icon">
-          <span>Иконка вида</span>
           <div className="view-name-icon-control">
             <IconPicker anchored value={view.icon?.startsWith('image:') ? undefined : view.icon} fallback="table" defaultIcon={layouts[layout].icon}
               allowImage={false} size={18} label="Изменить иконку вида" onChange={icon => update({ icon })} onReset={() => update({ icon: undefined })} />

@@ -3,6 +3,7 @@ import { useRef, useState, type RefObject } from 'react'
 import type { TableView } from './model'
 import { useAnchoredPopover } from './useAnchoredPopover'
 import { layouts } from './ViewSettings'
+import { IconPicker } from './IconPicker'
 
 export type ViewActions = {
   update: (id: string, changes: Partial<Omit<TableView, 'id'>>) => void
@@ -53,7 +54,7 @@ export function ViewQuickMenu({ view, id, trigger, actions, beforeConfigure }: {
       if (event.newState === 'open') { setName(view.name); cancelling.current = false; dirtyName.current = false; setDisplay(false) }
     }}
     onKeyDown={event => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || popup.current?.querySelector('.anchored-icon-picker:popover-open')) return
       if (display) {
         event.preventDefault()
         event.stopPropagation()
@@ -79,7 +80,9 @@ export function ViewQuickMenu({ view, id, trigger, actions, beforeConfigure }: {
         rename()
         popup.current?.hidePopover()
       }}>
-        <Icon size={17} aria-hidden="true"/>
+        <IconPicker anchored value={view.icon?.startsWith('image:') ? undefined : view.icon} fallback="table" defaultIcon={Icon}
+          allowImage={false} size={17} label="Изменить иконку вида" onChange={icon => actions.update(view.id, { icon })}
+          onReset={() => actions.update(view.id, { icon: undefined })}/>
         <input aria-label="Название вида" maxLength={60} value={name} placeholder={layoutName}
           onChange={event => { dirtyName.current = true; setName(event.currentTarget.value) }} onBlur={rename} />
       </form>
