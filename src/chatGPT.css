@@ -1,0 +1,12 @@
+.chatgpt-dialog { max-width:min(560px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; }
+.chatgpt-dialog :is(textarea,select) { width:100%; min-width:0; color:inherit; background:var(--white); font:inherit; padding:8px; border:1px solid var(--border); border-radius:6px; }
+.chatgpt-dialog textarea { resize:vertical; }
+.chatgpt-account { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:14px 0; }
+.chatgpt-account label { width:100%; }
+.chatgpt-context { margin:12px 0; padding:6px; }
+.chatgpt-context summary { cursor:pointer; }
+.chatgpt-context pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:180px; overflow:auto; }
+.chatgpt-result { margin-top:16px; }
+.chatgpt-result button + button { margin-left:8px; }
+.ai-page-action { display:flex; justify-content:flex-end; margin-bottom:6px; }
+.ai-page-action button { color:var(--muted); font-size:13px; padding:5px 9px; }

@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8"><div id="root"></div><script>const mock=()=>{
+  window.inlifePortableUpdates=true; window.aiRequests=[]
+  const bridge=new EventTarget()
+  bridge.postMessage=value=>{
+    if(!value.startsWith('inlife:chatgpt:'))return
+    const req=JSON.parse(value.slice('inlife:chatgpt:'.length))
+    window.aiRequests.push(req)
+    const data=req.action==='models'?{models:[{slug:'mock',display_name:'Mock'}]}:req.action==='prompt'?{text:'Edited selection'}:{sharing:true,selected:'test',profiles:[{id:'test',email:'synthetic@example.test',connected:true}]}
+    setTimeout(()=>bridge.dispatchEvent(new MessageEvent('message',{data:{type:'inlife:chatgpt',id:req.id,data}})),5)
+  }
+  if (!window.chrome) Object.defineProperty(window,'chrome',{value:{}}); Object.defineProperty(window.chrome,'webview',{value:bridge})
+}
+;mock()</script><script type="module" src="/tests/fixtures/editor-interactions.tsx"></script>

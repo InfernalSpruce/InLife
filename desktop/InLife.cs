@@ -98,6 +98,7 @@ internal sealed class InLifeWindow : Form
     private string stagedUpdate;
     private Form usageWindow;
     private readonly BuildinConnection buildin = new BuildinConnection();
+    private readonly ChatGPTConnection chatGPT = new ChatGPTConnection(Path.Combine(ProfileRoot, Preview ? "AI-Preview" : "AI"));
 
     [STAThread]
     private static int Main(string[] args)
@@ -312,6 +313,11 @@ internal sealed class InLifeWindow : Form
         {
             if (Preview) return;
             ShowSupabaseUsage(usage.Groups[2].Value, usage.Groups[3].Value, usage.Groups[4].Value, usage.Groups[1].Value == "connect");
+            return;
+        }
+        if (value.StartsWith("inlife:chatgpt:", StringComparison.Ordinal))
+        {
+            await ReceiveChatGPT(value.Substring("inlife:chatgpt:".Length));
             return;
         }
         if (value.StartsWith("inlife:buildin:", StringComparison.Ordinal))
@@ -611,6 +617,22 @@ internal sealed class InLifeWindow : Form
             !uri.IsDefaultPort || !String.IsNullOrEmpty(uri.UserInfo)) return false;
         return uri.IdnHost == "supabase.com" || uri.IdnHost == "api.supabase.com" || uri.IdnHost == "auth.supabase.io" ||
             uri.IdnHost == "github.com" || uri.IdnHost == "accounts.google.com";
+    }
+
+    private async System.Threading.Tasks.Task ReceiveChatGPT(string value)
+    {
+        if (value.Length > 380000) return;
+        var codec = new JavaScriptSerializer { MaxJsonLength = 4000000 };
+        BuildinRequest request;
+        try { request = codec.Deserialize<BuildinRequest>(value); }
+        catch (ArgumentException) { return; }
+        if (request == null || request.action == null || request.id == null || !Regex.IsMatch(request.id, "^[a-f0-9-]{36}$")) return;
+        object response;
+        try { response = new { type = "inlife:chatgpt", id = request.id, data = await chatGPT.Execute(request.action, request.args) }; }
+        catch (InvalidOperationException error) { response = new { type = "inlife:chatgpt", id = request.id, error = error.Message }; }
+        catch (Exception) { response = new { type = "inlife:chatgpt", id = request.id, error = "Не удалось выполнить запрос ChatGPT. Проверьте подключение и повторите." }; }
+        if (!IsDisposed && web.CoreWebView2 != null && web.Source != null && OnSite(web.Source.AbsoluteUri))
+            web.CoreWebView2.PostWebMessageAsJson(codec.Serialize(response));
     }
 
     private async System.Threading.Tasks.Task ReceiveBuildin(string value)

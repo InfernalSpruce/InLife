@@ -21,6 +21,7 @@ import { MediaSizeDialog, MediaSourceDialog } from './EmbeddedMedia'
 import { isLiveService, type LiveService } from './embeddedSources'
 import { BookmarkDialog, bookmarkUrl, emptyBookmark } from './WebBookmark'
 import { resolveFile, uploadFile } from './storage'
+import { ChatGPTDialog, hasChatGPT } from './ChatGPTDialog'
 
 export function Editor({ page, reveal, scope, theme, readOnly = false, publicView = false, sharedChecks, onChange, onError, createSubpage, createDatabase, chooseDatabase, renderDatabase, renderPageLink, getPage, updateIcon, linkablePages, destinations, sendToPage, toSubpage, saveComment, exportBlocks, pageHref, openPage, onMobileSelection, clearMobileSelection }: {
   onMobileSelection?: BlockActionsProps['onMobileSelection']
@@ -168,6 +169,31 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
     if (!selection.empty && selection.$from.sameParent(selection.$to) && selection.$from.parent.isTextblock &&
       selection.$from.parent.type.contentMatch.matchType(doc.type.schema.nodes.listvaPageLink) && editor.getSelectedText().trim()) setReferenceAt({ doc, selection })
   }
+  const [aiAt, setAiAt] = useState<{ doc: typeof editor.prosemirrorState.doc; selection: typeof editor.prosemirrorState.selection; text: string; selected: boolean; replace: boolean }>()
+  function openAi() {
+    const { doc, selection } = editor.prosemirrorState
+    const selected = !selection.empty && !!editor.getSelectedText().trim()
+    setAiAt({ doc, selection, text: selected ? editor.getSelectedText() : doc.textBetween(0, doc.content.size, '\n'), selected,
+      replace: selected && selection.$from.sameParent(selection.$to) && selection.$from.parent.isTextblock })
+  }
+  function applyAi(text: string, replace: boolean) {
+    if (!aiAt || editor.prosemirrorState.doc !== aiAt.doc) {
+      onError('Страница изменилась. Открой ChatGPT снова.')
+      setAiAt(undefined)
+      return
+    }
+    editor.transact(tr => {
+      if (replace) {
+        tr.setSelection(aiAt.selection)
+        editor.insertInlineContent(text)
+      } else {
+        const lines = text.split(/\r?\n/).map(line => ({ type: 'paragraph' as const, content: line }))
+        editor.insertBlocks(lines, editor.document.at(-1)!, 'after')
+      }
+    })
+    setAiAt(undefined)
+    requestAnimationFrame(() => editor.focus())
+  }
   const [driveAt, setDriveAt] = useState<string | null>(null)
   const [calendarAt, setCalendarAt] = useState<string | null>(null)
   const [liveAt, setLiveAt] = useState<{ id: string; service: LiveService }>()
@@ -191,7 +217,8 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
   }
   const empty = page.blocks.every(block => (!block.type || block.type === 'paragraph') && !block.children?.length
     && (typeof block.content === 'string' ? !block.content.trim() : (!block.content || (Array.isArray(block.content) && !block.content.length))))
-  return <PageBlocks.Provider value={{ publicView, readOnly, scope, chooseEmoji: readOnly ? undefined : setEmojiAt, sharedChecks, pageHref, openPage, renderDatabase, renderPageLink, getPage, updateIcon, createReference: !readOnly && linkablePages?.length ? createReference : undefined }}>
+  return <PageBlocks.Provider value={{ publicView, readOnly, scope, chooseEmoji: readOnly ? undefined : setEmojiAt, sharedChecks, pageHref, openPage, renderDatabase, renderPageLink, getPage, updateIcon, createReference: !readOnly && linkablePages?.length ? createReference : undefined, createAi: !readOnly && !publicView && hasChatGPT() ? openAi : undefined }}>
+    {!readOnly && !publicView && hasChatGPT() && <div className="ai-page-action" data-export-control><button type="button" className="secondary" onMouseDown={event=>event.preventDefault()} onClick={openAi}>ChatGPT</button></div>}
     <BlockNoteView className="notes-editor" editor={editor} theme={theme} editable={!readOnly} slashMenu={false} emojiPicker={false} sideMenu={false} formattingToolbar={false} onKeyDownCapture={handleContainerEnter} onPasteCapture={event => {
       if (readOnly || event.defaultPrevented || !editor.prosemirrorState.selection.empty ||
         !(event.target instanceof Element) || !event.target.closest('.bn-editor') ||
@@ -345,6 +372,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
           })}</div>
         </div>}
       </section> : null}
+      {aiAt && <ChatGPTDialog selected={aiAt.selected} context={aiAt.text} close={()=>setAiAt(undefined)} append={text=>applyAi(text,false)} replace={aiAt.replace ? text=>applyAi(text,true) : undefined}/>}
       {bookmark && <BookmarkDialog value={{ ...emptyBookmark, url: bookmark.url }} pasted={bookmark.pasted}
         close={keepPastedLink} keepLink={keepPastedLink} save={props => {
           const target = editor.getBlock(bookmark.id)

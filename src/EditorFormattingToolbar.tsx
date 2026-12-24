@@ -59,10 +59,18 @@ function ReferenceButton() {
     mainTooltip="Создать референсную ссылку" icon={<FileText size={17}/>} onClick={createReference}/>
 }
 
+function AiButton() {
+  const { createAi } = useContext(PageBlocks)
+  const Components = useComponentsContext()!
+  if (!createAi) return null
+  return <Components.FormattingToolbar.Button className="bn-button" label="ChatGPT"
+    mainTooltip="Обработать выделенный текст" icon={<span>ИИ</span>} onClick={createAi}/>
+}
+
 export function EditorFormattingToolbar() {
   const components = useComponentsContext()!
   const mode = useUIMode()
-  const toolbar = <FormattingToolbar>{getFormattingToolbarItems()}<ReferenceButton key="page-reference"/></FormattingToolbar>
+  const toolbar = <FormattingToolbar>{getFormattingToolbarItems()}<ReferenceButton key="page-reference"/><AiButton key="chatgpt"/></FormattingToolbar>
   if (mode !== 'mobile') return toolbar
   // Mantine's menu can move focus away from the editor on a virtual keyboard.
   // Keep the normal toolbar items, replacing just the mobile type dropdown.

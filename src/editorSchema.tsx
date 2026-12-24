@@ -32,6 +32,7 @@ export const PageBlocks = createContext<{
   scope?: string
   chooseEmoji?: (id: string) => void
   createReference?: () => void
+  createAi?: () => void
   sharedChecks?: { values: Record<string, boolean>; change: (id: string, value: boolean) => void }
   pageHref?: (id: string) => string
   openPage?: (id: string) => void
