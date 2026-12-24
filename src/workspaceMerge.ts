@@ -54,12 +54,12 @@ function mergeSelections(before: string[], device: string[], cloud: string[]) {
   return [...new Set([...cloud, ...device])].filter(item => !initial.has(item) || left.has(item) && right.has(item))
 }
 
-function tableCellEdit(base: unknown, edited: unknown) {
+function tableCellEdits(base: unknown, edited: unknown) {
   if (!object(base) || !object(edited) || base.type !== 'tableContent' || edited.type !== 'tableContent') return
   const { rows, ...schema } = base
   const { rows: next, ...nextSchema } = edited
   if (!sameJson(schema, nextSchema) || !Array.isArray(rows) || !Array.isArray(next) || rows.length !== next.length) return
-  let change: { row: number; column: number; value: Record<string, unknown> } | undefined
+  const changes = new Map<string, { before: unknown; value: Record<string, unknown> }>()
   for (let row = 0; row < rows.length; row++) {
     if (sameJson(rows[row], next[row])) continue
     if (!object(rows[row]) || !object(next[row])) return
@@ -68,23 +68,37 @@ function tableCellEdit(base: unknown, edited: unknown) {
     if (!sameJson(rowProps, currentProps) || !Array.isArray(cells) || !Array.isArray(current) || cells.length !== current.length) return
     for (let column = 0; column < cells.length; column++) {
       if (sameJson(cells[column], current[column])) continue
-      if (change || !object(cells[column]) || !object(current[column])) return
+      if (!object(cells[column]) || !object(current[column])) return
       const { content, ...props } = cells[column]
       const { content: updated, ...updatedProps } = current[column]
       if (!Array.isArray(content) || !Array.isArray(updated) || !sameJson(props, updatedProps)) return
-      change = { row, column, value: current[column] }
+      changes.set(row + ':' + column, { before: content, value: current[column] })
     }
   }
-  return change
+  // Without cell IDs a row/column move can look like several text edits. Keep the
+  // conservative conflict behavior when changed cells reuse each other's old content.
+  const oldContents = new Set([...changes.values()].map(change => JSON.stringify(change.before)))
+  if (changes.size > 1 && [...changes.values()].some(change => oldContents.has(JSON.stringify(change.value.content)))) return
+  return changes
 }
 
 function mergeTableCells(base: unknown, device: unknown, cloud: unknown) {
-  const localEdit = tableCellEdit(base, device)
-  const remoteEdit = tableCellEdit(base, cloud)
-  if (!localEdit || !remoteEdit || (localEdit.row === remoteEdit.row && localEdit.column === remoteEdit.column)) return
+  const localEdits = tableCellEdits(base, device)
+  const remoteEdits = tableCellEdits(base, cloud)
+  if (!localEdits?.size || !remoteEdits?.size) return
+  let conflict = false
   const table = cloud as { rows: { cells: unknown[] }[] }
-  return { ...table, rows: table.rows.map((row, i) => i !== localEdit.row ? row :
-    { ...row, cells: row.cells.map((cell, j) => j === localEdit.column ? localEdit.value : cell) }) }
+  const content = { ...table, rows: table.rows.map((row, i) => ({
+    ...row, cells: row.cells.map((cell, j) => {
+      const key = i + ':' + j
+      const local = localEdits.get(key)
+      if (!local) return cell
+      if (!remoteEdits.has(key)) return local.value
+      if (!sameJson(local.value, cell)) conflict = true
+      return cell
+    }),
+  })) }
+  return { content, conflict }
 }
 
 function anchorInsertions(primary: Iterable<string>, secondary: Iterable<string>, kept: ReadonlyMap<string, unknown>) {
@@ -358,7 +372,10 @@ export function mergeWorkspace(base: Workspace | undefined, local: Workspace, re
     }
     if (key === 'content' && object(before) && before.type === 'tableContent') {
       const stable = mergeTableCells(before, device, cloud)
-      if (stable) return stable
+      if (stable) {
+        conflict ||= stable.conflict
+        return stable.content
+      }
     }
     if (key === 'content' && Array.isArray(before) && Array.isArray(device) && Array.isArray(cloud) &&
       device.length === before.length && cloud.length === before.length &&

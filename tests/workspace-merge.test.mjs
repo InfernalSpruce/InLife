@@ -549,3 +549,22 @@ test('complex hierarchy recovery preserves concurrent text and new blocks withou
   assert.equal(found.get('g').text,'Local addition')
   assert.equal(result.conflict,true)
 })
+
+test('offline table edits in several different cells merge, while overlapping cells keep recovery', () => {
+  const cell = text => ({ type: 'tableCell', props: { textColor: 'default' }, content: [{ type: 'text', text, styles: {} }] })
+  const make = (...values) => workspace(page('home', [{ id: 'table', type: 'table', content: { type: 'tableContent', rows: [
+    { cells: values.slice(0, 3).map(cell) }, { cells: values.slice(3).map(cell) },
+  ] } }]))
+  const base = make('a', 'b', 'c', 'd', 'e', 'f')
+  const device = make('offline a', 'b', 'c', 'offline d', 'e', 'f')
+  const cloud = make('a', 'online b', 'c', 'd', 'online e', 'f')
+  assert.deepEqual(mergeWorkspace(base, device, cloud), {
+    document: make('offline a', 'online b', 'c', 'offline d', 'online e', 'f'), conflict: false,
+  })
+  assert.deepEqual(mergeWorkspace(base, device, make('overlap', 'online b', 'c', 'd', 'online e', 'f')), {
+    document: make('overlap', 'online b', 'c', 'offline d', 'online e', 'f'), conflict: true,
+  })
+  assert.deepEqual(mergeWorkspace(base, device, make('offline a', 'online b', 'c', 'd', 'online e', 'f')), {
+    document: make('offline a', 'online b', 'c', 'offline d', 'online e', 'f'), conflict: false,
+  })
+})
