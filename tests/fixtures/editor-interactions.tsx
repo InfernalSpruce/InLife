@@ -18,7 +18,7 @@ const initial = {id:'test', parentId:null, title:'Test', icon:'', databaseIds:[]
  {id:'code',type:'codeBlock',props:{language:'javascript'},content:'const value = 123'}
 
 ]}
-const target = {id:'ref-target',parentId:null,title:'Reference target',icon:'',databaseIds:[],blocks:[{id:'reference-block',type:'paragraph',content:'One two three four five six seven eight nine'}]}
+const target = {id:'ref-target',parentId:null,title:'Reference target',icon:'',databaseIds:[],blocks:[{id:'reference-block',type:'paragraph',content:'One two three four five six seven eight nine'},{id:'replacement-block',type:'paragraph',content:'Second target'}]}
 const reference = {type:'listvaPageLink',props:{pageId:target.id,keepInline:true},content:[{type:'text',text:target.title,styles:{}}]}
 const imported = {...initial,id:'buildin-owner',blocks:[{id:'ref',type:'paragraph',content:[reference]}]}
 const normalized = prepareWorkspacePage(imported as any,new Set(),new Map([[target.id,target as any]]))

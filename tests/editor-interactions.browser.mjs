@@ -199,6 +199,33 @@ try{
  assert.equal(await evaluate("document.querySelector('.inline-page-reference a').href"),blockHref)
  await evaluate("document.querySelector('.inline-page-reference a').click()")
  assert.equal(await evaluate("document.querySelector('#opened-target').textContent"),'ref-target/reference-block')
+ await evaluate("document.querySelector('.block-reference-edit button').click()")
+ await wait(100)
+ const setAddress = async value => {
+   await evaluate("(()=>{const input=document.querySelector('dialog[open] input[type=url]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,"+JSON.stringify(value)+");input.dispatchEvent(new Event('input',{bubbles:true}))})()")
+   await wait(100)
+ }
+ await setAddress('https://example.test/?block=reference-block#ref-target')
+ await evaluate("document.querySelector('dialog[open] button[type=submit]').click()")
+ assert.match(await evaluate("document.querySelector('dialog[open] [role=alert]').textContent"),/блок/)
+ await setAddress(blockHref.replace('reference-block','replacement-block'))
+ await evaluate("document.querySelector('dialog[open] button[type=submit]').click()")
+ await wait(150)
+ assert.equal(await evaluate("document.querySelector('.inline-page-reference a').textContent"),'Renamed block')
+ assert.equal(new URL(await evaluate("document.querySelector('.inline-page-reference a').href")).searchParams.get('block'),'replacement-block')
+ await evaluate("document.querySelector('.inline-page-reference a').click()")
+ assert.equal(await evaluate("document.querySelector('#opened-target').textContent"),'ref-target/replacement-block')
+ // Delete the label one character at a time. The inline node must disappear with its last character.
+ await evaluate("(()=>{const el=document.querySelector('.inline-page-reference a');document.querySelector('.bn-editor').focus();const r=document.createRange();r.selectNodeContents(el);r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r)})()")
+ await wait(150)
+ for(let i=0;i<'Renamed block'.length;i++){
+   await call('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8,nativeVirtualKeyCode:8})
+   await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8,nativeVirtualKeyCode:8})
+   await wait(30)
+ }
+ assert.equal(await evaluate("document.querySelectorAll('.block-reference-edit').length"),0,'backspace removes the whole empty reference')
+ assert.equal(await evaluate("document.querySelector('[data-id=before].bn-block .bn-inline-content').textContent"),'Leading paragraph first line','adjacent text stays intact')
+
 
  await load(); await wait(250)
  await evaluate("(()=>{const el=document.querySelector('[data-id=code].bn-block code');document.querySelector('.bn-editor').focus();const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r)})()")

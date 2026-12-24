@@ -1,4 +1,6 @@
-import { blockReferenceUrl, blockPath } from './blockReferences'
+import { Plugin } from 'prosemirror-state'
+import { createExtension } from '@blocknote/core'
+import { blockReferenceUrl, blockPath, resolveBlockReference } from './blockReferences'
 import { DismissibleDialog } from './DismissibleDialog'
 import { visitBlockPageLinks } from './backlinks'
 import { bindAnchoredPopover } from './useAnchoredPopover'
@@ -296,20 +298,19 @@ const pageLink = createReactInlineContentSpec({
     const page = getPage?.(inlineContent.props.pageId)
     const blockId = inlineContent.props.blockId
     const Icon = blockId ? Link2 : itemIcon(page?.icon)
-    const [label, setLabel] = useState<string>()
+    const [draft, setDraft] = useState<{ label: string; url: string }>()
+    const [error, setError] = useState('')
     const dialog = useRef<HTMLDialogElement>(null)
-    useEffect(() => { if (label !== undefined && !dialog.current?.open) dialog.current?.showModal() }, [label !== undefined])
-    if (!inlineContent.props.pageId || getPage && (!page || blockId && !blockPath(page.blocks, blockId))) return <span className="inline-page-reference deleted-page-reference"
-      title={blockId ? "Блок недоступен" : inlineContent.props.pageId ? "Страница недоступна" : "Удалённая страница"}>
-      <span contentEditable={false}><FileText size={16} aria-hidden="true"/></span>
-      <span ref={contentRef}/>
-    </span>
-    return <span className="inline-page-reference">
+    useEffect(() => { if (draft && !dialog.current?.open) dialog.current?.showModal() }, [!!draft])
+    const unavailable = !inlineContent.props.pageId || !!(getPage && (!page || blockId && !blockPath(page.blocks, blockId)))
+    const href = blockId ? blockReferenceUrl(pageHref?.(inlineContent.props.pageId) ?? '#' + encodeURIComponent(inlineContent.props.pageId), blockId) : pageHref?.(inlineContent.props.pageId) ?? '#' + inlineContent.props.pageId
+    return <span className={'inline-page-reference' + (unavailable ? ' deleted-page-reference' : '')}
+      title={unavailable ? blockId ? 'Блок недоступен' : 'Страница недоступна' : undefined}>
       <span contentEditable={false} onMouseDown={event => event.stopPropagation()}>
-        {!blockId && page?.icon && updateIcon ? <IconPicker value={page.icon} fallback="file" className="inline-page-icon" size={16}
+        {!unavailable && !blockId && page?.icon && updateIcon ? <IconPicker value={page.icon} fallback="file" className="inline-page-icon" size={16}
           label={'Изменить иконку страницы «' + titleOf(page) + '»'} onChange={icon => updateIcon(page.id, icon)} /> : <Icon size={16} aria-hidden="true"/>}
       </span>
-      <a href={blockId ? blockReferenceUrl(pageHref?.(inlineContent.props.pageId) ?? '#' + encodeURIComponent(inlineContent.props.pageId), blockId) : pageHref?.(inlineContent.props.pageId) ?? '#' + inlineContent.props.pageId} ref={contentRef} title={blockId ? 'Перейти к блоку' : 'Перейти на страницу'} onClick={event => {
+      {unavailable ? <span ref={contentRef}/> : <a href={href} ref={contentRef} title={blockId ? 'Перейти к блоку' : 'Перейти на страницу'} onClick={event => {
         event.stopPropagation()
         if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
           (event.detail > 0 && window.getSelection()?.isCollapsed === false)) return
@@ -317,20 +318,34 @@ const pageLink = createReactInlineContentSpec({
         if (openPage) openPage(inlineContent.props.pageId, blockId || undefined)
         else if (blockId) window.location.href = event.currentTarget.href
         else window.location.hash = inlineContent.props.pageId
-      }} />
+      }} />}
       {blockId && !readOnly && <span contentEditable={false} className="block-reference-edit">
-        <button type="button" aria-label="Изменить текст ссылки на блок" title="Изменить текст ссылки"
+        <button type="button" aria-label="Изменить ссылку на блок" title="Изменить ссылку"
           onMouseDown={event => event.preventDefault()} onClick={event => {
-            event.stopPropagation(); setLabel(inlineContent.content.map(part => part.text).join(''))
+            event.stopPropagation()
+            setError('')
+            setDraft({ label: inlineContent.content.map(part => part.text).join(''), url: href })
           }}><Pencil size={12}/></button>
-        {label !== undefined && <DismissibleDialog ref={dialog} className="cloud-dialog" aria-label="Изменить текст ссылки"
-          onClose={() => setLabel(undefined)}>
-          <form onSubmit={event => { event.preventDefault(); if (!label.trim()) return
-            updateInlineContent({ type: 'listvaPageLink', props: inlineContent.props, content: [{ type: 'text', text: label.trim(), styles: {} }] })
-            setLabel(undefined)
+        {draft && <DismissibleDialog ref={dialog} className="cloud-dialog bookmark-dialog" aria-label="Изменить ссылку на блок"
+          onClose={() => setDraft(undefined)}>
+          <form onSubmit={event => {
+            event.preventDefault()
+            const label = draft.label.trim()
+            if (!label) return
+            const target = draft.url.trim() === href && !unavailable ? inlineContent.props
+              : getPage && pageHref && resolveBlockReference(draft.url.trim(), getPage, pageHref)
+            if (!target) { setError('Вставьте действующую ссылку на блок из этого пространства.'); return }
+            updateInlineContent({ type: 'listvaPageLink', props: { pageId: target.pageId, blockId: target.blockId, keepInline: true },
+              content: label === inlineContent.content.map(part => part.text).join('') ? inlineContent.content : [{ type: 'text', text: label, styles: {} }] })
+            setDraft(undefined)
           }}>
-            <label>Текст ссылки<input autoFocus required value={label} maxLength={180} onChange={event => setLabel(event.target.value)}/></label>
-            <div className="bookmark-actions"><button type="button" className="button ghost small" onClick={() => setLabel(undefined)}>Отмена</button>
+            <div className="dialog-heading"><h2>Ссылка на блок</h2></div>
+            <label>Текст ссылки<input autoFocus required value={draft.label} maxLength={180}
+              onChange={event => setDraft({ ...draft, label: event.target.value })}/></label>
+            <label>Адрес<input type="url" required value={draft.url} aria-invalid={!!error}
+              onChange={event => { setError(''); setDraft({ ...draft, url: event.target.value }) }}/></label>
+            {error && <p className="error" role="alert">{error}</p>}
+            <div className="bookmark-actions"><button type="button" className="button ghost small" onClick={() => setDraft(undefined)}>Отмена</button>
               <button type="submit" className="button primary small">Сохранить</button></div>
           </form>
         </DismissibleDialog>}
@@ -343,7 +358,23 @@ const pageLink = createReactInlineContentSpec({
     </span>,
   parse: element => element.dataset.listvaPage || element.hasAttribute('data-listva-page') && element.dataset.keepInline === 'true'
     ? { pageId: element.dataset.listvaPage ?? '', keepInline: element.dataset.keepInline === 'true', blockId: element.dataset.listvaBlock ?? '' } : undefined,
-})
+}, [createExtension({
+  key: 'removeEmptyBlockReferences',
+  prosemirrorPlugins: [new Plugin({
+    appendTransaction(transactions, _, state) {
+      if (!transactions.some(tr => tr.docChanged)) return
+      const ranges: { from: number; to: number }[] = []
+      state.doc.descendants((node, pos) => {
+        if (node.type.name === 'listvaPageLink' && node.attrs.blockId && node.content.size === 0)
+          ranges.push({ from: pos, to: pos + node.nodeSize })
+      })
+      if (!ranges.length) return
+      const tr = state.tr
+      for (const range of ranges.reverse()) tr.delete(range.from, range.to)
+      return tr
+    },
+  })],
+})])
 
 const calloutBlock = createReactBlockSpec({
   type: 'listvaCallout', propSchema: { ...defaultProps, icon: { default: '💡' } }, content: 'none',
