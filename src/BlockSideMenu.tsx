@@ -628,38 +628,47 @@ export function EditorBlockControls({
       'paste',
       (event) => {
         const root = editor.domElement
-        if (!root || !(event.target instanceof Node) || !root.contains(event.target) || editingInput(event.target))
+        if (!root || !(event.target instanceof Element) || event.target.closest('.bn-editor') !== root || editingInput(event.target))
           return
-        const data = event.clipboardData?.getData(mime)
-        if (!data) return
-        let copied: NoteBlock[]
+        const transfer = event.clipboardData
+        if (!transfer) return
+        const roots = rootBlocks(editor, request?.ids ?? selected.current)
+        const data = transfer.getData(mime)
+        if (!data && (!roots.length || transfer.files.length)) {
+          if (roots.length) close()
+          return
+        }
+        let copied: NoteBlock[], html: string
         try {
-          copied = JSON.parse(data)
-          if (!Array.isArray(copied) || !copied.length) return
-          editor.blocksToFullHTML(copied)
+          const markup = transfer.getData('blocknote/html') || transfer.getData('text/html')
+          const plain = transfer.getData('text/plain')
+          if (!data && !markup && !plain) return
+          const parsed = data ? JSON.parse(data) : markup ? editor.tryParseHTMLToBlocks(markup) : editor.tryParseMarkdownToBlocks(plain)
+          if (!Array.isArray(parsed) || !parsed.length) return
+          copied = parsed.map(copyTree)
+          html = editor.blocksToFullHTML(copied)
         } catch {
           return
         }
-        const current = editor.getTextCursorPosition().block
-        if (current.type === 'paragraph' && !current.content.length && !current.children.length)
-          editor.replaceBlocks([current], copied.map(copyTree))
-        else if (
-          current.content &&
-          Array.isArray(current.content) &&
-          editor.prosemirrorState.selection.$from.parentOffset > 0 &&
-          editor.prosemirrorState.selection.$from.parentOffset <
-            editor.prosemirrorState.selection.$from.parent.content.size
-        ) {
-          editor.pasteHTML(editor.blocksToFullHTML(copied.map(copyTree)), true)
-        } else
-          editor.insertBlocks(
-            copied.map(copyTree),
-            current,
-            editor.prosemirrorState.selection.$from.parentOffset === 0 && current.content ? 'before' : 'after',
-          )
+        const selection = editor.prosemirrorState.selection
         event.preventDefault()
         event.stopImmediatePropagation()
-        paint([])
+        try {
+          if (roots.length) editor.replaceBlocks(roots, copied)
+          else if (!selection.empty) editor.pasteHTML(html, true)
+          else {
+            const current = editor.getTextCursorPosition().block
+            if (current.type === 'paragraph' && !current.content.length && !current.children.length)
+              editor.replaceBlocks([current], copied)
+            else if (current.content && Array.isArray(current.content) &&
+              selection.$from.parentOffset > 0 && selection.$from.parentOffset < selection.$from.parent.content.size)
+              editor.pasteHTML(html, true)
+            else editor.insertBlocks(copied, current, selection.$from.parentOffset === 0 && current.content ? 'before' : 'after')
+          }
+          close()
+        } catch {
+          onError('Не удалось вставить блоки.')
+        }
       },
       options,
     )
@@ -706,7 +715,7 @@ export function EditorBlockControls({
       options,
     )
     return () => controller.abort()
-  }, [editor, request, selected, close, paint, owner])
+  }, [editor, request, selected, close, paint, owner, onError])
 
   function showSub(name: Sub, button: HTMLButtonElement, focus = false) {
     trigger.current = button
