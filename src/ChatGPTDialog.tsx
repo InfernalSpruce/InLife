@@ -109,9 +109,9 @@ export function ChatGPTSettings({ close }: { close: () => void }) {
       {!session.selected && <option value="" disabled>Выбрать аккаунт</option>}{session.profiles.map((profile,i)=><option key={profile.id} value={profile.id}>{profile.email || 'Аккаунт'} ({i+1})</option>)}
     </select></label>}
     <div className="chatgpt-actions">
-      {!session?.sharing && session?.selected && <button type="button" className="primary" disabled={busy} onClick={()=>void action('reconnect',{profile:session.selected})}>Подключить снова</button>}
-      <button type="button" className={session?.profiles.length ? 'secondary' : 'primary'} disabled={busy} onClick={()=>void action('connect')}>{session?.profiles.length ? 'Другой аккаунт' : 'Continue with ChatGPT'}</button>
-      {session?.sharing && <button type="button" className="secondary" disabled={busy} onClick={()=>void action('logout')}>Выйти</button>}
+      {!session?.sharing && session?.selected && <button type="button" className="button primary small" disabled={busy} onClick={()=>void action('reconnect',{profile:session.selected})}>Подключить снова</button>}
+      <button type="button" className={session?.profiles.length ? 'button secondary small' : 'button primary small'} disabled={busy} onClick={()=>void action('connect')}>{session?.profiles.length ? 'Добавить аккаунт' : 'Войти через ChatGPT'}</button>
+      {session?.sharing && <button type="button" className="button secondary small" disabled={busy} onClick={()=>void action('logout')}>Выйти</button>}
     </div>
     {session?.sharing && <section className="chatgpt-settings-model">
       <div className="chatgpt-heading-row"><strong>Модель по умолчанию</strong><button type="button" className="button ghost small" disabled={busy} onClick={()=>void action('status')}>Обновить</button></div>
@@ -166,7 +166,7 @@ export function ChatGPTDialog({ context, selected, replace, append, close, confi
     {!session?.sharing && !accountBusy && <section className="chatgpt-disconnected">
       <strong>Подключи ChatGPT в настройках</strong>
       <p>После входа можно задавать вопросы по заметке и предлагать правки текста.</p>
-      {configure && <button type="button" className="primary" onClick={()=>{close(); configure()}}>Открыть настройки</button>}
+      {configure && <button type="button" className="button primary small" onClick={()=>{close(); configure()}}>Открыть настройки</button>}
     </section>}
     {session?.sharing && <>
       <div className="chatgpt-context-row">
@@ -179,7 +179,7 @@ export function ChatGPTDialog({ context, selected, replace, append, close, confi
       </div>}
       <form className="chatgpt-composer" onSubmit={event=>{event.preventDefault();if(!working && model && question.trim() && !tooLarge)void send()}}>
         <label>Запрос<textarea rows={3} disabled={working} value={question} onChange={event=>{setQuestion(event.target.value);setAnswer('')}} placeholder={mode==='edit'?'Например, сделай текст понятнее':'Задай вопрос или попроси составить план'} /></label>
-        <div className="chatgpt-actions"><button type="submit" className="primary" disabled={working || !model || !question.trim() || tooLarge}>Отправить в ChatGPT</button><small>Ничего не изменится без подтверждения.</small></div>
+        <div className="chatgpt-actions"><button type="submit" className="button primary small" disabled={working || !model || !question.trim() || tooLarge}>Отправить в ChatGPT</button><small>Ничего не изменится без подтверждения.</small></div>
       </form>
       {tooLarge && <p className="error-text">Слишком много текста. Выдели небольшой фрагмент страницы.</p>}
     </>}
@@ -187,8 +187,8 @@ export function ChatGPTDialog({ context, selected, replace, append, close, confi
     {(error || accountError) && <p className="error-text" role="alert">{error || accountError}</p>}
     {answer && <section className="chatgpt-result">
       <label>Предпросмотр ответа<textarea rows={7} value={answer} onChange={event=>setAnswer(event.target.value)}/></label>
-      <div className="chatgpt-actions"><button type="button" className="primary" disabled={!answer.trim()} onClick={()=>{if(mode==='edit' && replace)replace(answer);else append(answer)}}>{mode==='edit'?'Заменить выделение':'Добавить в конец страницы'}</button>
-        <button type="button" className="secondary" onClick={()=>setAnswer('')}>Отклонить</button></div>
+      <div className="chatgpt-actions"><button type="button" className="button primary small" disabled={!answer.trim()} onClick={()=>{if(mode==='edit' && replace)replace(answer);else append(answer)}}>{mode==='edit'?'Заменить выделение':'Добавить в конец страницы'}</button>
+        <button type="button" className="button secondary small" onClick={()=>setAnswer('')}>Отклонить</button></div>
     </section>}
   </DismissibleDialog>
 }

@@ -1,8 +1,8 @@
-.chatgpt-dialog { width:min(520px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; padding:20px; }
+.chatgpt-dialog { width:min(520px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; padding:16px; }
 .chatgpt-dialog .dialog-top { gap:12px; margin-bottom:16px; }
-.chatgpt-dialog h2 { font-size:21px; margin:0; }
+.chatgpt-dialog h2 { font-size:17px; margin:0; }
 .chatgpt-dialog .chatgpt-subtitle { font-size:13px; margin:3px 0 0; }
-.chatgpt-dialog :is(textarea,select) { width:100%; min-width:0; color:var(--ink); background:var(--white); font:inherit; font-size:14px; padding:8px 10px; border:1px solid var(--input-line); border-radius:6px; }
+.chatgpt-dialog :is(textarea,select) { width:100%; min-width:0; color:var(--ink); background:var(--white); font:inherit; font-size:13px; padding:8px 10px; border:1px solid var(--input-line); border-radius:6px; }
 .chatgpt-dialog :is(select,button) { cursor:pointer; }
 .chatgpt-dialog :is(select,button):disabled { cursor:default; }
 .chatgpt-dialog :is(textarea,select):focus-visible { outline:2px solid var(--focus); outline-offset:1px; }
@@ -10,7 +10,7 @@
 .chatgpt-dialog .chatgpt-dialog-tools,.chatgpt-actions,.chatgpt-heading-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
 .chatgpt-dialog-tools { flex-shrink:0; }
 .chatgpt-actions small { color:var(--muted); font-size:12px; }
-.chatgpt-account-status { display:flex; align-items:center; gap:12px; padding:12px 0; margin-bottom:12px; border-block:1px solid var(--border); }
+.chatgpt-account-status { display:flex; align-items:center; gap:10px; padding:10px 0; margin-bottom:10px; border-block:1px solid var(--border); }
 .chatgpt-status-icon { display:grid; place-items:center; width:40px; height:40px; background:var(--surface-alt); border-radius:9px; color:var(--ink); flex:none; }
 .chatgpt-account-info { display:grid; gap:3px; flex:1; min-width:0; }
 .chatgpt-account-info span { font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
@@ -31,3 +31,7 @@
 .chatgpt-disconnected p { margin:6px 0 12px; }
 .chatgpt-page-action { flex:none; gap:5px; }
 @media (max-width:680px) { .chatgpt-page-action span { display:none; } .chatgpt-dialog { padding:16px; } }
+
+.chatgpt-dialog { font-size: 13px; }
+.chatgpt-dialog .chatgpt-actions > .button { min-height: 32px; }
+.chatgpt-dialog .chatgpt-actions > small { flex: 1 1 145px; line-height: 1.4; }

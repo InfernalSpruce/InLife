@@ -6,6 +6,14 @@ import { transferLocalFiles } from './useWorkspace'
 import type { CachedWorkspace, Workspace } from './model'
 import { createSpace, DEFAULT_SPACE_NAME, listSpaces, MAIN_SPACE, renameSpace, type Space } from './spaces'
 import { readLocal, writeLocal } from './storage'
+import { IconPicker, itemIcon } from './IconPicker'
+import { MediaScope } from './PageMedia'
+
+function SpaceAvatar({ value, size = 25 }: { value?: string; size?: number | string }) {
+  if (!value) return <img src="/inlife-mark.svg" width={size} height={size} alt="" draggable={false}/>
+  const Icon = itemIcon(value, 'home')
+  return <Icon size={size} aria-hidden="true"/>
+}
 
 const spaceLists = new Map<string, { expires: number; request: Promise<Space[]> }>()
 
@@ -42,6 +50,18 @@ export function SpacePicker({ local, scope, activeId, ready, switching, switchEr
   const [spaces, setSpaces] = useState<Space[]>([{ id: MAIN_SPACE, name: DEFAULT_SPACE_NAME }])
   const [editing, setEditing] = useState<Space | 'new' | 'device' | null>(null)
   const [name, setName] = useState('')
+  const [avatars, setAvatars] = useState<Record<string, string>>({})
+  const [draftAvatar, setDraftAvatar] = useState('')
+  const avatarRevision = useRef(0)
+  const avatarKey = scope + ':space-avatars'
+  useEffect(() => {
+    let current = true
+    const revision = avatarRevision.current
+    void readLocal<Record<string, string>>('workspaces', avatarKey).then(saved => {
+      if (current && revision === avatarRevision.current) setAvatars(saved ?? {})
+    }).catch(() => undefined)
+    return () => { current = false }
+  }, [avatarKey])
   const [deviceData, setDeviceData] = useState<Workspace>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -105,6 +125,7 @@ export function SpacePicker({ local, scope, activeId, ready, switching, switchEr
   function edit(space: Space | 'new' | 'device') {
     creation.current = undefined
     setEditing(space)
+    setDraftAvatar(typeof space === 'object' ? avatars[space.id] ?? '' : '')
     setName(space === 'new' ? '' : space === 'device' ? 'Заметки с устройства' : space.name)
     setError('')
   }
@@ -137,7 +158,15 @@ export function SpacePicker({ local, scope, activeId, ready, switching, switchEr
         }
         await choose(space.id)
       } else {
-        await renameSpace(local, scope, editing.id, title)
+        if (title !== editing.name) await renameSpace(local, scope, editing.id, title)
+        if ((avatars[editing.id] ?? '') !== draftAvatar) {
+          const saved = await readLocal<Record<string, string>>('workspaces', avatarKey) ?? {}
+          if (draftAvatar) saved[editing.id] = draftAvatar
+          else delete saved[editing.id]
+          await writeLocal('workspaces', avatarKey, saved)
+          avatarRevision.current++
+          setAvatars(saved)
+        }
         const next = spaces.map(space => space.id === editing.id ? { ...space, name: title } : space)
         edited.current++
         setSpaces(next)
@@ -155,10 +184,10 @@ export function SpacePicker({ local, scope, activeId, ready, switching, switchEr
   }
 
   const active = spaces.find(space => space.id === activeId)
-  return <>
+  return <MediaScope.Provider value="local">
     <button ref={trigger} type="button" className="brand space-trigger" aria-haspopup="dialog" aria-expanded={open}
       aria-label="Переключить пространство" onClick={() => { setError(''); setOpen(true) }}>
-      <img className="brand-mark inlife-mark" src="/inlife-mark.svg" width="36" height="36" alt="" />
+      <span className="space-avatar space-avatar-brand"><SpaceAvatar value={avatars[activeId]} size={35}/></span>
       <span className="space-brand-copy"><strong>InLife</strong><small>{active?.name ?? 'Пространство'}</small></span>
       <ChevronsUpDown size={15} aria-hidden="true" />
     </button>
@@ -172,7 +201,7 @@ export function SpacePicker({ local, scope, activeId, ready, switching, switchEr
         {spaces.map(space => <li key={space.id}>
           <button type="button" className="space-choice" aria-current={space.id === activeId ? 'true' : undefined}
             disabled={busy || switching} onClick={() => space.id === activeId ? dialog.current?.close() : void choose(space.id)}>
-            <span>{space.name}</span>{space.id === activeId && <Check size={16} aria-hidden="true" />}
+            <span className="space-avatar"><SpaceAvatar value={avatars[space.id]}/></span><span className="space-choice-name">{space.name}</span>{space.id === activeId && <Check size={16} aria-hidden="true" />}
           </button>
           <button type="button" className="icon-button" aria-label={'Переименовать «' + space.name + '»'} disabled={busy || switching || !ready}
             onClick={() => edit(space)}><Pencil size={15} /></button>
@@ -181,18 +210,25 @@ export function SpacePicker({ local, scope, activeId, ready, switching, switchEr
       {deviceData && !local && !editing && <button className="button ghost small" type="button" disabled={busy || switching}
         onClick={() => edit('device')}>Скопировать заметки с устройства</button>}
       {editing === 'device' && <p className="settings-empty">Страниц к копированию: {deviceData?.pages.length ?? 0}. Они попадут в отдельное облачное пространство. Локальная версия сохранится.</p>}
-      {editing ? <form className="space-form" onSubmit={event => { event.preventDefault(); void submit() }}>
-        <label htmlFor="space-name">Название пространства</label>
-        <input ref={input} id="space-name" required maxLength={70} value={name} onChange={event => setName(event.target.value)} />
-        <div>
-          <button className="button primary small" disabled={busy || !name.trim()}>{editing === 'new' ? 'Создать' : 'Сохранить'}</button>
-          <button type="button" className="button ghost small" disabled={busy} onClick={() => setEditing(null)}>Отмена</button>
-        </div>
-      </form> : <button type="button" className="button secondary small" disabled={busy || switching || !ready} onClick={() => edit('new')}>
+      {editing ? <div className="space-edit">
+        {typeof editing === 'object' && <div className="space-avatar-edit">
+          <span>Аватар</span>
+          <IconPicker anchored value={draftAvatar || undefined} fallback="home" defaultIcon={SpaceAvatar} className="space-avatar-button"
+            size={32} label="Изменить аватар пространства" onChange={setDraftAvatar} onReset={() => setDraftAvatar('')}/>
+        </div>}
+        <form className="space-form" onSubmit={event => { event.preventDefault(); void submit() }}>
+          <label htmlFor="space-name">Название пространства</label>
+          <input ref={input} id="space-name" required maxLength={70} value={name} onChange={event => setName(event.target.value)} />
+          <div className="space-form-actions">
+            <button type="submit" className="button primary small" disabled={busy || !name.trim()}>{editing === 'new' ? 'Создать' : 'Сохранить'}</button>
+            <button type="button" className="button ghost small" disabled={busy} onClick={() => setEditing(null)}>Отмена</button>
+          </div>
+        </form>
+      </div> : <button type="button" className="button secondary small" disabled={busy || switching || !ready} onClick={() => edit('new')}>
         <Plus size={16}/> Новое пространство
       </button>}
       {switching && <p role="status">Переключаем пространство…</p>}
       {(switchError || error) && <p role="alert" className="error-text">{switchError || error}</p>}
     </DismissibleDialog>}
-  </>
+  </MediaScope.Provider>
 }
