@@ -6,4 +6,3 @@ $exe=Join-Path $env:TEMP ('inlife-chatgpt-test-'+[guid]::NewGuid().ToString('N')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $exe
 exit $LASTEXITCODE
-

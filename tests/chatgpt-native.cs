@@ -36,4 +36,3 @@ internal static class ChatGPTConnectionTest
         return 0;
     }
 }
-

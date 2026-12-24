@@ -47,4 +47,3 @@ try{
  assert.match(await evaluate("document.querySelector('[data-id=after] .bn-inline-content').textContent"),/Trailing paragraph/)
  console.log('Mock ChatGPT page and selection, preview, apply and undo passed')
 }finally{ws.close()}
-

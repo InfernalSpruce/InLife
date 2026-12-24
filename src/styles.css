@@ -2761,6 +2761,7 @@ body:has([data-column-drop]) .prosemirror-dropcursor-block { visibility: hidden;
 .app-shell[data-native-chrome] { --native-bar: 40px; padding-top: var(--native-bar); }
 .app-shell[data-native-chrome] .sidebar { top: var(--native-bar); height: calc(100dvh - var(--native-bar)); }
 .app-shell[data-native-chrome] .workspace-chrome { top: var(--native-bar); }
+.app-shell[data-native-chrome] #workspace-settings { top: calc(54px + var(--native-bar)); }
 .app-shell[data-native-chrome] .topbar .mobile-tabs-toggle { display: none; }
 .native-titlebar {
   position: fixed; inset: 0 0 auto; z-index: 45;

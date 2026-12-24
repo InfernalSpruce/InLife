@@ -267,4 +267,3 @@ internal sealed class ChatGPTConnection
     private static byte[] Decode(string v) { v=v.Replace('-','+').Replace('_','/'); return Convert.FromBase64String(v.PadRight((v.Length+3)/4*4,'=')); }
     private static string RandomText() { var b=new byte[32]; using(var rng=RandomNumberGenerator.Create())rng.GetBytes(b); return Base64(b); }
 }
-

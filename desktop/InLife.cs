@@ -308,6 +308,7 @@ internal sealed class InLifeWindow : Form
         try { value = message.TryGetWebMessageAsString(); }
         catch (ArgumentException) { return; }
         if (ReceiveWindowChrome(value)) return;
+        if (smoke) return;
         var usage = Regex.Match(value, @"\Ainlife:supabase-usage:(connect|refresh):([a-z0-9]{20}):([a-f0-9-]{36}):([a-f0-9-]{36})\z");
         if (usage.Success)
         {
