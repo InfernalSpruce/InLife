@@ -7,7 +7,7 @@ export const browserSecurityHeaders = {
     "font-src 'self' data:",
     "media-src 'self' https: blob: data:",
     "connect-src 'self' https: wss:",
-    "frame-src 'self' blob: https://accounts.google.com https://apis.google.com https://calendar.google.com https://docs.google.com https://drive.google.com https://*.googleusercontent.com https://www.youtube-nocookie.com https://rutube.ru https://embed.figma.com https://open.spotify.com https://onedrive.live.com https://player.vimeo.com",
+    "frame-src 'self' blob: https://accounts.google.com https://apis.google.com https://calendar.google.com https://docs.google.com https://drive.google.com https://*.googleusercontent.com https://www.youtube-nocookie.com https://rutube.ru https://embed.figma.com https://open.spotify.com https://onedrive.live.com https://player.vimeo.com https://codepen.io https://miro.com",
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'none'",

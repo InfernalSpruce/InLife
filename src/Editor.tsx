@@ -282,7 +282,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
           ['Списки', ['bullet_list', 'numbered_list', 'check_list', 'toggle_list', 'toggle_heading', 'toggle_heading_2', 'toggle_heading_3', 'toggle_heading_4']],
           [group, ['subpage', 'pageLink', 'database', 'linkedDatabase', 'table']],
           ['Медиа и файлы', ['image', 'video', 'audio', 'file', 'bookmark']],
-          ['Интеграции', ['googleDrive', 'googleCalendar', 'figma', 'spotify', 'onedrive']],
+          ['Интеграции', ['googleDrive', 'googleCalendar', 'figma', 'spotify', 'onedrive', 'codepen', 'miro']],
           ['Дополнительно', ['synced', 'code_block', 'htmlWidget', 'formula', 'mindMap', 'emoji']],
         ] as const
         const menuKeys = new Map<string, { group: string; rank: number }>()
@@ -332,7 +332,11 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
         { title: 'Spotify', group: 'Интеграции', aliases: ['spotify', 'спотифай', 'музыка', 'подкаст'],
           onItemClick: () => setLiveAt({ id: editor.getTextCursorPosition().block.id, service: 'spotify' }) },
         { title: 'OneDrive', group: 'Интеграции', aliases: ['onedrive', 'онедрайв', 'microsoft', 'документ'],
-          onItemClick: () => setLiveAt({ id: editor.getTextCursorPosition().block.id, service: 'onedrive' }) })
+          onItemClick: () => setLiveAt({ id: editor.getTextCursorPosition().block.id, service: 'onedrive' }) },
+        { title: 'CodePen', aliases: ['codepen', 'html', 'css', 'js', 'код'],
+          onItemClick: () => setLiveAt({ id: editor.getTextCursorPosition().block.id, service: 'codepen' }) },
+        { title: 'Miro', aliases: ['miro', 'доска', 'схема'],
+          onItemClick: () => setLiveAt({ id: editor.getTextCursorPosition().block.id, service: 'miro' }) })
         items.push({ title: 'Эмодзи', aliases: ['emoji', 'смайлик', 'эмодзи'],
           onItemClick: () => setEmojiAt(editor.getTextCursorPosition().block.id) })
         const customKeys: Record<string, string> = {
@@ -340,7 +344,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
           'Эмодзи': 'emoji',
           'Сворачиваемый заголовок 4': 'toggle_heading_4', 'Акцентный блок': 'callout', 'Формула LaTeX': 'formula', 'Интеллект-карта': 'mindMap',
           'Синхро-блок': 'synced', 'Веб-закладка': 'bookmark', 'Подстраница': 'subpage', 'Ссылка на страницу': 'pageLink', 'База данных': 'database',
-          'Вставить существующую базу': 'linkedDatabase', 'Google Диск': 'googleDrive', 'Google Календарь': 'googleCalendar', Figma: 'figma', Spotify: 'spotify', OneDrive: 'onedrive',
+          'Вставить существующую базу': 'linkedDatabase', 'Google Диск': 'googleDrive', 'Google Календарь': 'googleCalendar', Figma: 'figma', Spotify: 'spotify', OneDrive: 'onedrive', CodePen: 'codepen', Miro: 'miro',
         }
         const ordered = items.map(item => {
           const key = 'key' in item && typeof item.key === 'string' ? item.key : customKeys[item.title]

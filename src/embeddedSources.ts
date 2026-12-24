@@ -56,6 +56,8 @@ export function providerVideo(value: string) {
 export const liveServices = {
   figma: { name: 'Figma', hint: 'Вставьте ссылку на файл Figma, прототип или доску FigJam.' },
   onedrive: { name: 'OneDrive', hint: 'Откройте OneDrive, выберите «Внедрить» и вставьте ссылку или код iframe. Используйте этот вариант для файлов с доступом по ссылке.' },
+  codepen: { name: 'CodePen', hint: 'Вставьте ссылку на открытый Pen: исходный код и результат будут доступны в блоке.' },
+  miro: { name: 'Miro', hint: 'Вставьте ссылку на доску с доступом на просмотр. Настройки доступа Miro не изменяются.' },
   spotify: { name: 'Spotify', hint: 'Вставьте ссылку на трек, плейлист, альбом, исполнителя, шоу или выпуск Spotify.' },
 } as const
 
@@ -93,6 +95,20 @@ export function liveServiceLink(service: string, value: string) {
     frame.searchParams.set('resid', id)
     if (key) frame.searchParams.set('authkey', key)
     return { original: frame.href, iframe: frame.href }
+  }
+  if (service === 'codepen' && url.hostname === 'codepen.io') {
+    const [user, kind, id] = parts
+    if (parts.length !== 3 || !/^[a-z0-9_-]{1,80}$/i.test(user ?? '') ||
+      !['pen', 'embed'].includes(kind) || !/^[a-z0-9]{1,64}$/i.test(id ?? '')) return
+    const base = 'https://codepen.io/' + user
+    return { original: base + '/pen/' + id, iframe: base + '/embed/' + id + '?default-tab=result' }
+  }
+  if (service === 'miro' && url.hostname === 'miro.com') {
+    const [app, kind, board] = parts
+    if (parts.length !== 3 || app !== 'app' || !['board', 'live-embed'].includes(kind) ||
+      !/^[a-z0-9_-]{8,64}={0,2}$/i.test(board ?? '')) return
+    return { original: 'https://miro.com/app/board/' + board + '/',
+      iframe: 'https://miro.com/app/live-embed/' + board + '/?autoplay=true&embedMode=view_only_without_ui' }
   }
   if (service === 'spotify' && url.hostname === 'open.spotify.com') {
     if (/^intl-[a-z]{2}$/i.test(parts[0])) parts = parts.slice(1)

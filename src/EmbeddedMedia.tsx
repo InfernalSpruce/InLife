@@ -1,12 +1,14 @@
 import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ExternalLink, FileUp, Maximize, Minimize, RefreshCw, X } from 'lucide-react'
+import { Code, LayoutGrid, ExternalLink, FileUp, Maximize, Minimize, RefreshCw, X } from 'lucide-react'
 import { liveServices, liveServiceLink, type LiveService, mediaAddress, providerVideo } from './embeddedSources'
 import { ResizeGrip } from './ResizeGrip'
 import { useEmbedExpansion } from './useEmbedExpansion'
 import { useAttachmentPreview } from './useAttachmentPreview'
 
 export function ServiceLogo({ service, size = 23 }: { service: LiveService; size?: number }) {
+  if (service === 'codepen') return <Code size={size} aria-hidden="true"/>
+  if (service === 'miro') return <LayoutGrid size={size} aria-hidden="true"/>
   return <img className="service-logo" src={'/' + service + '-brand.svg'} width={size} height={size} alt="" draggable={false}/>
 }
 
@@ -15,6 +17,8 @@ export function LiveEmbed({ service, url, name, readOnly }: {
 }) {
   const { expanded, surface, toggle } = useEmbedExpansion()
   const [version, reload] = useState(0)
+  const [loadedAddress, setLoadedAddress] = useState('')
+  const optIn = service === 'codepen' || service === 'miro'
   const source = liveServiceLink(service, url)
   const title = name.trim() || liveServices[service].name
   if (!source) return <span className="external-editor-hint">Укажите ссылку в настройках блока</span>
@@ -25,16 +29,19 @@ export function LiveEmbed({ service, url, name, readOnly }: {
         if (event.target instanceof Element && event.target.closest('button,a')) event.preventDefault()
       }}>
         <ServiceLogo service={service} size={17}/><strong title={title}>{title}</strong>
-        <button type="button" className="icon-button" aria-label="Обновить содержимое" onClick={() => reload(value => value + 1)}><RefreshCw size={15}/></button>
+        <button type="button" className="icon-button" disabled={optIn && loadedAddress !== url} aria-label="Обновить содержимое" onClick={() => reload(value => value + 1)}><RefreshCw size={15}/></button>
         <button type="button" className="icon-button" aria-label={expanded ? 'Свернуть' : 'Во весь экран'} data-embed-expand onClick={toggle}>
           {expanded ? <Minimize size={16}/> : <Maximize size={16}/>}
         </button>
         <a className="icon-button" href={source.original} target="_blank" rel="noopener noreferrer" aria-label={'Открыть в ' + liveServices[service].name}><ExternalLink size={16}/></a>
       </div>
       <div className="drive-document-view live-service-view external-surface-body" data-service={service}>
-        <iframe key={version} title={title} src={source.iframe} loading="lazy" referrerPolicy="strict-origin-when-cross-origin"
+        {optIn && loadedAddress !== url ? <div className="external-editor-hint">
+          <button type="button" className="button secondary small" onPointerDown={event => event.preventDefault()} onClick={event => { event.stopPropagation(); setLoadedAddress(url) }}>Загрузить {liveServices[service].name}</button>
+          <p>Потребуется подключение к интернету. Доступ зависит от настроек сервиса.</p>
+        </div> : <iframe key={version} title={title} src={source.iframe} loading="lazy" referrerPolicy="strict-origin-when-cross-origin"
           allow="encrypted-media; fullscreen; picture-in-picture" allowFullScreen
-          sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-storage-access-by-user-activation"/>
+          sandbox={optIn ? "allow-same-origin allow-scripts" : "allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-storage-access-by-user-activation"}/>}
       </div>
     </section>
   </div>

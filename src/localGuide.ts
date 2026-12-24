@@ -92,7 +92,7 @@ export function withLocalGuide(workspace: Workspace): Workspace {
     ]),
     heading('Облако и внешние сервисы', [
       p('После входа облачное пространство синхронизируется между устройствами. Чтобы перенести заметки из этого браузера в свой аккаунт, откройте «Пространства» и выберите «Скопировать заметки с устройства».'),
-      p('В редактор встраиваются Google Диск, Google Календарь, Figma, Spotify и документы OneDrive. Ссылки на YouTube, RUTUBE и Vimeo работают в блоке «Видео». Доступ и воспроизведение зависят от настроек источника.'),
+      p('В редактор встраиваются Google Диск, Google Календарь, Figma, Spotify, документы OneDrive, CodePen и Miro. Ссылки на YouTube, RUTUBE и Vimeo работают в блоке «Видео». Доступ и воспроизведение зависят от настроек источника.'),
     ]),
   ]
   const guide: Page = { id: LOCAL_GUIDE, parentId: null, title: 'Возможности InLife', icon: 'book',
