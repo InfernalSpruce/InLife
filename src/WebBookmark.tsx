@@ -1,5 +1,5 @@
 import { DismissibleDialog } from './DismissibleDialog'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Bookmark, ExternalLink, Globe2, LayoutTemplate, Link2, Settings2, X } from 'lucide-react'
 
 export type BookmarkData = { url: string; title: string; description: string; image: string; style: string }
@@ -30,6 +30,33 @@ export function BookmarkDialog({ value, pasted, save, keepLink, close, saveInlin
   useLayoutEffect(() => { if (inline) labelInput.current?.focus() }, [inline])
   const [error, setError] = useState('')
   const request = useRef<AbortController>(null)
+  const previewRequest = useRef<{ url: string; promise: Promise<Partial<BookmarkData>> }>(null)
+  const [manualLabel, setManualLabel] = useState<string>()
+  const [inlinePreview, setInlinePreview] = useState<{ url: string; title: string }>()
+  const address = bookmarkUrl(draft.url)
+  const label = manualLabel ?? (inlinePreview?.url === address?.href && inlinePreview?.title ? inlinePreview.title : address?.hostname.replace(/^www\./i, '') ?? '')
+
+  function getPreview(url: string) {
+    if (previewRequest.current?.url === url) return previewRequest.current.promise
+    request.current ??= new AbortController()
+    const signal = AbortSignal.any([request.current.signal, AbortSignal.timeout(7200)])
+    const promise = fetch('/api/bookmark-preview', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }), signal,
+    }).then(async response => response.ok && response.status !== 204 ? await response.json() as Partial<BookmarkData> : {})
+      .catch(() => ({} as Partial<BookmarkData>))
+    previewRequest.current = { url, promise }
+    return promise
+  }
+  useEffect(() => {
+    const url = bookmarkUrl(value.url)
+    if (!inline || !pasted || !url || address?.href !== url.href) return
+    let active = true
+    void getPreview(url.href).then(preview => {
+      if (active && typeof preview.title === 'string') setInlinePreview({ url: url.href, title: preview.title.trim().slice(0, 180) })
+    })
+    return () => { active = false }
+  }, [inline, pasted, value.url, address?.href])
   useLayoutEffect(() => {
     dialog.current?.showModal()
     return () => request.current?.abort()
@@ -39,32 +66,20 @@ export function BookmarkDialog({ value, pasted, save, keepLink, close, saveInlin
     const url = bookmarkUrl(draft.url)
     if (!url) { setError('Введите ссылку, начинающуюся с https:// или http://.'); return }
     if (inline && saveInline) {
-      if (!draft.title.trim()) { setError('Введите текст ссылки.'); return }
-      saveInline(url.href, draft.title.trim())
+      if (!label.trim()) { setError('Введите текст ссылки.'); return }
+      saveInline(url.href, label.trim())
       return
     }
     const image = previewImage(draft.image)
     if (draft.image.trim() && !image) { setError('Введите HTTPS-ссылку на изображение.'); return }
     const bookmark = { ...draft, url: url.href, title: draft.title.trim(), description: draft.description.trim(), image }
     if (!value.url || bookmarkUrl(value.url)?.href !== url.href || (!value.title && !value.image)) {
-      request.current = new AbortController()
-      const current = request.current
       setBusy(true)
-      try {
-        const response = await fetch('/api/bookmark-preview', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: url.href }), signal: AbortSignal.any([current.signal, AbortSignal.timeout(7200)]),
-        })
-        if (response.ok) {
-          const preview = await response.json() as Partial<BookmarkData>
-          bookmark.title ||= typeof preview.title === 'string' ? preview.title.slice(0, 180) : ''
-          bookmark.description ||= typeof preview.description === 'string' ? preview.description.slice(0, 320) : ''
-          bookmark.image ||= typeof preview.image === 'string' ? previewImage(preview.image) : ''
-        }
-      } catch {
-        if (current.signal.aborted) return
-      }
-      if (current.signal.aborted) return
+      const preview = await getPreview(url.href)
+      if (request.current?.signal.aborted) return
+      bookmark.title ||= typeof preview.title === 'string' ? preview.title.slice(0, 180) : ''
+      bookmark.description ||= typeof preview.description === 'string' ? preview.description.slice(0, 320) : ''
+      bookmark.image ||= typeof preview.image === 'string' ? previewImage(preview.image) : ''
     }
     save(bookmark)
   }
@@ -82,8 +97,8 @@ export function BookmarkDialog({ value, pasted, save, keepLink, close, saveInlin
           className="button ghost small" aria-pressed={draft.style === style} disabled={busy} onClick={() => patch({ style })}>
           {style === 'inline' ? <Link2 size={15} aria-hidden="true"/> : <LayoutTemplate size={15} aria-hidden="true"/>} {label}</button>)}
       </fieldset>
-      {inline ? <label>Текст ссылки<input ref={labelInput} required value={draft.title} maxLength={180} placeholder="Например, открыть материал"
-        disabled={busy} onChange={event => patch({ title: event.target.value })}/></label> : <details className="bookmark-fields" open={value.title || value.image ? true : undefined}>
+      {inline ? <label>Текст ссылки<input ref={labelInput} required value={label} maxLength={180} placeholder="Например, открыть материал"
+        disabled={busy} onChange={event => { setError(''); setManualLabel(event.target.value) }}/></label> : <details className="bookmark-fields" open={value.title || value.image ? true : undefined}>
         <summary>Название и предпросмотр</summary>
         <label>Название<input value={draft.title} maxLength={180} disabled={busy} onChange={event => patch({ title: event.target.value })}/></label>
         <label>Описание<input value={draft.description} maxLength={320} disabled={busy} onChange={event => patch({ description: event.target.value })}/></label>
