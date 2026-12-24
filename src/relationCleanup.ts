@@ -54,16 +54,42 @@ function clearCellKeys(database: Database, invalid: Set<string>): Database {
 export function deleteWorkspaceField<T extends Pick<Workspace, 'databases'>>(workspace: T, databaseId: string, fieldId: string): T {
   const target = workspace.databases.find(database => database.id === databaseId)
   if (!target?.fields.some(field => field.id === fieldId)) return workspace
-  const key = buildinPropertyKey(fieldId)
+  // An explicit deletion invalidates imported results along known rollup dependencies;
+  // an incomplete import still keeps its original snapshot.
+  const key = (databaseId: string, fieldId: string) => JSON.stringify([databaseId, buildinPropertyKey(fieldId)])
+  type Dependency = { databaseId: string; field: Field }
+  const dependents = new Map<string, Dependency[]>()
+  function register(databaseId: string, fieldId: string, dependent: Dependency) {
+    const id = key(databaseId, fieldId)
+    const group = dependents.get(id) ?? []
+    group.push(dependent)
+    dependents.set(id, group)
+  }
+  for (const database of workspace.databases) for (const field of database.fields) {
+    if (field.kind !== 'rollup' || !field.relationId) continue
+    const relation = database.fields.find(item => item.kind === 'relation' &&
+      (item.id === field.relationId || field.importedRollup && buildinPropertyKey(item.id) === buildinPropertyKey(field.relationId!)))
+    if (!relation) continue
+    const dependent = { databaseId: database.id, field }
+    register(database.id, relation.id, dependent)
+    if (field.rollupOperation !== 'count' && relation.targetDatabaseId && field.rollupFieldId)
+      register(relation.targetDatabaseId, field.rollupFieldId, dependent)
+  }
+  const affected = new Set([key(databaseId, fieldId)])
+  const invalid = new Map<string, Set<string>>()
+  for (const id of affected) for (const dependency of dependents.get(id) ?? []) {
+    const { databaseId, field } = dependency
+    affected.add(key(databaseId, field.id))
+    if (field.importedRollup) {
+      const fields = invalid.get(databaseId) ?? new Set<string>()
+      fields.add(field.id)
+      invalid.set(databaseId, fields)
+    }
+  }
   const databases = workspace.databases.map(database => {
     const current = database === target ? changeDatabaseField(database, fieldId) : database
-    const relations = new Set(current.fields.flatMap(field =>
-      field.kind === 'relation' && field.targetDatabaseId === databaseId ? [buildinPropertyKey(field.id)] : []))
-    const invalid = new Set(current.fields.flatMap(field =>
-      field.kind === 'rollup' && field.importedRollup && field.rollupOperation !== 'count' &&
-      field.relationId && relations.has(buildinPropertyKey(field.relationId)) &&
-      field.rollupFieldId && buildinPropertyKey(field.rollupFieldId) === key ? [field.id] : []))
-    return clearCellKeys(current, invalid)
+    const keys = invalid.get(database.id)
+    return keys ? clearCellKeys(current, keys) : current
   })
   return { ...workspace, databases }
 }

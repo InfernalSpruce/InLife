@@ -352,7 +352,13 @@ test('deleting a linked calculation field invalidates only rollup snapshots that
   const cells = { link: ['p'], other: ['q'], total: 99, extraTotal: 7, otherTotal: 20, count: 3 }
   const source = { ...database('source', [{ id: 'source-row', cells }]), fields, templates: [{ id: 'template', cells }] }
   const untouched = database('untouched', [])
-  const input = { databases: [target, source, untouched] }
+  const outerFields = [
+    { id: 'toSource', kind: 'relation', targetDatabaseId: source.id },
+    { id: 'combined', kind: 'rollup', importedRollup: true, relationId: 'toSource', rollupFieldId: 'total', rollupOperation: 'sum' },
+    { id: 'unaffected', kind: 'rollup', importedRollup: true, relationId: 'toSource', rollupFieldId: 'extraTotal', rollupOperation: 'sum' }
+  ]
+  const outer = { ...database('outer', [{ id: 'outer-row', cells: { toSource: ['source-page'], combined: 150, unaffected: 14 } }]), fields: outerFields }
+  const input = { databases: [target, source, untouched, outer] }
   const remove = deleteWorkspaceField
   assert.strictEqual(remove(input, target.id, 'missing').databases[1], source)
   const updated = remove(input, target.id, cost)
@@ -362,5 +368,6 @@ test('deleting a linked calculation field invalidates only rollup snapshots that
   assert.deepEqual(updated.databases[1].templates[0].cells, expected)
   assert.strictEqual(updated.databases[1].fields, fields)
   assert.strictEqual(updated.databases[2], untouched)
+  assert.deepEqual(updated.databases[3].rows[0].cells, { toSource: ['source-page'], unaffected: 14 })
   assert.equal(cells.total, 99)
 })
