@@ -256,6 +256,8 @@ export function EditorBlockControls({
     let moving: string[] = []
     let marker: HTMLElement | undefined
     let pageMarker: HTMLElement | undefined
+    let rangeMarker: HTMLElement | undefined
+    let movingMultiple = false
     function pageDestination(event: DragEvent) {
       const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-page-drop-target]') : null
       const id = target?.dataset.pageDropTarget
@@ -265,11 +267,25 @@ export function EditorBlockControls({
       const hasTarget = (block: NoteBlock): boolean => (block.type === 'listvaSubpage' && block.props?.pageId === id) || !!block.children?.some(hasTarget)
       return roots.length && !roots.some(hasTarget) ? { target, id, roots } : null
     }
+    function rangeDestination(event: DragEvent) {
+      const root = editor.domElement
+      const row = event.target instanceof Element ? event.target.closest<HTMLElement>('.bn-block[data-id]') : null
+      if (!root || !row || row.closest('.bn-editor') !== root) return
+      const anchor = editor.getBlock(row.dataset.id!)
+      if (!anchor || anchor.type === 'listvaColumn' || anchor.type === 'listvaColumns' || moving.includes(anchor.id)) return
+      for (let parent = editor.getParentBlock(anchor); parent; parent = editor.getParentBlock(parent))
+        if (moving.includes(parent.id)) return
+      const body = row.querySelector<HTMLElement>(':scope > .bn-block-content,:scope > .bn-toggle-frame > .bn-toggle-slot > .bn-block-content') ?? row
+      const rect = body.getBoundingClientRect()
+      return { anchor, row, where: event.clientY < (rect.top + rect.bottom) / 2 ? 'before' as const : 'after' as const }
+    }
     function clearMarker() {
       pageMarker?.removeAttribute('data-block-page-drop')
       pageMarker = undefined
       marker?.removeAttribute('data-column-drop')
       marker = undefined
+      rangeMarker?.removeAttribute('data-range-drop')
+      rangeMarker = undefined
     }
     let pressed: { request: Request; x: number; y: number; id: number } | null = null
     function getGrip(event: Event) {
@@ -336,7 +352,12 @@ export function EditorBlockControls({
         moving = pressed?.request.ids ?? capture(grip!).ids
         pressed = null
         dragging = true
-        sideMenu.blockDragStart(event, block)
+        movingMultiple = rootBlocks(editor, moving).length > 1
+        if (movingMultiple && event.dataTransfer) {
+          // BlockNote's native drag operates on its text selection rather than our block range.
+          event.dataTransfer.setData('application/x-inlife-block-range', 'move')
+          event.dataTransfer.effectAllowed = 'move'
+        } else sideMenu.blockDragStart(event, block)
       },
       options,
     )
@@ -352,12 +373,22 @@ export function EditorBlockControls({
         return
       }
       const next = columnDestination(editor, event, moving)
-      if (!next) return
-      event.preventDefault()
-      event.stopImmediatePropagation()
-      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-      marker = next.marker
-      marker.dataset.columnDrop = next.side
+      if (next) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+        marker = next.marker
+        marker.dataset.columnDrop = next.side
+      } else if (movingMultiple) {
+        const range = rangeDestination(event)
+        event.stopImmediatePropagation()
+        if (range) {
+          event.preventDefault()
+          if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+          rangeMarker = range.row
+          rangeMarker.dataset.rangeDrop = range.where
+        }
+      }
     }, options)
     document.addEventListener('drop', (event) => {
       if (!dragging) return
@@ -371,13 +402,25 @@ export function EditorBlockControls({
         return
       }
       const next = columnDestination(editor, event, moving)
-      if (!next) return
+      if (!next && !movingMultiple) return
       event.preventDefault()
       event.stopImmediatePropagation()
-      moveIntoColumn(editor, next, moving)
+      if (next) moveIntoColumn(editor, next, moving)
+      else {
+        const range = rangeDestination(event)
+        const roots = rootBlocks(editor, moving)
+        if (!range || !roots.length) return
+        try {
+          editor.transact(() => {
+            editor.removeBlocks(roots)
+            editor.insertBlocks(roots, range.anchor.id, range.where)
+          })
+        } catch { pageDropState.current.onError?.('Не удалось переместить выделенные блоки.') }
+      }
       paint([])
       dragging = false
       moving = []
+      movingMultiple = false
       sideMenu.blockDragEnd()
       sideMenu.unfreezeMenu()
     }, options)
@@ -387,6 +430,7 @@ export function EditorBlockControls({
         if (!dragging) return
         dragging = false
         moving = []
+        movingMultiple = false
         clearMarker()
         sideMenu.blockDragEnd()
         sideMenu.unfreezeMenu()

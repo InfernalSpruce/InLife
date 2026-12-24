@@ -2741,3 +2741,6 @@ body:has([data-column-drop]) .prosemirror-dropcursor-block { visibility: hidden;
 /* Compact desktop navigation, separate from the page path. */
 .page-history-arrows { display: flex; flex: none; gap: 1px; margin-inline-start: -8px; }
 .page-history-arrows .icon-button { width: 25px; min-height: 32px; }
+
+.notes-editor .bn-block[data-range-drop=before] { box-shadow: 0 -2px var(--accent); }
+.notes-editor .bn-block[data-range-drop=after] { box-shadow: 0 2px var(--accent); }
