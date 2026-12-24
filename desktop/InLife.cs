@@ -51,7 +51,11 @@ internal sealed class InLifeWindow : Form
     [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr handle, int index);
     [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr handle, int index, int style);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr handle, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr handle);
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr handle, int attribute, ref uint value, int size);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr handle, int attribute, out uint value, int size);
     private const int CaptionStyle = 0x00C00000;
+    private const int DwmBorderColor = 34;
     [StructLayout(LayoutKind.Sequential)]
     private struct WindowLimits
     {
@@ -60,6 +64,12 @@ internal sealed class InLifeWindow : Form
 
     protected override void WndProc(ref Message message)
     {
+        // A maximized custom frame should fill the working area, not reserve a native resize border.
+        if (message.Msg == 0x0083 && windowChromeActive && IsZoomed(message.HWnd))
+        {
+            message.Result = IntPtr.Zero;
+            return;
+        }
         base.WndProc(ref message);
         if (message.Msg != 0x0024 || !windowChromeActive || !IsHandleCreated) return;
         var screen = Screen.FromHandle(Handle);
@@ -73,7 +83,7 @@ internal sealed class InLifeWindow : Form
     private bool WindowFitsWorkArea()
     {
         var work = Screen.FromHandle(Handle).WorkingArea;
-        return WindowState == FormWindowState.Maximized && work.Contains(RectangleToScreen(ClientRectangle));
+        return WindowState == FormWindowState.Maximized && work == RectangleToScreen(ClientRectangle);
     }
 
     private bool windowChromeSupported;
@@ -85,6 +95,9 @@ internal sealed class InLifeWindow : Form
         var style = GetWindowLong(Handle, -16);
         SetWindowLong(Handle, -16, active ? style & ~CaptionStyle : style | CaptionStyle);
         windowChromeActive = active;
+        // Keep the normal window's native resize handles without the visible DWM outline.
+        uint border = active ? 0xFFFFFFFEu : 0xFFFFFFFFu;
+        DwmSetWindowAttribute(Handle, DwmBorderColor, ref border, sizeof(uint));
         if (active && WindowState == FormWindowState.Maximized)
         {
             // Removing the caption can make Windows extend the maximized frame over the taskbar.
@@ -389,6 +402,8 @@ internal sealed class InLifeWindow : Form
         await web.CoreWebView2.ExecuteScriptAsync("document.querySelectorAll('.native-window-controls button')[1].click()");
         await System.Threading.Tasks.Task.Delay(250);
         if (WindowState == initial) return false;
+        uint border;
+        if (DwmGetWindowAttribute(Handle, DwmBorderColor, out border, sizeof(uint)) == 0 && border != 0xFFFFFFFEu) return false;
         await web.CoreWebView2.ExecuteScriptAsync("document.querySelectorAll('.native-window-controls button')[1].click()");
         await System.Threading.Tasks.Task.Delay(250);
         if (WindowState != initial || !WindowFitsWorkArea()) return false;

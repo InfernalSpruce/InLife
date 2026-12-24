@@ -983,9 +983,9 @@ button.view-more[data-active=true] { color: var(--accent-dark); background: var(
 .calendar-event:not([data-color]) { color: var(--accent-dark); background: var(--selected) }
 .calendar-event span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .calendar-more { margin-top: 2px; display: block }
-.board-scroll { padding: 10px 12px 14px; font-size: 13px; line-height: 1.45 }
+.board-scroll { display: grid; grid-template-columns: minmax(max-content, 1fr); padding: 10px 12px 14px; font-size: 13px; line-height: 1.45 }
 .board-lane + .board-lane { margin-top: 16px }
-.board-lane-title { margin: 0 0 9px; display: flex; gap: 8px; align-items: center; font-size: 13px }
+.board-lane-title { position: sticky; inset-inline-start: 0; width: max-content; margin: 0 0 12px; display: flex; gap: 8px; align-items: center; font-size: 13px }
 .board-lane-title span { color: var(--muted); font-weight: 400 }
 .board-columns { gap: 12px }
 .board-column, [data-theme=dark] .board-column {
@@ -1858,7 +1858,7 @@ html:has(.view-settings-dialog[open]) { overflow: hidden }
 .board-card,.view-record,.timeline-entry { cursor: pointer; }
 .view-cards-gallery .view-record-title::after { content: none; }
 .sidebar-favorites .tree-page { padding-inline-start: 9px; }
-.board-column-title,.board-lane-title { margin-bottom: 8px; }
+.board-column-title { margin-bottom: 8px; }
 .board-column-title h3,.board-lane-title { font-size: 15px; }
 :is(.board-column-title,.board-lane-title,.table-group-heading) .option-chip { font-size: 14px; padding: 3px 7px; }
 .table-scroll .table-group-heading th { padding-bottom: 10px; }
