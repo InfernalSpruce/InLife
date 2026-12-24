@@ -25,6 +25,15 @@ import { BookmarkDialog, bookmarkUrl, emptyBookmark } from './WebBookmark'
 import { resolveFile, uploadFile } from './storage'
 import { ChatGPTDialog, hasChatGPT } from './ChatGPTDialog'
 
+const editorDictionary = {
+  ...ru,
+  slash_menu: {
+    ...ru.slash_menu,
+    ...Object.fromEntries(Object.entries(ru.slash_menu).filter(([key]) => /^(?:toggle_)?heading(?:_[2-6])?$/.test(key))
+      .map(([key, item]) => [key, { ...item, title: item.title.replace(/ уровня$/u, '') }])),
+  },
+}
+
 export function Editor({ page, reveal, scope, theme, readOnly = false, publicView = false, sharedChecks, onChange, onError, createSubpage, createDatabase, chooseDatabase, renderDatabase, renderPageLink, getPage, updateIcon, linkablePages, destinations, sendToPage, toSubpage, saveComment, exportBlocks, pageHref, openPage, onMobileSelection, clearMobileSelection, aiRequest, openAiSettings }: {
   aiRequest?: number
   openAiSettings?: () => void
@@ -59,7 +68,14 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
     schema: editorSchema,
     extensions: [syntaxHighlighter],
     sideMenu: { hoverMargin: 4096 },
-    dictionary: ru,
+    dictionary: editorDictionary,
+    links: { isValidLink: href => {
+      try {
+        const url = new URL(href, 'https://inlife.invalid')
+        return !url.username && !url.password && /^(https?|ftps?|mailto|tel|callto|sms|cid|xmpp):$/.test(url.protocol)
+      } catch { return false }
+    },
+      HTMLAttributes: { target: '_blank', rel: 'noopener noreferrer' } },
     initialContent: editorBlocks(page),
     uploadFile: async file => {
       try {
@@ -211,7 +227,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
   const selectedAsset = assetAt ? editor.getBlock(assetAt) : undefined
   const [sizeAt, setSizeAt] = useState<string>()
   const sizing = sizeAt ? editor.getBlock(sizeAt) : undefined
-  const [bookmark, setBookmark] = useState<{ id: string; url: string; pasted?: boolean }>()
+  const [bookmark, setBookmark] = useState<{ id: string; url: string; pasted?: boolean; doc: typeof editor.prosemirrorState.doc; selection: typeof editor.prosemirrorState.selection }>()
   const [blockReference, setBlockReference] = useState<{ pageId: string; blockId: string; label: string; url: string; doc: typeof editor.prosemirrorState.doc; selection: typeof editor.prosemirrorState.selection }>()
   const referenceDialog = useRef<HTMLDialogElement>(null)
   useEffect(() => { if (blockReference && !referenceDialog.current?.open) referenceDialog.current?.showModal() }, [!!blockReference])
@@ -225,14 +241,24 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
     })
     requestAnimationFrame(() => editor.focus())
   }
-  function keepPastedLink() {
-    if (!bookmark) return
-    const url = bookmarkUrl(bookmark.url)
-    if (bookmark.pasted && url && editor.getBlock(bookmark.id)) {
-      editor.insertInlineContent([{ type: 'link', href: url.href, content: [{ type: 'text', text: bookmark.url, styles: {} }] }])
-      requestAnimationFrame(() => editor.focus())
-    }
+  function insertExternalLink(raw: string, label: string) {
+    const saved = bookmark
     setBookmark(undefined)
+    const url = bookmarkUrl(raw)
+    if (!saved || !url || !label.trim()) return
+    if (editor.prosemirrorState.doc !== saved.doc || !editor.getBlock(saved.id)) {
+      onError('Текст изменился. Вставьте ссылку снова.')
+      return
+    }
+    editor.transact(tr => {
+      tr.setSelection(saved.selection)
+      editor.insertInlineContent([{ type: 'link', href: url.href, content: [{ type: 'text', text: label.trim(), styles: {} }] }])
+    })
+    requestAnimationFrame(() => editor.focus())
+  }
+  function keepPastedLink() {
+    if (bookmark?.pasted) insertExternalLink(bookmark.url, bookmark.url)
+    else setBookmark(undefined)
   }
   function insertPageReference(target: Page) {
     editor.insertInlineContent([{ type: 'listvaPageLink', props: { pageId: target.id, keepInline: true, blockId: '' },
@@ -257,7 +283,10 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
       if (reference) {
         const { doc, selection } = editor.prosemirrorState
         setBlockReference({ ...reference, url: plain, doc, selection })
-      } else setBookmark({ id: block.id, url: plain, pasted: true })
+      } else {
+        const { doc, selection } = editor.prosemirrorState
+        setBookmark({ id: block.id, url: plain, pasted: true, doc, selection })
+      }
     }} onChange={() => {
       if (!readOnly && matchMedia('(max-width: 680px)').matches) requestAnimationFrame(() => {
         const selection = window.getSelection()
@@ -321,7 +350,10 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
             })
           } })
         items.push({ title: 'Веб-закладка', aliases: ['bookmark', 'web', 'закладка', 'сайт'],
-          onItemClick: () => setBookmark({ id: editor.getTextCursorPosition().block.id, url: '' }) })
+          onItemClick: () => {
+            const { doc, selection } = editor.prosemirrorState
+            setBookmark({ id: editor.getTextCursorPosition().block.id, url: '', doc, selection })
+          } })
         let ancestor = editor.getParentBlock(editor.getTextCursorPosition().block)
         while (ancestor && ancestor.type !== 'listvaSynced') ancestor = editor.getParentBlock(ancestor)
         if (!ancestor) items.push({ title: 'Синхро-блок', aliases: ['synced', 'sync', 'синхронизация', 'синхроблок'],
@@ -417,7 +449,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
         </form>
       </DismissibleDialog>}
       {bookmark && <BookmarkDialog value={{ ...emptyBookmark, url: bookmark.url }} pasted={bookmark.pasted}
-        close={keepPastedLink} keepLink={keepPastedLink} save={props => {
+        close={keepPastedLink} keepLink={keepPastedLink} saveInline={insertExternalLink} save={props => {
           const target = editor.getBlock(bookmark.id)
           setBookmark(undefined)
           if (!target) return

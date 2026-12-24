@@ -2316,6 +2316,7 @@ tr:is(:hover,:focus-within,[data-selected=true]) .record-select-cell input,
 .bookmark-dialog label { margin: 0; }
 .bookmark-dialog input { width: 100%; min-width: 0; height: 36px; }
 .bookmark-style { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 0; border: 0; margin: 0; min-width: 0; }
+.bookmark-style-inline { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .bookmark-style button { justify-content: center; min-height: 34px; border: 1px solid var(--border); white-space: normal; }
 .bookmark-style legend,.bookmark-fields summary { color: var(--muted); font-size: 13px; margin-bottom: 5px; }
 .bookmark-style button[aria-pressed=true] { color: var(--accent-dark); background: var(--tint); }

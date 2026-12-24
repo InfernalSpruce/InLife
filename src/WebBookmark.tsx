@@ -1,6 +1,6 @@
 import { DismissibleDialog } from './DismissibleDialog'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { Bookmark, ExternalLink, Globe2, LayoutTemplate, Settings2, X } from 'lucide-react'
+import { Bookmark, ExternalLink, Globe2, LayoutTemplate, Link2, Settings2, X } from 'lucide-react'
 
 export type BookmarkData = { url: string; title: string; description: string; image: string; style: string }
 export const emptyBookmark: BookmarkData = { url: '', title: '', description: '', image: '', style: 'wide' }
@@ -19,12 +19,15 @@ export function previewImage(value: string) {
   return url.href
 }
 
-export function BookmarkDialog({ value, pasted, save, keepLink, close }: {
-  value: BookmarkData; pasted?: boolean; save: (value: BookmarkData) => void; close: () => void; keepLink?: () => void
+export function BookmarkDialog({ value, pasted, save, keepLink, close, saveInline }: {
+  value: BookmarkData; pasted?: boolean; save: (value: BookmarkData) => void; close: () => void; keepLink?: () => void; saveInline?: (url: string, label: string) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [draft, setDraft] = useState(value)
   const [busy, setBusy] = useState(false)
+  const inline = draft.style === 'inline' && !!saveInline
+  const labelInput = useRef<HTMLInputElement>(null)
+  useLayoutEffect(() => { if (inline) labelInput.current?.focus() }, [inline])
   const [error, setError] = useState('')
   const request = useRef<AbortController>(null)
   useLayoutEffect(() => {
@@ -35,6 +38,11 @@ export function BookmarkDialog({ value, pasted, save, keepLink, close }: {
   async function submit() {
     const url = bookmarkUrl(draft.url)
     if (!url) { setError('Введите ссылку, начинающуюся с https:// или http://.'); return }
+    if (inline && saveInline) {
+      if (!draft.title.trim()) { setError('Введите текст ссылки.'); return }
+      saveInline(url.href, draft.title.trim())
+      return
+    }
     const image = previewImage(draft.image)
     if (draft.image.trim() && !image) { setError('Введите HTTPS-ссылку на изображение.'); return }
     const bookmark = { ...draft, url: url.href, title: draft.title.trim(), description: draft.description.trim(), image }
@@ -69,22 +77,23 @@ export function BookmarkDialog({ value, pasted, save, keepLink, close }: {
       </div>
       <label>Ссылка<input aria-label="Адрес закладки" type="url" required maxLength={2048} value={draft.url}
         disabled={busy} onChange={event => patch({ url: event.target.value })} /></label>
-      <fieldset className="bookmark-style"><legend>Оформление</legend>
-        {[['wide', 'Широкая строка'], ['card', 'Карточка']].map(([style, label]) => <button key={style} type="button"
+      <fieldset className={'bookmark-style' + (saveInline ? ' bookmark-style-inline' : '')}><legend>Оформление</legend>
+        {[['wide', 'Широкая строка'], ['card', 'Карточка'], ...(saveInline ? [['inline', 'В тексте']] : [])].map(([style, label]) => <button key={style} type="button"
           className="button ghost small" aria-pressed={draft.style === style} disabled={busy} onClick={() => patch({ style })}>
-          <LayoutTemplate size={15} aria-hidden="true"/> {label}</button>)}
+          {style === 'inline' ? <Link2 size={15} aria-hidden="true"/> : <LayoutTemplate size={15} aria-hidden="true"/>} {label}</button>)}
       </fieldset>
-      <details className="bookmark-fields" open={value.title || value.image ? true : undefined}>
+      {inline ? <label>Текст ссылки<input ref={labelInput} required value={draft.title} maxLength={180} placeholder="Например, открыть материал"
+        disabled={busy} onChange={event => patch({ title: event.target.value })}/></label> : <details className="bookmark-fields" open={value.title || value.image ? true : undefined}>
         <summary>Название и предпросмотр</summary>
         <label>Название<input value={draft.title} maxLength={180} disabled={busy} onChange={event => patch({ title: event.target.value })}/></label>
         <label>Описание<input value={draft.description} maxLength={320} disabled={busy} onChange={event => patch({ description: event.target.value })}/></label>
         <label>Изображение<input type="url" value={draft.image} maxLength={2048} disabled={busy} onChange={event => patch({ image: event.target.value })}/></label>
-      </details>
+      </details>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="bookmark-actions">
         {pasted && <button className="button ghost small" type="button" disabled={busy} onClick={keepLink}>Оставить ссылкой</button>}
         <button type="submit" className="button primary small" disabled={busy}>
-          {busy ? 'Загружаем предпросмотр…' : value.title || value.image ? 'Сохранить' : 'Добавить закладку'}
+          {busy ? 'Загружаем предпросмотр…' : inline ? 'Вставить ссылку' : value.title || value.image ? 'Сохранить' : 'Добавить закладку'}
         </button>
       </div>
     </form>
