@@ -1527,8 +1527,10 @@ html:has(.view-settings-dialog[open]) { overflow: hidden }
 .bn-container { --mantine-font-family: var(--inlife-ui-font); }
 .bn-suggestion-menu .bn-mt-suggestion-menu-item-section[data-position=left] svg { width: 15px; height: 15px; }
 .bn-suggestion-menu .bn-mt-suggestion-menu-item-section[data-position=left] { flex: 0 0 22px; }
-.bn-suggestion-menu [role=option] { padding-block: 2px; min-height: 28px; }
-@media (pointer: fine) { .bn-suggestion-menu [role=option] .bn-mt-suggestion-menu-item-section { margin-block: 0; } }
+.bn-suggestion-menu [role=option] { padding-block: 2px; }
+.bn-mantine .bn-suggestion-menu .bn-suggestion-menu-item:not(.bn-suggestion-menu-item-small) { min-height: 32px; }
+.bn-suggestion-menu .bn-mt-suggestion-menu-item-section[data-position=left] { padding: 2px 3px; margin-inline-end: 8px; }
+@media (pointer: coarse) { .bn-mantine .bn-suggestion-menu .bn-suggestion-menu-item:not(.bn-suggestion-menu-item-small) { min-height: 42px; } }
 
 .app-shell .database, [data-theme=dark] .app-shell .database { background: transparent; box-shadow: none; }
 [data-theme=dark] .database :is(.row-title,.row-title-input,.record-link,.view-record-title) { color: #ececee; }
