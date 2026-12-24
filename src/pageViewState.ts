@@ -45,7 +45,7 @@ function readPosition(key: string): ScrollPosition {
 
 // Scroll is UI state only; it is deliberately not part of the synced document or its history.
 export function usePageScroll(key: string | undefined, root: RefObject<HTMLElement | null>,
-  container = false, skipRestore = false) {
+  container = false, skipRestore = false, verticalOnly = false) {
   const save = useRef<() => void>(() => {})
   const skip = useRef(skipRestore)
   skip.current = skipRestore
@@ -56,9 +56,10 @@ export function usePageScroll(key: string | undefined, root: RefObject<HTMLEleme
     const previousRestoration = history.scrollRestoration
     if (!container) history.scrollRestoration = 'manual'
     const position = () => container
-      ? { top: element.scrollTop, left: element.scrollLeft }
+      ? { top: element.scrollTop, left: verticalOnly ? 0 : element.scrollLeft }
       : { top: window.scrollY, left: window.scrollX }
     const desired = readPosition(key)
+    if (verticalOnly) desired.left = 0
     let latest = desired
     let restoring = !skip.current
     let timer = 0
@@ -139,6 +140,6 @@ export function usePageScroll(key: string | undefined, root: RefObject<HTMLEleme
       window.removeEventListener('pagehide', saveCurrent)
       if (!container) history.scrollRestoration = previousRestoration
     }
-  }, [key, root, container])
+  }, [key, root, container, verticalOnly])
   return () => save.current()
 }

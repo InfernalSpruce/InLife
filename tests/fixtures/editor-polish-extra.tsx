@@ -7,7 +7,9 @@ import '@blocknote/mantine/style.css'
 import '../../src/styles.css'
 import '../../src/mobile.css'
 
-const page = { id: 'editor', parentId: null, title: 'Проверка', icon: 'file', databaseIds: [], blocks: [{ id: 'blank', type: 'paragraph', content: '' }] }
+const target = { id: 'ref', parentId: null, title: 'Занятие 11. High Poly', icon: '1️⃣', databaseIds: [], blocks: [] }
+const page = { id: 'editor', parentId: null, title: 'Проверка', icon: 'file', databaseIds: [], blocks: [{ id: 'blank', type: 'paragraph', content: '' },
+  { id: 'named-reference', type: 'paragraph', content: [{ type: 'listvaPageLink', props: { pageId: target.id, keepInline: true }, content: [{ type: 'text', text: target.title, styles: {} }] }] }] }
 const trash = { ...page, id: 'trash', title: 'Тестовая страница', trashed: true }
 function Fixture() {
   const [blocks, setBlocks] = useState(page.blocks)
@@ -20,7 +22,7 @@ function Fixture() {
       renderDatabase={()=>null} renderProperties={()=>null}/>
     <div style={{maxWidth:480,margin:'60px auto'}}>
       <Editor page={{...page,blocks} as any} scope="local" theme="light"
-        onChange={setBlocks as any} onError={console.error}/>
+        onChange={setBlocks as any} onError={console.error} getPage={id=>id===target.id ? target as any : undefined} updateIcon={()=>{}}/>
     </div>
   </main>
 }

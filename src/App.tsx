@@ -1,5 +1,6 @@
 import { blockPath } from './blockReferences'
 import { PageNavigation } from './PageNavigationButtons'
+import { indexPageChildren } from './pageHierarchy'
 import { NativeTitleBar, nativeTitleBar } from './NativeTitleBar'
 import { PageLinkCard } from './PageLinkCard'
 import type { RecordAction } from './RecordActions'
@@ -73,16 +74,16 @@ type TreeDrag = {
   move: (id: string, target: string | null, position: DropPosition) => void
 }
 
-function PageTree({ pages, selected, openPage, addChild, act, drag, changeIcon, parent = null }: {
-  pages: Page[]; selected: string; openPage: (id: string) => void; parent?: string | null
+function PageTree({ pages, groups, selected, openPage, addChild, act, drag, changeIcon, parent = null }: {
+  pages: Page[]; groups: ReadonlyMap<string | null, Page[]>; selected: string; openPage: (id: string) => void; parent?: string | null
   addChild: (id: string) => void; act: (page: Page, action: PageAction) => void; drag: TreeDrag
   changeIcon: (id: string, icon: string) => void
 }) {
   const [toggled, setToggled] = useState<Set<string>>(new Set())
   const [drop, setDrop] = useState<{ id: string; position: DropPosition } | null>(null)
   useEffect(() => { if (!drag.source) setDrop(null) }, [drag.source])
-  return <ul className="page-tree">{pages.filter(page => page.parentId === parent).map(page => {
-    const hasChildren = pages.some(other => other.parentId === page.id)
+  return <ul className="page-tree">{(groups.get(parent) ?? []).map(page => {
+    const hasChildren = groups.has(page.id)
     const expanded = hasChildren && (toggled.has(page.id))
     return <li key={page.id}>
       <div className={'tree-line' + (page.id === selected ? ' current' : '')}
@@ -143,7 +144,7 @@ function PageTree({ pages, selected, openPage, addChild, act, drag, changeIcon, 
           addChild(page.id)
         }} />
       </div>
-      {expanded && <PageTree pages={pages} selected={selected} openPage={openPage} parent={page.id} addChild={addChild} act={act} drag={drag} changeIcon={changeIcon} />}
+      {expanded && <PageTree pages={pages} groups={groups} selected={selected} openPage={openPage} parent={page.id} addChild={addChild} act={act} drag={drag} changeIcon={changeIcon} />}
     </li>
   })}</ul>
 }
@@ -484,6 +485,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
     return ids
   }, [data?.databases])
   const pageTree = useMemo(() => pages.filter(item => !rowIds.has(item.id)), [pages, rowIds])
+  const pageGroups = useMemo(() => indexPageChildren(pageTree), [pageTree])
   const firstPage = pageTree.find(item => !item.parentId) ?? pageTree[0]
   const page = activeTab ? pageMap.get(selected) ?? firstPage : undefined
   useEffect(() => {
@@ -976,6 +978,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
   }
   const split = !!sidePage || !!(previewPage && preview?.mode === 'side')
   const mainShell = useRef<HTMLDivElement>(null)
+  const pageScroller = useRef<HTMLDivElement>(null)
   function startExport({ format, descendants, current, folders }: ExportOptions) {
     if (!page || !data) return false
     const fragment = exportSelection
@@ -1006,7 +1009,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
     })
   }
   const savePageScroll = usePageScroll(page ? pageViewScope(workspaceKey(scope, spaceId), page.id) : undefined,
-    mainShell, split && !mobile, !!(reveal?.pageId === page?.id && reveal) || !!new URLSearchParams(location.search).get('block'))
+    nativeTitleBar ? pageScroller : mainShell, nativeTitleBar || split && !mobile, !!(reveal?.pageId === page?.id && reveal) || !!new URLSearchParams(location.search).get('block'), nativeTitleBar)
   const changeSide = (action: () => void) => {
     savePageScroll()
     action()
@@ -1111,7 +1114,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
             <button type="button" className="button ghost small" onClick={() => setShownResults(count => count + searchPageSize)}>Показать ещё</button>
           </li>}
           {!updatingSearch && !matches.length && <li className="empty-search">Совпадений нет</li>}
-        </ul> : <PageTree pages={pageTree} selected={page?.id ?? selected} openPage={openPage} addChild={addPage} act={runPageAction}
+        </ul> : <PageTree pages={pageTree} groups={pageGroups} selected={page?.id ?? selected} openPage={openPage} addChild={addPage} act={runPageAction}
           changeIcon={(id, icon) => updatePage(id, current => ({ ...current, icon }))}
           drag={{ source: draggedPage, setSource: setDraggedPage, move: moveTreePage }} />}
         {draggedPage && <div className="tree-root-drop" onDragOver={event => {
@@ -1256,6 +1259,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
           </div>
         </header>
       </div>
+      <div className="workspace-page-scroll" ref={pageScroller}>
       {page?.cover && <PageCover value={page.cover} position={page.coverPosition}
         change={cover => updatePage(page.id, item => ({ ...item, cover, coverPosition: item.cover === cover ? item.coverPosition : undefined }))}
         changePosition={coverPosition => updatePage(page.id, item => ({ ...item, coverPosition }))} />}
@@ -1325,6 +1329,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
           </details>}
         </>}
       </main>
+      </div>
     </div>
     {exportOpen && page && data && <PageExportDialog key={page.id} start={startExport} running={!!exports.running}
       blockCount={exportSelection?.blocks.length} completeDatabase={!!exportSelection && blockPlacements(exportSelection.blocks).databases.size > 0}

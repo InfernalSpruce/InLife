@@ -260,7 +260,7 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
         const viewport = window.visualViewport
         const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight
         if (rect.height && rect.bottom > bottom - 20) {
-          const pane = root.closest('.side-pane-scroll, .main-shell')
+          const pane = root.closest('.side-pane-scroll, .app-shell[data-native-chrome] .workspace-page-scroll, .main-shell')
           const delta = rect.bottom - bottom + 32
           if (pane && pane.scrollHeight > pane.clientHeight && /auto|scroll/.test(getComputedStyle(pane).overflowY)) pane.scrollBy(0, delta)
           else window.scrollBy(0, delta)

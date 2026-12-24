@@ -599,7 +599,9 @@ select > option.option-chip { display: block }
 .notes-editor .block-action svg:last-child:not(:first-child) { margin-inline-start: auto }
 .notes-editor .block-conversions { max-height: min(58dvh, 360px); overflow: auto }
 .inline-page-reference { white-space: normal }
-.inline-page-reference > span[contenteditable=false] { display: inline-flex; align-items: center; vertical-align: middle; margin-inline-end: 3px; line-height: 1 }
+.inline-page-reference > span[contenteditable=false]:not(.block-reference-edit) { display: inline-grid; place-items: center; width: 1.125em; height: 1.125em; vertical-align: -.1em; margin-inline-end: .25em; line-height: 1; }
+.inline-page-reference .inline-page-icon { width: 100%; height: 100%; }
+.inline-page-reference > span[contenteditable=false]:not(.block-reference-edit) svg { width: 1em; height: 1em; display: block; }
 .deleted-page-reference { color: var(--muted) }
 .inline-page-icon {
   display: inline-grid; place-items: center; width: 23px; height: 23px; border: 0; border-radius: 4px;
@@ -867,9 +869,9 @@ button.view-more[data-active=true] { color: var(--accent-dark); background: var(
 }
 
 /* Document media and page references */
-.main-shell > .page-cover-area.has-cover { margin: 0; padding: 0; width: 100% }
-.main-shell > .page-cover-area.has-cover .page-cover { height: clamp(150px, 25vw, 310px); border-radius: 0 }
-.main-shell > .page-cover-area.has-cover > .cover-actions { bottom: 10px; right: 15px }
+:is(.main-shell,.workspace-page-scroll) > .page-cover-area.has-cover { margin: 0; padding: 0; width: 100% }
+:is(.main-shell,.workspace-page-scroll) > .page-cover-area.has-cover .page-cover { height: clamp(150px, 25vw, 310px); border-radius: 0 }
+:is(.main-shell,.workspace-page-scroll) > .page-cover-area.has-cover > .cover-actions { bottom: 10px; right: 15px }
 .content.has-page-cover { padding-top: 0 }
 .has-page-cover .page-heading { padding-top: 0 }
 .has-page-cover .page-icon { position: relative; z-index: 1; margin-top: -37px }
@@ -1016,7 +1018,7 @@ button.view-more[data-active=true] { color: var(--accent-dark); background: var(
   .database-toolbar .table-view-controls { flex: 1 1 100% }
   .database-toolbar .database-search { flex: 1 1 90px }
   .database-toolbar .database-search input { width: 100%; min-width: 0 }
-  .main-shell > .page-cover-area.has-cover .page-cover { height: clamp(140px, 45vw, 210px) }
+  :is(.main-shell,.workspace-page-scroll) > .page-cover-area.has-cover .page-cover { height: clamp(140px, 45vw, 210px) }
   .view-config-tabs button { min-height: 40px }
   .starter-actions button { min-height: 42px }
 }
@@ -1274,7 +1276,7 @@ html:has(.view-settings-dialog[open]) { overflow: hidden }
   }
   .app-shell.has-side-pane.sidebar-hidden { grid-template-columns: minmax(0, 1fr) min(var(--side-width, 420px), calc(100vw - 240px)) }
   .has-side-pane .main-shell { height: 100dvh; overflow: hidden auto; overscroll-behavior: contain }
-  .has-side-pane .main-shell > .content { min-width: 420px; padding-inline: 25px }
+  .has-side-pane :is(.main-shell,.workspace-page-scroll) > .content { min-width: 420px; padding-inline: 25px }
 }
 @media (max-width: 680px) {
   .side-pane { position: fixed; inset: 0 0 0 auto; width: min(94vw, 420px); z-index: 22 }
@@ -2760,9 +2762,16 @@ body:has([data-column-drop]) .prosemirror-dropcursor-block { visibility: hidden;
 .notes-editor .bn-block[data-range-drop=after] { box-shadow: 0 2px var(--accent); }
 
 /* The native desktop title strip takes the place of the system caption and the old tab row. */
-.app-shell[data-native-chrome] { --native-bar: 40px; padding-top: var(--native-bar); }
-.app-shell[data-native-chrome] .sidebar { top: var(--native-bar); height: calc(100dvh - var(--native-bar)); }
-.app-shell[data-native-chrome] .workspace-chrome { top: var(--native-bar); }
+.workspace-page-scroll { display: contents; }
+html:has(.app-shell[data-native-chrome]), body:has(.app-shell[data-native-chrome]) { height: 100dvh; overflow: hidden; overscroll-behavior: none; }
+.app-shell[data-native-chrome] { --native-bar: 40px; height: 100dvh; min-height: 0; padding-top: var(--native-bar); overflow: hidden; }
+.app-shell[data-native-chrome] .sidebar { position: relative; top: 0; height: calc(100dvh - var(--native-bar)); }
+.app-shell[data-native-chrome] .main-shell { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: calc(100dvh - var(--native-bar)); overflow: hidden; }
+.app-shell[data-native-chrome] .workspace-chrome { position: relative; top: 0; flex: none; }
+.app-shell[data-native-chrome] .workspace-page-scroll { display: block; flex: 1 1 0; min-height: 0; min-width: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+.app-shell[data-native-chrome] .workspace-page-scroll > .content { min-width: 0; overflow-wrap: anywhere; }
+.app-shell[data-native-chrome] .table-scroll { overscroll-behavior-x: contain; }
+.app-shell[data-native-chrome] .breadcrumbs { overflow-y: hidden; scrollbar-width: none; }
 .app-shell[data-native-chrome] #workspace-settings { top: calc(54px + var(--native-bar)); }
 .app-shell[data-native-chrome] .topbar .mobile-tabs-toggle { display: none; }
 .native-titlebar {
@@ -2789,11 +2798,10 @@ body:has([data-column-drop]) .prosemirror-dropcursor-block { visibility: hidden;
 .native-window-controls .native-window-close:hover { background: #c42b1c; color: white; }
 .native-titlebar button:focus-visible { outline-offset: -2px; }
 @media (min-width: 681px) {
-  .app-shell[data-native-chrome].has-side-pane .main-shell, .app-shell[data-native-chrome] .side-pane { height: calc(100dvh - var(--native-bar)); }
-  .app-shell[data-native-chrome].has-side-pane .workspace-chrome { top: 0; }
+  .app-shell[data-native-chrome] .side-pane { height: calc(100dvh - var(--native-bar)); }
 }
 @media (max-width: 680px) {
-  .app-shell[data-native-chrome] :is(.sidebar.shown,.side-pane,.mobile-backdrop) { top: var(--native-bar); height: calc(100dvh - var(--native-bar)); }
+  .app-shell[data-native-chrome] :is(.sidebar.shown,.side-pane,.mobile-backdrop) { position: fixed; top: var(--native-bar); height: calc(100dvh - var(--native-bar)); }
   .native-navigation .icon-button { width: 27px; }
   .native-window-controls button { width: 36px; }
 }

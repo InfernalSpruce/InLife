@@ -52,6 +52,30 @@ internal sealed class InLifeWindow : Form
     [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr handle, int index, int style);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr handle, IntPtr after, int x, int y, int cx, int cy, uint flags);
     private const int CaptionStyle = 0x00C00000;
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowLimits
+    {
+        public Point Reserved, MaxSize, MaxPosition, MinTrackSize, MaxTrackSize;
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        base.WndProc(ref message);
+        if (message.Msg != 0x0024 || !windowChromeActive || !IsHandleCreated) return;
+        var screen = Screen.FromHandle(Handle);
+        var work = screen.WorkingArea;
+        var limits = (WindowLimits)Marshal.PtrToStructure(message.LParam, typeof(WindowLimits));
+        limits.MaxPosition = new Point(work.Left - screen.Bounds.Left, work.Top - screen.Bounds.Top);
+        limits.MaxSize = new Point(work.Width, work.Height);
+        Marshal.StructureToPtr(limits, message.LParam, false);
+    }
+
+    private bool WindowFitsWorkArea()
+    {
+        var work = Screen.FromHandle(Handle).WorkingArea;
+        return WindowState == FormWindowState.Maximized && work.Contains(RectangleToScreen(ClientRectangle));
+    }
+
     private bool windowChromeSupported;
     private bool windowChromeActive;
 
@@ -61,7 +85,13 @@ internal sealed class InLifeWindow : Form
         var style = GetWindowLong(Handle, -16);
         SetWindowLong(Handle, -16, active ? style & ~CaptionStyle : style | CaptionStyle);
         windowChromeActive = active;
-        SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0037);
+        if (active && WindowState == FormWindowState.Maximized)
+        {
+            // Removing the caption can make Windows extend the maximized frame over the taskbar.
+            var work = Screen.FromHandle(Handle).WorkingArea;
+            SetWindowPos(Handle, IntPtr.Zero, work.Left, work.Top, work.Width, work.Height, 0x0034);
+        }
+        else SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0037);
         ReportWindowState();
     }
 
@@ -349,7 +379,7 @@ internal sealed class InLifeWindow : Form
 
     private async System.Threading.Tasks.Task<bool> TestWindowChrome()
     {
-        if ((GetWindowLong(Handle, -16) & CaptionStyle) != 0) return false;
+        if ((GetWindowLong(Handle, -16) & CaptionStyle) != 0 || !WindowFitsWorkArea()) return false;
         var ready = await web.CoreWebView2.ExecuteScriptAsync("!!document.querySelector('.native-titlebar .workspace-tabs')");
         if (ready != "true") return false;
         await web.CoreWebView2.ExecuteScriptAsync("document.querySelectorAll('.sidebar .tree-page')[1]?.click()");
@@ -361,7 +391,7 @@ internal sealed class InLifeWindow : Form
         if (WindowState == initial) return false;
         await web.CoreWebView2.ExecuteScriptAsync("document.querySelectorAll('.native-window-controls button')[1].click()");
         await System.Threading.Tasks.Task.Delay(250);
-        if (WindowState != initial) return false;
+        if (WindowState != initial || !WindowFitsWorkArea()) return false;
         await web.CoreWebView2.ExecuteScriptAsync("document.querySelector('.native-window-controls button').click()");
         await System.Threading.Tasks.Task.Delay(250);
         if (WindowState != FormWindowState.Minimized) return false;

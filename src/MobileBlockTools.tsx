@@ -60,7 +60,7 @@ export function MobileBlockTools({ editor, owner, ids, choose, reportError }: {
     let hold: Hold | undefined
     let target: Target | undefined
     let suppressClickUntil = 0
-    const page = root.closest<HTMLElement>('.main-shell > .content')
+    const page = root.closest<HTMLElement>('.main-shell > .content, .workspace-page-scroll > .content')
     const wideDatabases = new Map<HTMLElement, string>()
 
     function measureDatabases() {
@@ -150,7 +150,7 @@ export function MobileBlockTools({ editor, owner, ids, choose, reportError }: {
     }
     function autoScroll() {
       if (!hold?.active) return
-      const pane = root!.closest<HTMLElement>('.side-pane-scroll, .record-template-dialog, .record-preview-center, .main-shell')
+      const pane = root!.closest<HTMLElement>('.side-pane-scroll, .record-template-dialog, .record-preview-center, .app-shell[data-native-chrome] .workspace-page-scroll, .main-shell')
       const scroll = pane && pane.scrollHeight > pane.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(pane).overflowY)
         ? pane : document.scrollingElement
       const bounds = pane?.getBoundingClientRect()

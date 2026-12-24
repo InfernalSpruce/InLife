@@ -44,12 +44,12 @@
   .shared-check-target { width: 39px; min-height: 39px; }
   .shared-check-text { align-self: center; }
 
-  .main-shell > .content { --mobile-db-gutter: 8px; }
-  .main-shell > .content .embedded-database {
+  :is(.main-shell,.workspace-page-scroll) > .content { --mobile-db-gutter: 8px; }
+  :is(.main-shell,.workspace-page-scroll) > .content .embedded-database {
     width: var(--mobile-db-width, 100%);
     margin-inline-start: var(--mobile-db-start, 0px);
   }
-  .main-shell > .content > .database { margin-inline: -6px; }
+  :is(.main-shell,.workspace-page-scroll) > .content > .database { margin-inline: -6px; }
   .database-toolbar .table-actions { flex-wrap: nowrap; min-width: 0; margin-inline-start: 0; }
   .database-toolbar .database-search { min-width: 0; }
   .database-toolbar .template-menu-trigger { flex: 0 0 30px; min-width: 30px; min-height: 40px; padding-inline: 0; }

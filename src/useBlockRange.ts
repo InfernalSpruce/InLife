@@ -86,7 +86,7 @@ export function useBlockRange(editor: NoteEditor, owner: string, onMobilePaint?:
   useEffect(() => {
     const root = editor.domElement
     if (!root) return
-    const pane = root.closest('.side-pane-scroll, .record-template-dialog, .record-preview-center, .main-shell')
+    const pane = root.closest('.side-pane-scroll, .record-template-dialog, .record-preview-center, .app-shell[data-native-chrome] .workspace-page-scroll, .main-shell')
     if (!pane) return
     const controller = new AbortController()
     const options = { capture: true, signal: controller.signal }

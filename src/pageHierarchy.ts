@@ -24,3 +24,13 @@ export function hasPageParentCycle(pages: Iterable<{ id: string; parentId: strin
 export function hasRecordParentCycle(rows: Iterable<{ id: string; parentRowId?: string }>) {
   return hasPageParentCycle(Array.from(rows, row => ({ id: row.id, parentId: row.parentRowId ?? null })))
 }
+
+export function indexPageChildren<T extends { parentId: string | null }>(pages: readonly T[]) {
+  const groups = new Map<string | null, T[]>()
+  for (const page of pages) {
+    const siblings = groups.get(page.parentId)
+    if (siblings) siblings.push(page)
+    else groups.set(page.parentId, [page])
+  }
+  return groups
+}
