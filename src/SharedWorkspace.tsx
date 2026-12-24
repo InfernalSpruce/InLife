@@ -10,7 +10,7 @@ import { Download } from 'lucide-react'
 import type { PublishedDocument } from './sharedDocument'
 import { clearViewLink, linkedViewId } from './viewLinks'
 import { duplicateRecords } from './recordCopies'
-import { changeDatabaseField } from './relationCleanup'
+import { changeDatabaseField, deleteWorkspaceField } from './relationCleanup'
 import { pageBranch } from './publicationTree'
 import { usePageViews, readPagePreference, rememberPagePreference } from './pageViewState'
 
@@ -118,7 +118,7 @@ export function SharedWorkspace({ source, id, token, theme }: { source: Publishe
           }) : current.rows,
         }))
         return fieldId
-      }} deleteField={fieldId => updateDatabase(id, current => changeDatabaseField(current, fieldId))} removeOption={(fieldId, option) => updateDatabase(id, current => removeFieldOption(current, fieldId, option))}
+      }} deleteField={fieldId => change(current => deleteWorkspaceField(current, id, fieldId))} removeOption={(fieldId, option) => updateDatabase(id, current => removeFieldOption(current, fieldId, option))}
       optionActions={{
         change: (field, previous, name, color) => change(current => changeWorkspaceOption(current, id, field.id, previous, name, color)),
         remove: (field, option) => updateDatabase(id, current => removeFieldOption(current, field.id, option)),

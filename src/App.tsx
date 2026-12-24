@@ -53,7 +53,7 @@ import { clearViewLink, linkedViewId, carryDatabaseViews } from './viewLinks'
 import { emptyWorkspaceTrash, restorePages, visibleWorkspacePages } from './pageBranches'
 import { WorkspaceTrash } from './WorkspaceTrash'
 import { mergeBuildinWorkspace } from './buildinImport'
-import { applyRecordCellEdits, changeDatabaseField, mirrorRecordRelations } from './relationCleanup'
+import { applyRecordCellEdits, changeDatabaseField, deleteWorkspaceField, mirrorRecordRelations } from './relationCleanup'
 import { clearDriveAccess } from './googleDrive'
 import { pageViewScope, usePageScroll, usePageViews } from './pageViewState'
 
@@ -824,7 +824,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
           return source ? { ...item, fields, rows: item.rows.map(copyCell), templates: item.templates?.map(copyCell) } : { ...item, fields }
         })
         return idOfField
-      }} deleteField={idOfField => updateDatabase(id, item => changeDatabaseField(item, idOfField))}
+      }} deleteField={idOfField => change(workspace => deleteWorkspaceField(workspace, id, idOfField))}
       optionActions={optionActions(id)}
       removeOption={(fieldId, option) => updateDatabase(id, item => removeFieldOption(item, fieldId, option))}
       updateField={(idOfField, update) => updateDatabase(id, item => changeDatabaseField(item, idOfField, update))}

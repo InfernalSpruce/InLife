@@ -335,3 +335,32 @@ test('moving a dated record on a board preserves time, timezone and duration lik
   assert.equal(moveBoardValue(field, 'today', '', previous), '')
   assert.deepEqual(moveBoardValue({ id: 'labels', kind: 'multi-select' }, 'a', ['c'], ['a', 'b']), ['b', 'c'])
 })
+
+test('deleting a linked calculation field invalidates only rollup snapshots that depend on it', async () => {
+  const { deleteWorkspaceField } = await import(pathToFileURL(join(dir, 'relations.mjs')))
+  const cost = '12345678-1234-1234-1234-123456789abc'
+  const legacyCost = cost.replaceAll('-', '')
+  const target = { ...database('target', [{ id: 'target-row', cells: { [cost]: 12, extra: 5 } }]),
+    fields: [{ id: cost, kind: 'number' }, { id: 'extra', kind: 'number' }] }
+  const link = { id: 'link', kind: 'relation', targetDatabaseId: target.id }
+  const other = { ...link, id: 'other', targetDatabaseId: 'unrelated' }
+  const fields = [link, other,
+    { id: 'total', kind: 'rollup', importedRollup: true, relationId: link.id, rollupFieldId: legacyCost, rollupOperation: 'sum' },
+    { id: 'extraTotal', kind: 'rollup', importedRollup: true, relationId: link.id, rollupFieldId: 'extra', rollupOperation: 'sum' },
+    { id: 'otherTotal', kind: 'rollup', importedRollup: true, relationId: other.id, rollupFieldId: cost, rollupOperation: 'sum' },
+    { id: 'count', kind: 'rollup', importedRollup: true, relationId: link.id, rollupFieldId: cost, rollupOperation: 'count' }]
+  const cells = { link: ['p'], other: ['q'], total: 99, extraTotal: 7, otherTotal: 20, count: 3 }
+  const source = { ...database('source', [{ id: 'source-row', cells }]), fields, templates: [{ id: 'template', cells }] }
+  const untouched = database('untouched', [])
+  const input = { databases: [target, source, untouched] }
+  const remove = deleteWorkspaceField
+  assert.strictEqual(remove(input, target.id, 'missing').databases[1], source)
+  const updated = remove(input, target.id, cost)
+  assert.deepEqual(updated.databases[0].rows[0].cells, { extra: 5 })
+  const expected = { link: ['p'], other: ['q'], extraTotal: 7, otherTotal: 20, count: 3 }
+  assert.deepEqual(updated.databases[1].rows[0].cells, expected)
+  assert.deepEqual(updated.databases[1].templates[0].cells, expected)
+  assert.strictEqual(updated.databases[1].fields, fields)
+  assert.strictEqual(updated.databases[2], untouched)
+  assert.equal(cells.total, 99)
+})

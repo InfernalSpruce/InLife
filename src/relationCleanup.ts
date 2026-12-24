@@ -33,14 +33,39 @@ export function changeDatabaseField(database: Database, fieldId: string, update?
     for (const field of fields) if (field.kind === 'rollup' && field.importedRollup &&
       field.relationId && buildinPropertyKey(field.relationId) === source) invalid.add(field.id)
   }
-  if (!invalid.size) return { ...database, fields }
+  return clearCellKeys({ ...database, fields }, invalid)
+}
+
+function clearCellKeys(database: Database, invalid: Set<string>): Database {
+  if (!invalid.size) return database
   function clean<T extends { cells: Record<string, Cell> }>(item: T): T {
     if (![...invalid].some(id => Object.hasOwn(item.cells, id))) return item
     const cells = { ...item.cells }
     for (const id of invalid) delete cells[id]
     return { ...item, cells }
   }
-  return { ...database, fields, rows: database.rows.map(clean), templates: database.templates?.map(clean) }
+  const rows = database.rows.map(clean)
+  const templates = database.templates?.map(clean)
+  if (rows.every((row, i) => row === database.rows[i]) &&
+      (!templates || templates.every((template, i) => template === database.templates?.[i]))) return database
+  return { ...database, rows, templates }
+}
+
+export function deleteWorkspaceField<T extends Pick<Workspace, 'databases'>>(workspace: T, databaseId: string, fieldId: string): T {
+  const target = workspace.databases.find(database => database.id === databaseId)
+  if (!target?.fields.some(field => field.id === fieldId)) return workspace
+  const key = buildinPropertyKey(fieldId)
+  const databases = workspace.databases.map(database => {
+    const current = database === target ? changeDatabaseField(database, fieldId) : database
+    const relations = new Set(current.fields.flatMap(field =>
+      field.kind === 'relation' && field.targetDatabaseId === databaseId ? [buildinPropertyKey(field.id)] : []))
+    const invalid = new Set(current.fields.flatMap(field =>
+      field.kind === 'rollup' && field.importedRollup && field.rollupOperation !== 'count' &&
+      field.relationId && relations.has(buildinPropertyKey(field.relationId)) &&
+      field.rollupFieldId && buildinPropertyKey(field.rollupFieldId) === key ? [field.id] : []))
+    return clearCellKeys(current, invalid)
+  })
+  return { ...workspace, databases }
 }
 
 export function pruneDeletedRelations(database: Database, removed: ReadonlySet<string>): Database {
