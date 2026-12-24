@@ -41,6 +41,8 @@ try{
    assert.ok(await ev("!!document.querySelector('.new-field-popover:popover-open')"))
    await click('.new-field-popover:popover-open .field-name-icon')
    await anchored('.new-field-popover:popover-open .field-name-icon')
+   await ev("(()=>{document.querySelector('.anchored-icon-picker:popover-open').hidePopover(); document.querySelector('.new-field-popover:popover-open .field-name-icon').click()})()")
+   await anchored('.new-field-popover:popover-open .field-name-icon')
    await click('.anchored-icon-picker:popover-open .emoji-option')
    await until("!document.querySelector('.anchored-icon-picker:popover-open')")
    assert.ok(JSON.parse(await ev("document.querySelector('#icons').textContent"))[0])

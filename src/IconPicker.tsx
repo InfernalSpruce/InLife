@@ -125,11 +125,14 @@ export function IconPicker({ value, fallback, label, onChange, className, size, 
   const modal = <DismissibleDialog ref={dialog} className="cloud-dialog icon-dialog" aria-label={label} onClose={() => setOpen(false)}>{content}</DismissibleDialog>
   return <>
     <button ref={trigger} type="button" aria-expanded={anchored ? open : undefined} aria-haspopup="dialog" className={className ?? 'field-icon-button'} aria-label={label} title={label}
-      onClick={() => { setQuery(''); setTab('emoji'); setOpen(true) }}>
+      onClick={() => {
+        setQuery(''); setTab('emoji'); setOpen(true)
+        if (anchored && !popup.current?.matches(':popover-open')) popup.current?.showPopover({ source: trigger.current ?? undefined })
+      }}>
       <Icon size={size ?? (className ? 29 : 15)} aria-hidden="true" />
     </button>
     {anchored ? <div ref={popup} popover="auto" role="dialog" className="cloud-dialog icon-dialog anchored-icon-picker" aria-label={label}
-      onToggle={event => { if (!event.currentTarget.matches(':popover-open')) setOpen(false) }}>{open && content}</div>
+      onBeforeToggle={event => { if (event.newState === 'closed') setOpen(false) }}>{open && content}</div>
       : open && (portal ? createPortal(modal, document.body) : modal)}
   </>
 }
