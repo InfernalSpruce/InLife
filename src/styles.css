@@ -599,7 +599,8 @@ select > option.option-chip { display: block }
 .notes-editor .block-action svg:last-child:not(:first-child) { margin-inline-start: auto }
 .notes-editor .block-conversions { max-height: min(58dvh, 360px); overflow: auto }
 .inline-page-reference { white-space: normal }
-.inline-page-reference > span { display: inline-flex; align-items: center; vertical-align: middle; margin-inline-end: 3px; line-height: 1 }
+.inline-page-reference > span[contenteditable=false] { display: inline-flex; align-items: center; vertical-align: middle; margin-inline-end: 3px; line-height: 1 }
+.deleted-page-reference { color: var(--muted) }
 .inline-page-icon {
   display: inline-grid; place-items: center; width: 23px; height: 23px; border: 0; border-radius: 4px;
   padding: 0; color: var(--accent); background: transparent; vertical-align: middle

@@ -56,8 +56,14 @@ export function inlineRuns(content: unknown): Run[] {
   if (Array.isArray(content)) return content.flatMap(inlineRuns)
   if (!content || typeof content !== 'object') return []
   if ('text' in content && typeof content.text === 'string') {
-    const styles = 'styles' in content && content.styles as Partial<Run> | undefined
-    return [{ text: content.text, ...(styles || {}) }]
+    const run: Run = { text: content.text }
+    const styles = 'styles' in content && content.styles
+    if (styles && typeof styles === 'object') {
+      for (const key of ['bold', 'italic', 'underline', 'strike', 'code'] as const) {
+        if ((styles as Record<string, unknown>)[key] === true) run[key] = true
+      }
+    }
+    return [run]
   }
   if ('type' in content && content.type === 'listvaInlineEmoji' && 'props' in content) {
     const props = content.props as { emoji?: string } | undefined
@@ -65,9 +71,13 @@ export function inlineRuns(content: unknown): Run[] {
   }
   if ('content' in content) {
     const href = 'href' in content && typeof content.href === 'string' ? content.href : ''
-    const props = 'props' in content ? content.props as { pageId?: string } : undefined
-    return inlineRuns(content.content).map(run => ({ ...run, href: linkAddress(href) ?? run.href,
-      target: props?.pageId ?? (href.startsWith('#') ? href.slice(1) : run.target) }))
+    const props = 'type' in content && content.type === 'listvaPageLink' && 'props' in content
+      ? content.props as { pageId?: unknown; keepInline?: unknown } | undefined : undefined
+    const target = typeof props?.pageId === 'string' && props.pageId ? props.pageId : undefined
+    return inlineRuns(content.content).map(run => ({ ...run,
+      ...(props?.keepInline === true ? { bold: true, underline: true } : {}),
+      href: linkAddress(href) ?? run.href,
+      target: target ?? (href.startsWith('#') ? href.slice(1) : run.target) }))
   }
   return []
 }

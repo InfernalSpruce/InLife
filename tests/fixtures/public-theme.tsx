@@ -14,6 +14,7 @@ document.documentElement.dataset.theme = theme
 const root: Page = { id: 'public-root', parentId: null, title: 'Root', icon: '', databaseIds: [], blocks: [
   { id: 'link-text', type: 'paragraph', content: [{ type: 'link', href: 'https://example.test/', content: [{ type: 'text', text: 'External link', styles: {} }] }] },
   { id: 'private-ref', type: 'paragraph', content: [{ type:'listvaPageLink', props:{pageId:'private-target',keepInline:true}, content:[{type:'text',text:'PRIVATE_REFERENCE_TITLE',styles:{}}]}] },
+  { id: 'deleted-ref', type: 'paragraph', content: [{ type:'listvaPageLink', props:{pageId:'',keepInline:true}, content:[{type:'text',text:'PRIVATE_DELETED_TITLE',styles:{}}]}] },
   { id: 'link-card', type: 'listvaSubpage', props: { pageId: 'public-child', appearance: 'card', cardColor: 'blue' } },
 ] }
 const child: Page = { id: 'public-child', parentId: root.id, title: 'Public child', icon: '', databaseIds: [], blocks: [] }

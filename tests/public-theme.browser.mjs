@@ -26,6 +26,9 @@ try{
   assert.ok(ready, 'public editor loaded')
   assert.equal(await evaluate("document.querySelector('.shared-page').textContent.includes('PRIVATE_REFERENCE_TITLE')"),false)
   assert.equal(await evaluate("!!document.querySelector('.shared-page [href=\"#private-target\"]')"),false)
+  assert.equal(await evaluate("document.querySelector('.shared-page').textContent.includes('PRIVATE_DELETED_TITLE')"),false)
+  assert.equal(await evaluate("document.querySelector('#private .deleted-page-reference').textContent"),'PRIVATE_DELETED_TITLE')
+  assert.equal(await evaluate("!!document.querySelector('#private .deleted-page-reference a')"),false)
 
   const result=await evaluate(`(()=>{
     const get=sel=>getComputedStyle(document.querySelector(sel)).color

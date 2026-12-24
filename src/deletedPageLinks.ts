@@ -13,6 +13,9 @@ export function pruneDeletedPageLinks(blocks: NoteBlock[], removed: ReadonlyMap<
         : part.type === 'link' && typeof part.href === 'string' && part.href.startsWith('#') ? part.href.slice(1) : undefined
       if (!id || !removed.has(id) || !('content' in part)) return [part]
       changed = true
+      // Retain privately visible generated labels, but keep their reference provenance for public exports.
+      if (part.type === 'listvaPageLink' && part.props?.keepInline)
+        return [{ ...part, props: { ...part.props, pageId: '' } }]
       return typeof part.content === 'string' ? [part.content] : part.content ?? []
     })
     return changed ? next : parts

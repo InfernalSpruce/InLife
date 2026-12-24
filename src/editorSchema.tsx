@@ -292,6 +292,10 @@ const pageLink = createReactInlineContentSpec({
     const { getPage, updateIcon, pageHref, openPage } = useContext(PageBlocks)
     const page = getPage?.(inlineContent.props.pageId)
     const Icon = itemIcon(page?.icon)
+    if (!inlineContent.props.pageId) return <span className="inline-page-reference deleted-page-reference" title="Удалённая страница">
+      <span contentEditable={false}><FileText size={16} aria-hidden="true"/></span>
+      <span ref={contentRef}/>
+    </span>
     return <span className="inline-page-reference">
       <span contentEditable={false} onMouseDown={event => event.stopPropagation()}>
         {page?.icon && updateIcon ? <IconPicker value={page.icon} fallback="file" className="inline-page-icon" size={16}
@@ -308,8 +312,11 @@ const pageLink = createReactInlineContentSpec({
     </span>
   },
   toExternalHTML: ({ inlineContent, contentRef }) =>
-    <span data-listva-page={inlineContent.props.pageId} data-keep-inline={String(inlineContent.props.keepInline)}><a href={'#' + inlineContent.props.pageId} ref={contentRef} /></span>,
-  parse: element => element.dataset.listvaPage ? { pageId: element.dataset.listvaPage, keepInline: element.dataset.keepInline === 'true' } : undefined,
+    <span data-listva-page={inlineContent.props.pageId} data-keep-inline={String(inlineContent.props.keepInline)}>
+      {inlineContent.props.pageId ? <a href={'#' + inlineContent.props.pageId} ref={contentRef}/> : <span ref={contentRef}/>}
+    </span>,
+  parse: element => element.dataset.listvaPage || element.hasAttribute('data-listva-page') && element.dataset.keepInline === 'true'
+    ? { pageId: element.dataset.listvaPage ?? '', keepInline: element.dataset.keepInline === 'true' } : undefined,
 })
 
 const calloutBlock = createReactBlockSpec({

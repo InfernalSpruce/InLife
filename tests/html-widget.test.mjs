@@ -88,3 +88,18 @@ test('native MessagePort setup accepts the host and null WebView origin but reje
   const desktop = await readFile(new URL('../desktop/InLife.cs', import.meta.url), 'utf8')
   assert.ok(desktop.includes('source.AbsolutePath != "/" && source.AbsolutePath != "/index.html"'))
 })
+
+test('document export does not let arbitrary text style data overwrite text or inject links', async () => {
+  const { inlineRuns } = await bundleModule('./src/pageExport.ts')
+  const styled = {type:'text',text:'Original text',styles:{text:'Wrong text',href:'javascript:alert(1)',target:'private',bold:'yes',italic:true}}
+  assert.deepEqual(inlineRuns(styled),[{text:'Original text',italic:true}])
+  const safe = {type:'link',href:'https://example.test/',content:[{type:'text',text:'Link',styles:{bold:true,underline:true}}]}
+  const runs=inlineRuns(safe)
+  assert.equal(runs[0].text,'Link');assert.equal(runs[0].href,'https://example.test/')
+  assert.equal(runs[0].bold,true);assert.equal(runs[0].underline,true)
+  const ref = inlineRuns({type:'listvaPageLink',props:{pageId:'target',keepInline:true},content:'Page title'})[0]
+  assert.equal(ref.target,'target');assert.equal(ref.text,'Page title')
+  assert.equal(ref.bold,true);assert.equal(ref.underline,true)
+  const legacy = inlineRuns({type:'listvaPageLink',props:{pageId:'target'},content:'Custom label'})[0]
+  assert.equal(legacy.bold,undefined)
+})

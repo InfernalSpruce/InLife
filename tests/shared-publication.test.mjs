@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { rolldown } from 'rolldown'
+import { pruneDeletedPageLinks } from '../src/deletedPageLinks.ts'
 
 test('one failed public page does not block subsequent batches, but refresh still reports failure', async t => {
   const mock = {
@@ -165,4 +166,24 @@ test('a named inline reference to an unpublished page does not disclose its gene
     assert.equal(result.pages.some(page=>page.id==='visible'),children)
     if (children) assert.ok(result.pages[0].blocks[0].content.some(part=>part.type==='listvaPageLink'&&part.props.pageId==='visible'))
   }
+})
+
+test('deleting a named reference retains its private label without leaking it into the public document', async () => {
+  const part=(title,keepInline)=>({type:'listvaPageLink',props:{pageId:'private',keepInline},content:[{type:'text',text:title,styles:{bold:true}}]})
+  const blocks=[{type:'paragraph',content:[part('PRIVATE_REMOVED_TITLE',true),part('Custom public description',false)]}]
+  const result=pruneDeletedPageLinks(blocks,new Map([['private','PRIVATE_REMOVED_TITLE']]))
+  assert.equal(result[0].content[0].type,'listvaPageLink')
+  assert.equal(result[0].content[0].props.pageId,'')
+  assert.equal(result[0].content[0].content[0].text,'PRIVATE_REMOVED_TITLE')
+  assert.equal(result[0].content[1].text,'Custom public description')
+  const bundle=await rolldown({input:'./src/sharedDocument.ts',plugins:[{
+    name:'stub bookmark UI',resolveId:request=>request==='./WebBookmark'?'\\0bookmark-removed':null,
+    load:id=>id==='\\0bookmark-removed'?'export const bookmarkUrl = () => undefined, previewImage = () => undefined':null
+  }]})
+  const {output}=await bundle.generate({format:'es',codeSplitting:false});await bundle.close()
+  const {publishedDocument,defaultPresentation}=await import('data:text/javascript;base64,'+Buffer.from(output[0].code).toString('base64'))
+  const page={id:'root',title:'Root',parentId:null,blocks:result,databaseIds:[]}
+  const published=publishedDocument({schema:1,pages:[page],databases:[]},page.id,false,defaultPresentation,1)
+  assert.ok(!JSON.stringify(published).includes('PRIVATE_REMOVED_TITLE'))
+  assert.ok(JSON.stringify(published).includes('Custom public description'))
 })
