@@ -190,13 +190,74 @@ function repairDuplicateBlocks(page: Page, cloud: Page, device: Page, base: Page
   }
   const parents = placements(page.blocks)
   const duplicates = [...parents].filter(([, locations]) => locations.size > 1)
-  if (!duplicates.length) return page
   const cloudParents = placements(cloud.blocks), deviceParents = placements(device.blocks)
   const baseParents = base && placements(base.blocks)
   const single = (tree: typeof parents | undefined, id: string) => {
     const locations = tree?.get(id)
     return locations?.size === 1 ? locations.entries().next().value : undefined
   }
+  function identified(blocks: Block[]) {
+    const ids = new Set<string>()
+    function visit(items: Block[]): boolean {
+      return items.every(block => {
+        if (!block.id || ids.has(block.id)) return false
+        ids.add(block.id)
+        return visit(block.children ?? [])
+      })
+    }
+    return visit(blocks) ? ids : undefined
+  }
+  function finish(blocks: Block[]) {
+    const original = blocks === page.blocks ? page : { ...page, blocks }
+    const remoteIds = identified(cloud.blocks), localIds = identified(device.blocks)
+    if (!remoteIds || !localIds) return original
+    const expected = new Set([...remoteIds, ...localIds].filter(id => {
+      if (remoteIds.has(id) && localIds.has(id)) return true
+      const old = single(baseParents, id)
+      if (!old?.[1]) return true
+      const remaining = single(remoteIds.has(id) ? cloudParents : deviceParents, id)
+      // A deletion on one side wins over an unchanged block on the other.
+      return !!remaining?.[1] && (remaining[0] !== old[0] || !sameJson(remaining[1], old[1]))
+    }))
+    const actual = identified(blocks)
+    if (actual && actual.size === expected.size && [...expected].every(id => actual.has(id))) return original
+
+    // In a complex competing move, pruning one placement can orphan another.
+    // Rebuild only this conflicting page with stable cloud positions and merged block bodies.
+    function survivingParent(tree: typeof parents, id: string) {
+      let parent = single(tree, id)?.[0] ?? null
+      while (parent && !expected.has(parent)) parent = single(tree, parent)?.[0] ?? null
+      return parent
+    }
+    const positions = [...expected].map(id => ({ id, parentId: survivingParent(remoteIds.has(id) ? cloudParents : deviceParents, id) }))
+    const repaired = repairParentCycles(positions, [...remoteIds].filter(id => expected.has(id))
+      .map(id => ({ id, parentId: survivingParent(cloudParents, id) })))
+    const byId = new Map(repaired.map(node => [node.id, node.parentId]))
+    function group(ids: Iterable<string>) {
+      const result = new Map<string | null, string[]>()
+      for (const id of ids) {
+        if (!byId.has(id)) continue
+        const parent = byId.get(id)!
+        const members = result.get(parent) ?? []
+        members.push(id)
+        result.set(parent, members)
+      }
+      return result
+    }
+    const groups = group(expected), cloudOrder = group(remoteIds), deviceOrder = group(localIds)
+    const body = ({ children: _children, ...rest }: Block) => rest as Block
+    function rebuild(parent: string | null): Block[] {
+      const siblings = new Map((groups.get(parent) ?? []).map(id => [id, true]))
+      return anchorInsertions(cloudOrder.get(parent) ?? [], deviceOrder.get(parent) ?? [], siblings).map(id => {
+        const remote = single(cloudParents,id)?.[1], local = single(deviceParents,id)?.[1], old = single(baseParents,id)?.[1]
+        const chosen = old && remote && local ? mergeBlock(body(old), body(local), body(remote)) : body((remote ?? local)!)
+        const children = rebuild(id)
+        return children.length || (remote ?? local)?.children !== undefined ? { ...chosen, children } : chosen
+      })
+    }
+    return { ...page, blocks: rebuild(null) }
+  }
+  if (!duplicates.length) return finish(page.blocks)
   const preferred = new Map<string, { parent: string | null; content?: Block }>()
   for (const [id, locations] of duplicates) {
     const remote = single(cloudParents, id)
@@ -233,7 +294,7 @@ function repairDuplicateBlocks(page: Page, cloud: Page, device: Page, base: Page
       preferred.set(id, { parent: remote[0], content: local[1] })
     }
   }
-  if (!preferred.size) return page
+  if (!preferred.size) return finish(page.blocks)
   function prune(items: Block[], parent: string | null): Block[] {
     const kept = items.flatMap(block => {
       const keep = block.id ? preferred.get(block.id) : undefined
@@ -245,7 +306,7 @@ function repairDuplicateBlocks(page: Page, cloud: Page, device: Page, base: Page
     return kept.length === items.length && kept.every((block, i) => block === items[i]) ? items : kept
   }
   const blocks = prune(page.blocks, null)
-  return blocks === page.blocks ? page : { ...page, blocks }
+  return finish(blocks)
 }
 
 function repairMergedHierarchy(pages: Page[], before: Page[], local: Page[], remote: Page[]) {

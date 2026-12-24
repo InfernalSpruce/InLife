@@ -9,7 +9,7 @@ import { strToU8, zipSync } from 'fflate'
 
 const directory = await mkdtemp(join(tmpdir(), 'inlife-buildin-'))
 const bundle = await rolldown({
-  input: { direct: './src/buildinDirect.ts', archive: './src/buildinImport.ts' },
+  input: { direct: './src/buildinDirect.ts', archive: './src/buildinImport.ts', workspace: './src/workspaceBlocks.ts' },
   plugins: [{ name: 'ignore-css', resolveId: id => id.endsWith('.css') ? '\0empty-css' : null, load: id => id === '\0empty-css' ? 'export {}' : null }],
   platform: 'node',
   onLog(level, log, handler) { if (log.code !== 'MODULE_LEVEL_DIRECTIVE') handler(level, log) },
@@ -19,6 +19,7 @@ await bundle.close()
 globalThis.window = globalThis; globalThis.IntersectionObserver = class {}; globalThis.ResizeObserver = class {};
 const { connectBuildin, readBuildinSelection, buildinPageFromLink, directBuildinFileCount, saveDirectBuildinFiles } = await import(pathToFileURL(join(directory, 'direct.mjs')))
 const { buildinSpaceId, mergeBuildinWorkspace, readBuildinArchive } = await import(pathToFileURL(join(directory, 'archive.mjs')))
+const { prepareWorkspaceBlocks } = await import(pathToFileURL(join(directory, 'workspace.mjs')))
 test.after(() => rm(directory, { recursive: true, force: true }))
 
 const id = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0')
@@ -1644,3 +1645,26 @@ test('direct import paginates file properties and keeps the readable prefix if a
     assert.deepEqual(nativeCalls,blocked ? ['s3/synthetic/a.pdf'] : ['s3/synthetic/a.pdf','s3/synthetic/b.pdf']);
   }
 });
+
+test('imported duplicate block IDs are repaired deterministically without dropping text or colliding with existing IDs', () => {
+  const pageId = 'buildin-' + 'e'.repeat(64)
+  const blocks = [
+    {id:'repeated',type:'paragraph',content:'first',children:[{id:'repeated',type:'paragraph',content:'nested'}]},
+    {id:'repeated',type:'paragraph',content:'second'},
+    {id:'block-'+pageId+'-1',type:'paragraph',content:'reserved'},
+  ]
+  const page = {id:pageId,parentId:null,title:'Imported',blocks,databaseIds:[]}
+  const archive = {format:'listva-buildin-1',pages:[page],databases:[],attachments:[]}
+  const input = {schema:1,pages:[],databases:[]}
+  function collect(items,out=[]) { for(const item of items){out.push([item.id,item.content]);collect(item.children??[],out)}return out }
+  const first = mergeBuildinWorkspace(input,archive)
+  const output = collect(first.pages[0].blocks)
+  assert.deepEqual(output.map(entry=>entry[1]),['first','nested','second','reserved'])
+  assert.equal(new Set(output.map(entry=>entry[0])).size,4)
+  assert.equal(output[0][0],'repeated')
+  assert.equal(output[3][0],'block-'+pageId+'-1')
+  assert.deepEqual(mergeBuildinWorkspace(input,archive),first)
+  assert.strictEqual(prepareWorkspaceBlocks(first),first)
+  assert.deepEqual(collect(prepareWorkspaceBlocks({schema:1,pages:[page],databases:[]}).pages[0].blocks),output)
+  assert.strictEqual(mergeBuildinWorkspace(first,archive),first)
+})

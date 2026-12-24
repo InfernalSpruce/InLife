@@ -2,29 +2,31 @@ import { standaloneEmoji } from './emoji'
 import { HOME_ID, type Page, type Workspace } from './model'
 import { blockPlacements, editorSchema, type NoteBlock } from './editorSchema'
 
-export function identifyImportedBlocks(pageId: string, blocks: NoteBlock[]) {
+export function identifyImportedBlocks(pageId: string, blocks: NoteBlock[], includeMissing = true) {
   const used = new Set<string>()
   let missing = false
   function scan(items: NoteBlock[]) {
     for (const block of items) {
+      if (block.id ? used.has(block.id) : includeMissing) missing = true
       if (block.id) used.add(block.id)
-      else missing = true
       if (block.children?.length) scan(block.children)
     }
   }
   scan(blocks)
   if (!missing) return blocks
+  const assigned = new Set<string>()
   function identify(items: NoteBlock[], path: string): NoteBlock[] {
     let modified = false
     const next = items.map((block, index) => {
       const prefix = path + '-' + index
-      const children = block.children?.length ? identify(block.children, prefix) : block.children
       let id = block.id
-      if (!id) {
+      if (!id || assigned.has(id)) {
         id = prefix
         for (let suffix = 2; used.has(id); suffix++) id = prefix + '-' + suffix
         used.add(id)
       }
+      assigned.add(id)
+      const children = block.children?.length ? identify(block.children, prefix) : block.children
       if (id === block.id && children === block.children) return block
       modified = true
       return { ...block, id, children }
@@ -128,8 +130,9 @@ export function prepareWorkspacePage(page: Page, databaseIds: Set<string>, pages
     return changed || deduplicated.length !== next.length ? deduplicated : items
   }
   const normalized = visit(blocks)
-  modified ||= normalized !== blocks
-  blocks = imported && normalized !== blocks ? identifyImportedBlocks(page.id, normalized) : normalized
+  const normalizedChanged = normalized !== blocks
+  modified ||= normalizedChanged
+  blocks = normalized
   const existing = blockPlacements(blocks).databases
   const missing = page.databaseIds.filter(id => databaseIds.has(id) && !existing.has(id))
   if (missing.length) {
@@ -138,6 +141,11 @@ export function prepareWorkspacePage(page: Page, databaseIds: Set<string>, pages
       id: 'database-' + page.id + '-' + id,
       type: 'listvaDatabase' as const, props: { databaseId: id },
     }))]
+  }
+  if (imported) {
+    const identified = identifyImportedBlocks(page.id, blocks, normalizedChanged)
+    modified ||= identified !== blocks
+    blocks = identified
   }
   return modified ? { ...page, blocks, icon, cover } : page
 }

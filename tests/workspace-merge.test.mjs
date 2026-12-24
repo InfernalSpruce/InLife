@@ -497,3 +497,55 @@ test('all pairs of valid single-node moves in four-block trees retain each block
     }
   }
 })
+
+test('competing multi-block moves never silently discard surviving blocks', () => {
+  const ids = ['a','b','c','d','e'], choices = [null,...ids], forests = []
+  function valid(parents) {
+    for (const id of ids) {
+      const seen = new Set([id])
+      for (let parent = parents[id]; parent !== null; parent = parents[parent]) {
+        if (seen.has(parent)) return false
+        seen.add(parent)
+      }
+    }
+    return true
+  }
+  for (const a of choices) for (const b of choices) for (const c of choices) for (const d of choices) for (const e of choices) {
+    const parents={a,b,c,d,e}
+    if (valid(parents)) forests.push(parents)
+  }
+  const make = parents => {
+    const branch = parent => ids.filter(id=>parents[id]===parent).map(id=>({...block(id,id),children:branch(id)}))
+    return workspace(page('home',branch(null)))
+  }
+  let seed = 92101
+  const draw = () => forests[(seed=(Math.imul(seed,1664525)+1013904223)>>>0)%forests.length]
+  for (let n=0;n<15000;n++) {
+    const base=draw(),local=draw(),cloud=draw()
+    const result=mergeWorkspace(make(base),make(local),make(cloud))
+    const found=[]
+    const walk=list=>list.forEach(item=>{found.push(item.id);walk(item.children??[])})
+    walk(result.document.pages[0].blocks)
+    assert.deepEqual(found.sort(),ids,JSON.stringify({base,local,cloud}))
+  }
+})
+
+test('complex hierarchy recovery preserves concurrent text and new blocks without reviving an unchanged deletion', () => {
+  const make = (parents, texts = {}) => {
+    const branch = parent => Object.keys(parents).filter(id=>parents[id]===parent)
+      .map(id=>({...block(id,texts[id]??id),children:branch(id)}))
+    return workspace(page('home',branch(null)))
+  }
+  const base = make({a:null,b:null,c:'b',d:'b',e:null,f:'d'})
+  const local = make({a:null,b:'a',c:'d',d:'b',e:'c',f:'d',g:'c'}, {b:'Local B',g:'Local addition'})
+  const cloud = make({a:'c',b:'e',c:null,d:null,e:null}, {e:'Cloud E'})
+  const result = mergeWorkspace(base,local,cloud)
+  const found = new Map()
+  const visit = (blocks,parent=null) => blocks.forEach(item=>{assert.ok(!found.has(item.id));found.set(item.id,{text:item.content,parent});visit(item.children??[],item.id)})
+  visit(result.document.pages[0].blocks)
+  assert.deepEqual([...found.keys()].sort(),['a','b','c','d','e','g'])
+  assert.equal(found.get('b').text,'Local B')
+  assert.equal(found.get('e').text,'Cloud E')
+  assert.equal(found.get('g').text,'Local addition')
+  assert.equal(result.conflict,true)
+})
