@@ -26,8 +26,14 @@ if (normalized.blocks[0].type !== 'paragraph' || !Array.isArray(normalized.block
     normalized.blocks[0].content[0]?.type !== 'listvaPageLink') throw new Error('Named reference lost during workspace normalization')
 function Fixture(){
  const [page,setPage]=useState(initial)
+ const [destination,setDestination]=useState(target)
+ const [opened,setOpened]=useState('')
+
  return <main className="main-shell"><div style={{margin: '35px auto',width:'min(85vw, 430px)'}}>
- <Editor page={page as any} scope="local" theme="light" linkablePages={[target as any]} getPage={id=>id===target.id?target as any:undefined} onError={console.error} onChange={(blocks:any)=>setPage(old=>({...old,blocks}))}/>
+ <Editor page={page as any} scope="local" theme="light" linkablePages={[destination as any]} getPage={id=>id===destination.id?destination as any:undefined}
+ openPage={setOpened} onError={console.error} onChange={(blocks:any)=>setPage(old=>({...old,blocks}))}/>
+ <button id="rename-target" onClick={()=>setDestination({...destination,title:'Renamed target'})}>Rename test page</button>
+ <output id="opened-target">{opened}</output>
  </div></main>
 }
 createRoot(document.getElementById('root')!).render(<Fixture/>)

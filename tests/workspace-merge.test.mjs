@@ -413,3 +413,87 @@ test('queued drafts without a known ancestor merge only their separate pages and
   assert.equal(result.data.pages[0].blocks[0].content,'committed')
   assert.deepEqual(result.conflicts,[draft])
 })
+
+test('moving an unchanged nested section preserves concurrent child changes at the new location', () => {
+  const section = (id, children = []) => ({ ...block(id, id), children })
+  const original = section('group', [block('child', 'Original'), block('removed', 'To remove')])
+  const edited = section('group', [block('child', 'Edited'), block('added', 'New child')])
+  const home = (left, right) => workspace(page('home', [section('left', left), section('right', right)]))
+  const base = home([original], [])
+  const moved = home([], [original])
+  const editedInPlace = home([edited], [])
+  const expected = home([], [edited])
+  assert.deepEqual(mergeWorkspace(base, moved, editedInPlace).document, expected)
+  assert.deepEqual(mergeWorkspace(base, editedInPlace, moved).document, expected)
+})
+
+test('moving an unchanged parent and moving its child elsewhere both survive sync without duplicates', () => {
+  const section = (id, children = []) => ({ ...block(id, id), children })
+  const child = block('child', 'Original')
+  const original = section('group', [child])
+  const empty = section('group')
+  const home = (left, right, outside) => workspace(page('home', [section('left', left), section('right', right), section('outside', outside)]))
+  const base = home([original], [], [])
+  const moveParent = home([], [original], [])
+  const moveChild = home([empty], [], [child])
+  const expected = home([], [empty], [child])
+  assert.deepEqual(mergeWorkspace(base, moveParent, moveChild).document, expected)
+  assert.deepEqual(mergeWorkspace(base, moveChild, moveParent).document, expected)
+})
+
+test('opposing valid block moves do not delete both blocks by creating a parent cycle', () => {
+  const section = (id, children = []) => ({ ...block(id, id), children })
+  const before = workspace(page('home', [section('a'), section('b')]))
+  const device = workspace(page('home', [section('b', [section('a')])]))
+  const cloud = workspace(page('home', [section('a', [section('b')])]))
+  const result = mergeWorkspace(before, device, cloud)
+  assert.equal(result.conflict, true)
+  assert.deepEqual(result.document, cloud)
+})
+
+test('opposing moves of an edited section keep independent child edits at the chosen cloud position', () => {
+  const section = (id, children = []) => ({ ...block(id, id), children })
+  const original = section('group', [block('one', 'A'), block('two', 'B')])
+  const localEdited = section('group', [block('one', 'Local A'), block('two', 'B')])
+  const cloudEdited = section('group', [block('one', 'A'), block('two', 'Cloud B')])
+  const home = (origin, left, right) => workspace(page('home', [section('origin', origin), section('left', left), section('right', right)]))
+  const base = home([original], [], [])
+  const local = home([], [localEdited], [])
+  const cloud = home([], [], [cloudEdited])
+  const expected = home([], [], [section('group', [block('one', 'Local A'), block('two', 'Cloud B')])])
+  assert.deepEqual(mergeWorkspace(base, local, cloud).document, expected)
+})
+
+test('all pairs of valid single-node moves in four-block trees retain each block exactly once', () => {
+  const ids = ['a', 'b', 'c', 'd'], choices = [null, ...ids]
+  const forests = []
+  function valid(parents) {
+    for (const id of ids) {
+      const seen = new Set([id])
+      for (let parent = parents[id]; parent !== null; parent = parents[parent]) {
+        if (seen.has(parent)) return false
+        seen.add(parent)
+      }
+    }
+    return true
+  }
+  for (const a of choices) for (const b of choices) for (const c of choices) for (const d of choices) {
+    const parents = { a, b, c, d }
+    if (valid(parents)) forests.push(parents)
+  }
+  const make = parents => {
+    const branch = parent => ids.filter(id => parents[id] === parent)
+      .map(id => ({ ...block(id, id), children: branch(id) }))
+    return workspace(page('home', branch(null)))
+  }
+  for (const base of forests) {
+    const moves = forests.filter(parents => ids.filter(id => parents[id] !== base[id]).length === 1)
+    for (const local of moves) for (const cloud of moves) {
+      const result = mergeWorkspace(make(base), make(local), make(cloud))
+      const found = []
+      const walk = list => list.forEach(item => { found.push(item.id); walk(item.children ?? []) })
+      walk(result.document.pages[0].blocks)
+      assert.deepEqual(found.sort(), ids, JSON.stringify({ base, local, cloud }))
+    }
+  }
+})

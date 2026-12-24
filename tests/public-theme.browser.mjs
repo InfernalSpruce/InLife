@@ -24,6 +24,9 @@ try{
   let ready=false
   for(let i=0;i<100;i++){if(await evaluate("!!document.querySelector('.shared-page .bn-editor a[href=\"https://example.test/\"]')")){ready=true;break}await wait(100)}
   assert.ok(ready, 'public editor loaded')
+  assert.equal(await evaluate("document.querySelector('.shared-page').textContent.includes('PRIVATE_REFERENCE_TITLE')"),false)
+  assert.equal(await evaluate("!!document.querySelector('.shared-page [href=\"#private-target\"]')"),false)
+
   const result=await evaluate(`(()=>{
     const get=sel=>getComputedStyle(document.querySelector(sel)).color
     const color=sel=>getComputedStyle(document.querySelector(sel)).getPropertyValue('--accent-dark').trim()

@@ -134,3 +134,35 @@ test('restricted publication includes only selected branches, even with embedded
   const legacy = publishedDocument(input, root.id, true, defaultPresentation, 3)
   assert.ok(legacy.pages.some(item => item.id === 'new-after-publish'))
 })
+
+test('a named inline reference to an unpublished page does not disclose its generated title or icon', async () => {
+  const virtual = '\\0bookmark-reference-fixture'
+  const bundle = await rolldown({
+    input: './src/sharedDocument.ts',
+    plugins: [{
+      name: 'stub bookmark UI',
+      resolveId: request => request === './WebBookmark' ? virtual : null,
+      load: id => id === virtual ? 'export const bookmarkUrl = () => undefined, previewImage = () => undefined' : null,
+    }],
+  })
+  const { output } = await bundle.generate({ format: 'es', codeSplitting: false })
+  await bundle.close()
+  const { publishedDocument, defaultPresentation } = await import('data:text/javascript;base64,' + Buffer.from(output[0].code).toString('base64'))
+  const reference = (pageId, text, keepInline = true) => ({ type: 'listvaPageLink', props: {pageId, keepInline}, content: [{ type: 'text', text, styles: {} }] })
+  const root = { id: 'public', title: 'Source', parentId: null, databaseIds: [], blocks: [
+    { type: 'paragraph', content: [{type:'text',text:'See ',styles:{}}, reference('outside','PRIVATE_TITLE'), reference('child','HIDDEN_CHILD'), reference('visible','Visible page'), reference('outside','Custom public label',false)] },
+    { type: 'table', content: { type:'tableContent',rows:[{cells:[{type:'tableCell',content:[reference('outside','PRIVATE_TITLE')]}]}] } },
+  ] }
+  const input = { schema: 1, pages: [root,
+    {id:'outside',title:'PRIVATE_TITLE',icon:'PRIVATE_ICON',parentId:null,blocks:[],databaseIds:[]},
+    {id:'child',title:'HIDDEN_CHILD',icon:'SECRET_ICON',parentId:root.id,blocks:[],databaseIds:[]},
+    {id:'visible',title:'Visible page',parentId:root.id,blocks:[],databaseIds:[]}], databases: [] }
+  for (const [children, selected] of [[false,undefined],[true,['visible']]]) {
+    const result = publishedDocument(input, root.id, children, defaultPresentation, 3, selected)
+    const serialized = JSON.stringify(result)
+    for (const secret of ['PRIVATE_TITLE','PRIVATE_ICON','HIDDEN_CHILD','SECRET_ICON','"pageId":"outside"']) assert.ok(!serialized.includes(secret),secret)
+    assert.ok(serialized.includes('Custom public label'))
+    assert.equal(result.pages.some(page=>page.id==='visible'),children)
+    if (children) assert.ok(result.pages[0].blocks[0].content.some(part=>part.type==='listvaPageLink'&&part.props.pageId==='visible'))
+  }
+})

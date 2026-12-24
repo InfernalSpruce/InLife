@@ -170,7 +170,8 @@ function repairRemovedParents(pages: Page[], base: Page[], local: Page[], remote
   })
 }
 
-function repairDuplicateBlocks(page: Page, cloud: Page, device: Page, base?: Page) {
+function repairDuplicateBlocks(page: Page, cloud: Page, device: Page, base: Page | undefined,
+  mergeBlock: (before: Page['blocks'][number], local: Page['blocks'][number], remote: Page['blocks'][number]) => Page['blocks'][number]) {
   type Block = Page['blocks'][number]
   function placements(blocks: Block[]) {
     const parents = new Map<string, Map<string | null, Block | undefined>>()
@@ -198,12 +199,35 @@ function repairDuplicateBlocks(page: Page, cloud: Page, device: Page, base?: Pag
   }
   const preferred = new Map<string, { parent: string | null; content?: Block }>()
   for (const [id, locations] of duplicates) {
+    const remote = single(cloudParents, id)
+    if (remote && locations.has(remote[0])) preferred.set(id, { parent: remote[0] })
+  }
+  function safeParent(id: string, parent: string | null) {
+    const path = new Set([id])
+    while (parent !== null) {
+      if (path.has(parent)) return false
+      path.add(parent)
+      const chosen = preferred.get(parent)
+      const location = single(parents, parent)
+      if (!chosen && !location) return false
+      parent = chosen ? chosen.parent : location![0]
+    }
+    return true
+  }
+  function sameShape(a: Block, b: Block): boolean {
+    const left = a.children ?? [], right = b.children ?? []
+    return !!a.id && a.id === b.id && left.length === right.length && left.every((child, i) => sameShape(child, right[i]))
+  }
+  for (const [id, locations] of duplicates) {
     const remote = single(cloudParents, id), local = single(deviceParents, id), old = single(baseParents, id)
-    if (!remote || !locations.has(remote[0])) continue
-    preferred.set(id, { parent: remote[0] })
-    if (!old?.[1] || !local?.[1] || !remote[1] || !locations.has(local[0]) ||
-      [old[1], local[1], remote[1]].some(block => block.children?.length)) continue
-    if (remote[0] === old[0] && local[0] !== old[0] && sameJson(local[1], old[1])) {
+    if (!preferred.has(id) || !old?.[1] || !local?.[1] || !remote?.[1] || !locations.has(local[0])) continue
+    if (sameShape(old[1], local[1]) && sameShape(old[1], remote[1])) {
+      const parent = remote[0] === old[0] && local[0] !== old[0] && safeParent(id, local[0]) ? local[0] : remote[0]
+      preferred.set(id, { parent, content: mergeBlock(old[1], local[1], remote[1]) })
+      continue
+    }
+    // Prefer a complete independently moved subtree only if its new parent remains reachable.
+    if (remote[0] === old[0] && local[0] !== old[0] && sameJson(local[1], old[1]) && safeParent(id, local[0])) {
       preferred.set(id, { parent: local[0], content: remote[1] })
     } else if (local[0] === old[0] && remote[0] !== old[0] && sameJson(remote[1], old[1])) {
       preferred.set(id, { parent: remote[0], content: local[1] })
@@ -214,7 +238,7 @@ function repairDuplicateBlocks(page: Page, cloud: Page, device: Page, base?: Pag
     const kept = items.flatMap(block => {
       const keep = block.id ? preferred.get(block.id) : undefined
       if (keep && keep.parent !== parent) return []
-      if (keep?.content) return [keep.content]
+      if (keep?.content) block = keep.content
       const children = block.children?.length ? prune(block.children, block.id ?? null) : block.children
       return [children === block.children ? block : { ...block, children }]
     })
@@ -338,7 +362,8 @@ export function mergeWorkspace(base: Workspace | undefined, local: Workspace, re
     const basePages = new Map(base.pages.map(page => [page.id, page]))
     const blockRepaired = document.pages.map(page => {
       const cloud = cloudPages.get(page.id), device = devicePages.get(page.id)
-      return cloud && device && page.blocks !== cloud.blocks && page.blocks !== device.blocks ? repairDuplicateBlocks(page, cloud, device, basePages.get(page.id)) : page
+      return cloud && device && page.blocks !== cloud.blocks && page.blocks !== device.blocks ? repairDuplicateBlocks(page, cloud, device, basePages.get(page.id),
+        (before, left, right) => merge(before, left, right) as Page['blocks'][number]) : page
     })
     const pages = repairMergedHierarchy(blockRepaired.some((page, i) => page !== document.pages[i]) ? blockRepaired : document.pages,
       base.pages, local.pages, remote.pages)

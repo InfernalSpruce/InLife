@@ -75,7 +75,7 @@ const probeHtml = (base, marker = 'initial') => '<style>body{margin:0}button{pos
   '<script>' +
   'const denied=f=>{try{f();return false}catch{return true}};const url=' + JSON.stringify(base) + ';' +
   'top.postMessage({probe:"widget",action:' + JSON.stringify(marker) + ',opaque:self.origin==="null",parentBlocked:denied(()=>parent.document.body),topBlocked:denied(()=>top.secret),storageBlocked:denied(()=>localStorage.length),cookieBlocked:denied(()=>document.cookie),topNavigationBlocked:denied(()=>top.location.href=url+"/leak-top")},"*");' +
-  'fetch(url+"/leak-fetch").catch(()=>{});const img=new Image();img.src=url+"/leak-image";document.body.append(img);const s=document.createElement("script");s.src=url+"/leak-script";document.body.append(s);' +
+  'fetch(url+"/leak-fetch").catch(()=>{});const img=new Image();img.src=url+"/leak-image";document.body.append(img);const s=document.createElement("script");s.src=url+"/leak-script";document.body.append(s);const f=document.createElement("form");f.action=url+"/leak-form";document.body.append(f);f.submit();const nav=document.createElement("button");nav.style.left="140px";nav.textContent="Navigate";nav.onclick=()=>{top.postMessage({probe:"widget",action:"navigate"},"*");location.href=url+"/leak-navigation"};document.body.append(nav);' +
   '</script>'
 try {
   for (const endpoint of ['/production', '/offline']) {
@@ -88,8 +88,10 @@ try {
     const rect = await evaluate('document.querySelector("#wrapper").getBoundingClientRect().toJSON()')
     await click(rect.x + 25, rect.y + 20)
     await until("window.results.some(item=>item.action==='click')", 'interactive click inside isolated widget')
-    await wait(150)
-    assert.deepEqual(requests, [], 'CSP must block network resources')
+    await click(rect.x + 180, rect.y + 20)
+    await until("window.results.some(item=>item.action==='navigate')", 'widget attempts self-navigation')
+    await wait(250)
+    assert.deepEqual(requests, [], 'CSP must block network resources and navigation')
     console.log('PASS', endpoint, 'inline HTML/CSS/JS and button interaction; origin, resources and top navigation isolated')
   }
   await call('Page.navigate', { url: 'http://127.0.0.1:' + vitePort + '/tests/fixtures/html-widget.html' })
@@ -115,13 +117,11 @@ try {
   await evaluate("document.querySelector('.html-widget-dialog textarea').focus()")
   await call('Input.insertText', { text: source })
   const beforeSave=await evaluate("({value:document.querySelector('.html-widget-dialog textarea')?.value, active:document.activeElement?.tagName, disabled:document.querySelector('.html-widget-dialog button[type=submit]')?.disabled, rect:document.querySelector('.html-widget-dialog button[type=submit]')?.getBoundingClientRect().toJSON(), viewport:{w:innerWidth,h:innerHeight}})")
-  console.log('source before save', {length:beforeSave.value?.length,active:beforeSave.active,disabled:beforeSave.disabled,rect:beforeSave.rect,viewport:beforeSave.viewport})
   assert.equal(beforeSave.value,source)
   assert.equal(beforeSave.disabled,false)
   await evaluate("document.querySelector('.html-widget-dialog button[type=submit]').scrollIntoView({block:'center'})")
   await clickWhere("document.querySelector('.html-widget-dialog button[type=submit]')?.getBoundingClientRect().toJSON()", 'save HTML')
   await wait(300)
-  console.log('after save', await evaluate("({blocks:window.widgetBlocks?.map(b=>({id:b.id,type:b.type,code:b.props?.html?.length})),open:!!document.querySelector('.html-widget-dialog[open]'),frames:document.querySelectorAll('.html-widget-preview').length,results:window.results})"))
   await until("window.results.some(item=>item.action==='created')", 'manual creation runs widget immediately')
   const saved = await evaluate("window.widgetBlocks.find(block=>block.type==='listvaHtmlWidget' && block.id!=='stored')")
   assert.equal(saved.props.html, source)
@@ -134,7 +134,17 @@ try {
   assert.equal(await evaluate("document.querySelector('.html-widget-dialog textarea').value"), source)
   await clickWhere("document.querySelector('.html-widget-dialog button[type=button][aria-label=Закрыть]')?.getBoundingClientRect().toJSON()", 'close editor')
   assert.equal(await evaluate("document.querySelectorAll('.html-widget-preview').length"), 1, 'cancel leaves widget active')
-  console.log('PASS editor: slash insert, source persistence, immediate preview, edit, stop and opt-in for stored widgets')
+  await evaluate('window.changeWidget(' + JSON.stringify(saved.id) + ',"<button>Remote change</button>")')
+  await until("!document.querySelector('.html-widget-preview')", 'changed synchronized source stops')
+  await evaluate('window.changeWidget(' + JSON.stringify(saved.id) + ',' + JSON.stringify(source) + ')')
+  await wait(150)
+  assert.equal(await evaluate("document.querySelectorAll('.html-widget-preview').length"),0,'restored source still needs explicit launch')
+  const roundTrip = await evaluate('window.widgetRoundTrip(' + JSON.stringify(source) + ')')
+  assert.equal(roundTrip.activeScript, false, 'clipboard HTML keeps source as escaped text')
+  assert.equal(roundTrip.parsed[0].type, 'listvaHtmlWidget')
+  assert.equal(roundTrip.parsed[0].props.html, source)
+  assert.equal(roundTrip.parsed[0].props.height,440)
+  console.log('PASS editor: slash insert, source persistence, immediate preview, edit, stop, opt-in and clipboard roundtrip')
 } finally {
   socket.close()
   server.closeAllConnections()

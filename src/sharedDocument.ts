@@ -10,7 +10,7 @@ import { computedKinds, decodeFile, fieldDisplayValue, recordFieldValue } from '
 import { visibleWorkspacePages } from './pageBranches'
 import { pageBranch } from './publicationTree'
 
-export const SHARE_VISIBILITY_VERSION = 6
+export const SHARE_VISIBILITY_VERSION = 7
 
 export type Presentation = { outline: boolean; path: boolean; download: boolean; tree?: boolean }
 export const defaultPresentation: Presentation = { outline: false, path: true, download: false, tree: false }
@@ -153,7 +153,8 @@ export function publishedDocument(workspace: Workspace, root: string, includeChi
     return content.flatMap<Inline[number]>(part => {
       if (typeof part !== 'object' || part === null) return [part]
       if (part.type === 'listvaPageLink' && part.props?.pageId && excluded.has(part.props.pageId)) return []
-      if (part.type === 'listvaPageLink' && (!part.props?.pageId || !publicIds.has(part.props.pageId))) return part.content ?? []
+      if (part.type === 'listvaPageLink' && (!part.props?.pageId || !publicIds.has(part.props.pageId)))
+        return part.props?.keepInline ? [] : part.content ?? []
       if (part.type === 'link') {
         if (privateExternalUrl(part.href)) return [{ type: 'text', text: 'Внешняя ссылка с ограниченным доступом', styles: {} }]
         if (part.href.startsWith('#') && excluded.has(part.href.slice(1))) return []
