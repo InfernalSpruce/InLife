@@ -528,6 +528,31 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE, background = f
     return current.current?.dirty ? 'device' : 'saved'
   }
 
+  async function repairImportArtifacts(expected: Workspace, updated: Workspace) {
+    // Use the ordinary durable save and revision-based sync path, never replace a remote document directly.
+    if (await settle() !== 'saved') throw new Error('В пространстве есть несохранённые правки. Сначала завершите синхронизацию.')
+    if (!local) {
+      await sync(true)
+      if (!current.current || current.current.dirty) throw new Error('Сначала завершите синхронизацию.')
+      const remote = await readCloudSpace(spaceId)
+      if (!remote || remote.revision !== current.current.revision || !sameJson(remote.document, expected)) {
+        throw new Error('Облачная версия изменилась. Повторите поиск после синхронизации.')
+      }
+      const cached = await readLocal<CachedWorkspace>(STORE, key)
+      if (cached?.dirty) throw new Error('Есть несохранённая копия пространства. Повторите поиск после синхронизации.')
+    }
+    const before = current.current
+    if (!active.current || !before || before.dirty || !sameJson(before.data, expected)) throw new Error('Данные изменились. Повторите поиск.')
+    change(() => updated)
+    const result = await settle()
+    if (result !== 'saved') throw new Error('Очистка пока не синхронизирована. Резервная копия сохранена на устройстве.')
+    const actual = current.current?.data
+    const changed = updated.pages.filter((page, index) => page !== expected.pages[index])
+    if (!actual || changed.some(page => !sameJson(actual.pages.find(item => item.id === page.id), page))) {
+      throw new Error('Есть параллельные изменения страниц. Проверьте результат повторным поиском. Резервная копия сохранена.')
+    }
+  }
+
   async function retry(deviceOnly = false) {
     const snapshot = current.current
     if (!snapshot) return initialize()
@@ -587,5 +612,5 @@ export function useWorkspace(scope: string, spaceId = MAIN_SPACE, background = f
   }, [recoveryKey])
 
   return { data: snapshot?.data, change, status, error, recovered, dismissRecovery: () => setRecovered(undefined),
-    readRecovery, settle, retry, getPageHistory, applyPageHistory, currentWorkspace: () => current.current?.data }
+    readRecovery, settle, retry, getPageHistory, applyPageHistory, repairImportArtifacts, currentWorkspace: () => current.current?.data }
 }

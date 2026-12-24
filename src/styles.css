@@ -2926,3 +2926,19 @@ html:has(.app-shell[data-native-chrome]), body:has(.app-shell[data-native-chrome
   .view-dashboard { grid-template-columns: minmax(0,1fr); }
   .view-dashboard .dashboard-summary { grid-column: auto; }
 }
+
+.import-artifact-results { display: grid; gap: 8px; }
+.import-artifact-space { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; }
+.import-artifact-space strong { overflow-wrap: anywhere; font-weight: 500; }
+.import-artifact-space span { font-size: 12px; color: var(--muted); justify-self: end; }
+.import-artifact-space button { grid-column: 2; justify-self: end; }
+.import-artifact-list { display: grid; gap: 8px; max-height: 220px; overflow: auto; margin: 0; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
+.import-artifact-list legend { font-size: 12px; }
+.cloud-dialog .import-artifact-list label { display: flex; align-items: start; gap: 8px; margin: 0; }
+.cloud-dialog .import-artifact-list input[type=checkbox] { width: 16px; height: 16px; flex: 0 0 16px; padding: 0; accent-color: var(--accent); }
+.import-artifact-list label span { min-width: 0; overflow-wrap: anywhere; }
+.import-artifact-list label small { display: block; color: var(--muted); }
+.import-artifact-space details { grid-column: 1 / -1; min-width: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.import-artifact-space ul { margin: 5px 0; padding-left: 20px; }
+.import-artifact-backups { margin-top: 12px; font-size: 13px; }
+.import-artifact-backups button { display: flex; margin-top: 6px; }

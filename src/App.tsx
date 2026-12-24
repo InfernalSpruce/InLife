@@ -46,6 +46,7 @@ import { cloud, isCopyScope, isLocalScope, readPendingSyncSpaces } from './stora
 import { useWorkspace } from './useWorkspace'
 import { searchBreadcrumb, searchWorkspace, type SearchHit, type SearchMode } from './workspaceSearch'
 import { BuildinImport } from './BuildinImportPanel'
+import { ImportArtifactsDialog } from './ImportArtifactsDialog'
 import { MAIN_SPACE, spaceFromUrl, spaceUrl, workspaceKey } from './spaces'
 import type { OptionActions } from './CellPickers'
 import { SharePageButton, SharedPageView } from './PageShare'
@@ -313,7 +314,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
   restoringSession: boolean; scope: string; spaceId: string; switchSpace: (id: string) => void; pendingCount: number; session: Session | null; theme: 'light' | 'dark'; toggleTheme: () => void
 }) {
   const copy = isCopyScope(scope)
-  const { data, change, status, error, recovered, dismissRecovery, readRecovery, retry, settle, getPageHistory, applyPageHistory, currentWorkspace } = useWorkspace(scope, spaceId)
+  const { data, change, status, error, recovered, dismissRecovery, readRecovery, retry, settle, getPageHistory, applyPageHistory, repairImportArtifacts, currentWorkspace } = useWorkspace(scope, spaceId)
   const [importBusy, setImportBusy] = useState(false)
   const updates = useAppUpdates(async () => !importBusy && (await settle()) !== 'failed')
   const lastPageKey = 'listva:last-page:' + workspaceKey(scope, spaceId)
@@ -437,6 +438,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
   const [importOpen, setImportOpen] = useState(false)
   const [notesImportOpen, setNotesImportOpen] = useState(false)
   const [backupOpen, setBackupOpen] = useState(false)
+  const [artifactOpen, setArtifactOpen] = useState(false)
   const [pageHistory, setPageHistory] = useState<{ pageId: string; versions: PageHistoryEntry[] }>()
   const [exportOpen, setExportOpen] = useState(false)
   const [exportSelection, setExportSelection] = useState<{ page: Page; blocks: Page['blocks'] }>()
@@ -1155,6 +1157,9 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
         {!copy && <button type="button" className="view-menu-item" onClick={() => {
           document.getElementById('workspace-settings')?.hidePopover(); setImportOpen(true)
         }}><Upload size={16} /> Импорт Buildin</button>}
+        {!copy && <button type="button" className="view-menu-item" disabled={!data || switching || importBusy} onClick={() => {
+          document.getElementById('workspace-settings')?.hidePopover(); setArtifactOpen(true)
+        }}><Search size={16}/> Очистить следы импорта</button>}
         </div>
         {hasChatGPT() && <div className="settings-section">
           <button type="button" className="view-menu-item" onClick={() => {
@@ -1382,6 +1387,9 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
         return skipped.length ? current : restored
       }))} />}
     {aiSettings && <ChatGPTSettings close={()=>setAiSettings(false)}/>}
+    {artifactOpen && <ImportArtifactsDialog scope={scope} spaceId={spaceId} current={currentWorkspace} repair={repairImportArtifacts}
+      download={downloadJson} close={() => setArtifactOpen(false)} openSpace={id => {setArtifactOpen(false); void goToSpace(id)}}/>}
+
     {backupOpen && data && <BackupDialog scope={scope} spaceId={spaceId} currentWorkspace={currentWorkspace} close={() => setBackupOpen(false)}
       readRecovery={readRecovery} settle={async () => (await settle(true)) !== 'failed'} />}
     {notesImportOpen && <NotesImportDialog scope={scope} close={() => setNotesImportOpen(false)}
