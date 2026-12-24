@@ -18,6 +18,31 @@ function clearRollupSnapshots(fields: Field[], cells: Record<string, Cell | unde
       field.relationId && changedSourceIds.has(buildinPropertyKey(field.relationId))) delete cells[field.id]
 }
 
+export function changeDatabaseField(database: Database, fieldId: string, update?: (field: Field) => Field): Database {
+  const previous = database.fields.find(field => field.id === fieldId)
+  if (!previous) return database
+  const next = update?.(previous)
+  if (next === previous) return database
+  const fields = next ? database.fields.map(field => field.id === fieldId ? next : field)
+    : database.fields.filter(field => field.id !== fieldId)
+  const invalid = new Set<string>()
+  if (!next) invalid.add(fieldId)
+  if (previous.kind === 'relation' && (next?.kind !== 'relation' || next.targetDatabaseId !== previous.targetDatabaseId)) {
+    invalid.add(partialBuildinRelationKey(fieldId))
+    const source = buildinPropertyKey(fieldId)
+    for (const field of fields) if (field.kind === 'rollup' && field.importedRollup &&
+      field.relationId && buildinPropertyKey(field.relationId) === source) invalid.add(field.id)
+  }
+  if (!invalid.size) return { ...database, fields }
+  function clean<T extends { cells: Record<string, Cell> }>(item: T): T {
+    if (![...invalid].some(id => Object.hasOwn(item.cells, id))) return item
+    const cells = { ...item.cells }
+    for (const id of invalid) delete cells[id]
+    return { ...item, cells }
+  }
+  return { ...database, fields, rows: database.rows.map(clean), templates: database.templates?.map(clean) }
+}
+
 export function pruneDeletedRelations(database: Database, removed: ReadonlySet<string>): Database {
   if (!removed.size) return database
   const relations = database.fields.filter(field => field.kind === 'relation')

@@ -10,6 +10,7 @@ import { Download } from 'lucide-react'
 import type { PublishedDocument } from './sharedDocument'
 import { clearViewLink, linkedViewId } from './viewLinks'
 import { duplicateRecords } from './recordCopies'
+import { changeDatabaseField } from './relationCleanup'
 import { pageBranch } from './publicationTree'
 import { usePageViews, readPagePreference, rememberPagePreference } from './pageViewState'
 
@@ -117,14 +118,7 @@ export function SharedWorkspace({ source, id, token, theme }: { source: Publishe
           }) : current.rows,
         }))
         return fieldId
-      }} deleteField={fieldId => updateDatabase(id, current => ({
-        ...current, fields: current.fields.filter(field => field.id !== fieldId),
-        rows: current.rows.map(item => {
-          const cells = { ...item.cells }
-          delete cells[fieldId]
-          return { ...item, cells }
-        }),
-      }))} removeOption={(fieldId, option) => updateDatabase(id, current => removeFieldOption(current, fieldId, option))}
+      }} deleteField={fieldId => updateDatabase(id, current => changeDatabaseField(current, fieldId))} removeOption={(fieldId, option) => updateDatabase(id, current => removeFieldOption(current, fieldId, option))}
       optionActions={{
         change: (field, previous, name, color) => change(current => changeWorkspaceOption(current, id, field.id, previous, name, color)),
         remove: (field, option) => updateDatabase(id, current => removeFieldOption(current, field.id, option)),
@@ -141,9 +135,7 @@ export function SharedWorkspace({ source, id, token, theme }: { source: Publishe
           }),
         })),
       }}
-      updateField={(idOfField, update) => updateDatabase(id, current => ({
-        ...current, fields: current.fields.map(field => field.id === idOfField ? update(field) : field),
-      }))} updateCell={(row, field, value) => setCells(row.id, { [field.id]: value })}
+      updateField={(idOfField, update) => updateDatabase(id, current => changeDatabaseField(current, idOfField, update))} updateCell={(row, field, value) => setCells(row.id, { [field.id]: value })}
       moveRow={(row, cells) => setCells(row.id, cells)} />
   }
 

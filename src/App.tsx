@@ -53,7 +53,7 @@ import { clearViewLink, linkedViewId, carryDatabaseViews } from './viewLinks'
 import { emptyWorkspaceTrash, restorePages, visibleWorkspacePages } from './pageBranches'
 import { WorkspaceTrash } from './WorkspaceTrash'
 import { mergeBuildinWorkspace } from './buildinImport'
-import { applyRecordCellEdits, mirrorRecordRelations } from './relationCleanup'
+import { applyRecordCellEdits, changeDatabaseField, mirrorRecordRelations } from './relationCleanup'
 import { clearDriveAccess } from './googleDrive'
 import { pageViewScope, usePageScroll, usePageViews } from './pageViewState'
 
@@ -824,21 +824,10 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
           return source ? { ...item, fields, rows: item.rows.map(copyCell), templates: item.templates?.map(copyCell) } : { ...item, fields }
         })
         return idOfField
-      }} deleteField={idOfField => updateDatabase(id, item => {
-        const removeCell = <T extends { cells: Record<string, Cell> }>(row: T): T => {
-          if (!(idOfField in row.cells)) return row
-          const cells = { ...row.cells }
-          delete cells[idOfField]
-          return { ...row, cells }
-        }
-        return { ...item, fields: item.fields.filter(field => field.id !== idOfField), rows: item.rows.map(removeCell),
-          templates: item.templates?.map(removeCell) }
-      })}
+      }} deleteField={idOfField => updateDatabase(id, item => changeDatabaseField(item, idOfField))}
       optionActions={optionActions(id)}
       removeOption={(fieldId, option) => updateDatabase(id, item => removeFieldOption(item, fieldId, option))}
-      updateField={(idOfField, update) => updateDatabase(id, item => ({
-        ...item, fields: item.fields.map(field => field.id === idOfField ? update(field) : field),
-      }))}
+      updateField={(idOfField, update) => updateDatabase(id, item => changeDatabaseField(item, idOfField, update))}
       updateCell={(row, field, value) => setCell(id, row.id, field.id, value)}
       moveRow={(row, cells) => setCells(id, row.id, cells)}
       commitBatch={exportMode ? undefined : (batch: RecordBatch, undo = false) => {

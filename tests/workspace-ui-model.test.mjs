@@ -288,3 +288,23 @@ test('moving an original database to a new host retains edit access to original 
   assert.strictEqual(carryDatabaseViews(source, source, destination, after, true),after)
   assert.strictEqual(carryDatabaseViews(source, source, destination, after, false),after)
 })
+
+
+test('removing or retargeting a relation clears only its obsolete import snapshots', async () => {
+  const { changeDatabaseField } = await import(pathToFileURL(join(dir, 'relations.mjs')))
+  const link = { id: 'link', kind: 'relation', targetDatabaseId: 'target' }
+  const fields = [link, { id: 'total', kind: 'rollup', importedRollup: true, relationId: 'link' },
+    { id: 'anotherTotal', kind: 'rollup', importedRollup: true, relationId: 'other' }]
+  const cell = { link: ['a'], '!buildin-partial:link': '["a"]', total: 15, anotherTotal: 7 }
+  const db = { id: 'db', fields, rows: [{ id: 'row', cells: cell }], templates: [{ id: 'template', cells: cell }] }
+  for (const edit of [field => ({ ...field, targetDatabaseId: 'new' }), field => ({ ...field, kind: 'text' })]) {
+    const changed = changeDatabaseField(db, 'link', edit)
+    for (const entry of [...changed.rows, ...changed.templates]) assert.deepEqual(entry.cells, { link: ['a'], anotherTotal: 7 })
+  }
+  const removed = changeDatabaseField(db, 'link')
+  for (const entry of [...removed.rows, ...removed.templates]) assert.deepEqual(entry.cells, { anotherTotal: 7 })
+  const renamed = changeDatabaseField(db, 'link', field => ({ ...field, name: 'New name' }))
+  assert.strictEqual(renamed.rows, db.rows)
+  assert.strictEqual(renamed.templates, db.templates)
+  assert.equal(cell.total, 15)
+})
