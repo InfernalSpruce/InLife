@@ -53,7 +53,7 @@ export function ViewSettings({ view, fields, candidates, resolvedDisplayId, upda
     { id: 'fields', name: 'Поля', icon: Eye, count: 0 },
     { id: 'filter', name: 'Фильтр', icon: ListFilter, count: filterCount },
     { id: 'sort', name: 'Сортировка', icon: ArrowDownWideNarrow, count: sortCount },
-    ...(layout === 'table' ? [{ id: 'group', name: 'Группы', icon: Columns3, count: 0 }] as const : []),
+    ...(['table','timeline'].includes(layout) ? [{ id: 'group', name: 'Группы', icon: Columns3, count: 0 }] as const : []),
     ...(layout === 'board' ? [
       { id: 'group', name: 'Группы', icon: Columns3, count: 0 },
       { id: 'subitems', name: 'Подпункты', icon: ListTree, count: 0 },
@@ -93,7 +93,7 @@ export function ViewSettings({ view, fields, candidates, resolvedDisplayId, upda
         })}>{Object.entries(layouts).map(([id, option]) => <option value={id} key={id}>{option.name}</option>)}</SettingsSelect></label>
         <label className="view-check"><input type="checkbox" role="switch" checked={view.showSourceTitle !== false}
           onChange={event => update({ showSourceTitle: event.target.checked })} /> Название базы данных</label>
-        {['table', 'board', 'gallery'].includes(layout) && <label className="view-check"><input type="checkbox" role="switch"
+        {['table', 'board', 'gallery', 'list', 'feed'].includes(layout) && <label className="view-check"><input type="checkbox" role="switch"
           checked={layout === 'table' ? !!view.wrapContent : view.wrapContent !== false}
           onChange={event => update({ wrapContent: event.target.checked })} /> Автовысота строк</label>}
         {layout === 'table' && <>
@@ -113,12 +113,12 @@ export function ViewSettings({ view, fields, candidates, resolvedDisplayId, upda
             <option value="scroll">Прокрутка</option><option value="button">Кнопка «Показать ещё»</option>
           </SettingsSelect>
         </label>}
-        {layout !== 'form' && layout !== 'chart' && <label className="settings-line">Открывать страницы
+        {!['form', 'chart', 'dashboard'].includes(layout) && <label className="settings-line">Открывать страницы
           <SettingsSelect value={view.openMode ?? 'page'} onChange={event => update({ openMode: event.target.value as TableView['openMode'] })}>
             <option value="page">На всю страницу</option><option value="side">Справа</option><option value="center">По центру</option>
           </SettingsSelect>
         </label>}
-        {['table', 'board', 'calendar', 'list', 'gallery', 'feed'].includes(layout) && <label className="view-check">
+        {['table', 'board', 'calendar', 'list', 'gallery', 'feed', 'timeline'].includes(layout) && <label className="view-check">
           <input type="checkbox" role="switch" checked={view.showIcons !== false}
             onChange={event => update({ showIcons: event.target.checked })} /> Иконки страниц</label>}
       </section>
@@ -146,9 +146,15 @@ export function ViewSettings({ view, fields, candidates, resolvedDisplayId, upda
         <label className="view-check"><input type="checkbox" role="switch" checked={!!view.showPropertyNames}
           onChange={event => update({ showPropertyNames: event.target.checked })} /> Имена свойств</label>
       </section>}
+      {['list', 'feed'].includes(layout) && <label className="view-check"><input type="checkbox" role="switch" checked={view.showPropertyNames ?? layout === 'feed'}
+          onChange={event => update({ showPropertyNames: event.target.checked })} /> Имена свойств</label>}
       {layout !== 'board' && (candidates.length > 0 || ['calendar', 'timeline', 'chart'].includes(layout)) &&
         <section className="view-display-settings" aria-label="Поля и отображение">
-          <h3>Данные представления</h3>
+          <h3>{layout === 'timeline' ? 'Временная шкала' : 'Данные представления'}</h3>
+          {layout === 'timeline' && <label className="settings-line">Масштаб<SettingsSelect label="Масштаб таймлайна" value={view.timelineScale ?? 'auto'}
+            onChange={event => update({ timelineScale: event.target.value as TableView['timelineScale'] })}>
+            <option value="auto">Авто</option><option value="day">Дни</option><option value="week">Недели</option><option value="month">Месяцы</option>
+          </SettingsSelect></label>}
           {layout === 'calendar' && <>
             <label className="settings-line">Период<SettingsSelect label="Период" value={view.calendarSpan ?? 'month'}
               onChange={event => update({ calendarSpan: event.target.value === 'week' ? 'week' : 'month' })}>
@@ -164,7 +170,7 @@ export function ViewSettings({ view, fields, candidates, resolvedDisplayId, upda
               onChange={event => update({ calendarPoints: event.target.checked })} /> Отдельные точки времени</label>
           </>}
           {!!candidates.length && <label className="settings-line">
-            {layout === 'calendar' || layout === 'timeline' ? 'Дата начала' : layout === 'chart' || layout === 'dashboard' ? 'Группировать по' : 'Основное поле'}
+            {layout === 'calendar' || layout === 'timeline' ? 'Дата начала' : layout === 'chart' || layout === 'dashboard' ? 'Группировать по' : layout === 'map' ? 'Координаты' : 'Основное поле'}
             <SettingsSelect value={view.displayFieldId ?? ''} onChange={event => update({ displayFieldId: event.target.value || undefined })}>
               <option value="">{layout === 'chart' || layout === 'dashboard' ? 'Все записи' : 'Автоматически'}</option>
               {candidates.map(field => <option value={field.id} key={field.id}>{field.name}</option>)}
@@ -176,7 +182,7 @@ export function ViewSettings({ view, fields, candidates, resolvedDisplayId, upda
               {fields.filter(field => field.kind === 'date' && field.id !== resolvedDisplayId).map(field => <option value={field.id} key={field.id}>{field.name}</option>)}
             </SettingsSelect>
           </label>}
-          {layout === 'chart' && <label className="settings-line">Показатель
+          {['chart','dashboard'].includes(layout) && <label className="settings-line">Показатель
             <SettingsSelect value={view.metricFieldId ?? ''} onChange={event => update({ metricFieldId: event.target.value || undefined })}>
               <option value="">Количество записей</option>
               {fields.filter(field => field.kind === 'number').map(field => <option value={field.id} key={field.id}>Сумма · {field.name}</option>)}

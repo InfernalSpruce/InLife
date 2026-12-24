@@ -150,6 +150,8 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
     || ((layout === 'board' || layout === 'table') && (isChoice(field.kind) || ['date', 'checkbox', 'text', 'number'].includes(field.kind)))
     || ((layout === 'calendar' || layout === 'timeline') && field.kind === 'date')
     || (layout === 'map' && field.kind === 'place'))
+  const timelineGroupFields = layout === 'timeline' ? database.fields.filter(field => isChoice(field.kind) || ['date', 'checkbox', 'text', 'number'].includes(field.kind)) : []
+  const timelineGroup = timelineGroupFields.find(field => field.id === view.boardGroup?.fieldId)
   const tableGroup = layout === 'table' ? candidates.find(field => field.id === view.boardGroup?.fieldId) : undefined
   const boardField = view.boardGroup?.fieldId ?? view.displayFieldId
   const subgroup = layout === 'board' ? candidates.find(field => field.id === view.boardSubgroup?.fieldId && field.id !== boardField) : undefined
@@ -635,9 +637,9 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
       filterPanel={<FilterRules titleName={primaryField.name} fields={database.fields} rules={filters} groups={groups} mode={view.filterMode} change={updateView} />}
       sortPanel={<SortRules titleName={primaryField.name} fields={database.fields} rules={sorts} change={updateView} />}
       filterCount={filterCount} sortCount={activeSorts.length} focusName={newView} copyLink={canCopyView?.(view.id) === false ? undefined : () => copyView(view.id)}
-      groupPanel={layout === 'board' || layout === 'table' ? secondary => <BoardGroupSettings secondary={secondary} clearable={layout === 'table'}
-        fields={secondary ? candidates.filter(field => field.id !== displayField?.id) : candidates}
-        field={secondary ? subgroup : layout === 'table' ? tableGroup : displayField} rows={database.rows}
+      groupPanel={layout === 'board' || layout === 'table' || layout === 'timeline' ? secondary => <BoardGroupSettings secondary={secondary} clearable={layout !== 'board'}
+        fields={layout === 'timeline' ? timelineGroupFields : secondary ? candidates.filter(field => field.id !== displayField?.id) : candidates}
+        field={layout === 'timeline' ? timelineGroup : secondary ? subgroup : layout === 'table' ? tableGroup : displayField} rows={database.rows}
         value={secondary ? view.boardSubgroup : view.boardGroup}
         collapseGroups={layout === 'table' && !secondary ? setCollapsedGroups : undefined}
         change={group => updateView(secondary ? { boardSubgroup: group } : { boardGroup: group })} /> : undefined}
@@ -652,12 +654,12 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
       selectedKey={calendarDay} revealPageId={calendarReveal?.view === view.id && availableRows.some(row => row.pageId === calendarReveal.page) ? calendarReveal.page : undefined} selectDay={selectCalendarDay} today={today} readOnly={!!exportMode}
       setWeek={week => updateView({ calendarSpan: week ? 'week' : 'month' })}
       openPage={openPage} addRow={cells => createRow(cells)} moveRow={moveRow} recordActions={renderRecordActions} />}
-    {layout === 'list' && <RecordList rows={displayedRows} pages={pages} showIcons={view.showIcons !== false} openPage={openPage} recordActions={renderRecordActions} />}
+    {layout === 'list' && <RecordList rows={displayedRows} pages={pages} showIcons={view.showIcons !== false} openPage={openPage} recordActions={renderRecordActions} fields={visibleFields} displayValue={(row, field) => fieldDisplayValue(field, context(row))} view={view} />}
     {(layout === 'board' || layout === 'calendar') && !displayField && <p className="layout-empty">
       {layout === 'board' ? 'Добавьте поле для группировки в настройках полей.' : 'Добавьте поле «Дата» в настройках полей.'}
     </p>}
     <ExtraViews key={view.id + layout} recordActions={renderRecordActions} fieldValue={(row, field) => fieldDisplayValue(field, context(row))} view={{ ...view, endFieldId }} views={views} rows={displayedRows} fields={visibleFields}
-      pages={pages} displayField={displayField} scope={scope} openPage={openPage} selectView={selectView}
+      pages={pages} displayField={displayField} groupField={timelineGroup} updateView={updateView} scope={scope} openPage={openPage} selectView={selectView}
       submit={(title, cells) => addRow(cells, title)}
       renderField={(field, value, update) => <EditableCell scope={scope} field={field} value={value} update={update} />} />
     {(selection.box ? selection.hadSelection : !!selectedIds.length) && <div className="record-selection-bar" data-export-control>

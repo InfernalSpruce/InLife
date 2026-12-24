@@ -8,6 +8,7 @@ import { dateCellText, dateEndValue, dateInputValue, optionColor, titleOf, type 
 import { formattedNumber } from './fieldValues'
 
 import { itemIcon } from './IconPicker'
+import { ViewProperties } from './ViewProperties'
 
 type RecordsProps = {
   rows: Row[]
@@ -33,11 +34,14 @@ function RecordButton({ row, pages, openPage, showIcons }: Omit<RecordsProps, 'r
 
 type WithRecordActions = { recordActions: (row: Row) => ReactNode }
 
-export function RecordList({ rows, pages, openPage, showIcons, recordActions }: RecordsProps & WithRecordActions) {
+export function RecordList({ rows, pages, openPage, showIcons, recordActions, fields, displayValue, view }: RecordsProps & WithRecordActions & {
+  fields: Field[]; displayValue: (row: Row, field: Field) => Cell | undefined; view: TableView
+}) {
   if (!rows.length) return <p className="layout-empty">Записей пока нет.</p>
-  return <ul className="record-list">{rows.map(row =>
+  return <ul className="record-list database-record-list" data-wrap={view.wrapContent !== false}>{rows.map(row =>
     <li key={row.id} data-export-record={row.pageId} className="list-record-row">
       <RecordButton row={row} pages={pages} openPage={openPage} showIcons={showIcons} />
+      <ViewProperties row={row} fields={fields} value={displayValue} names={view.showPropertyNames}/>
       {recordActions(row)}
     </li>
   )}</ul>

@@ -88,6 +88,7 @@ export type TableView = {
   calendarHideWeekends?: boolean
   calendarPoints?: boolean
   calendarSpan?: 'month' | 'week'
+  timelineScale?: 'auto' | 'day' | 'week' | 'month'
   calendarColorFieldId?: string
   filtersEnabled?: boolean
   sortsEnabled?: boolean

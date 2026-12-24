@@ -1,6 +1,6 @@
 import { computedKinds } from './fieldValues'
-import { dateCellText, dateInputValue } from './model'
-import { formattedNumber } from './fieldValues'
+import { Timeline } from './TimelineView'
+import { ViewProperties } from './ViewProperties'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { circleMarker, featureGroup, map, tileLayer, type LatLngTuple } from 'leaflet'
 import 'leaflet/dist/leaflet.css'
@@ -18,6 +18,8 @@ type Props = {
   pages: Map<string, Page>
   fields: Field[]
   displayField?: Field
+  groupField?: Field
+  updateView: (patch: Partial<TableView>) => void
   scope: string
   openPage: (id: string) => void
   selectView: (id: string) => void
@@ -63,70 +65,34 @@ function Cards({ rows, pages, fields, view, scope, openPage, fieldValue, recordA
       }} data-orientation={view.cardOrientation ?? 'landscape'} data-fit={!!view.fitCardImage}>
       <div className="card-record-actions">{recordActions(row)}</div>
       {showCover && <div className="gallery-preview">{page?.cover && <PageCoverPreview value={page.cover} position={page.coverPosition}/>}</div>}
-      {!!image && <ImageAsset key={image} source={image} scope={scope} className="view-cover" lazy placeholder={false} />}
       <button className="view-record-title" onClick={() => openPage(row.pageId)}>
         {view.showIcons !== false && <Icon size={16} aria-hidden="true" />} {titleOf(page)}
       </button>
-      {text && <p>{text}</p>}
-      {(!gallery || view.showPropertyNames) && <dl>{fields.flatMap(field => {
-        const value = fieldValue(row, field)
-        if (value === '' || value === undefined || Array.isArray(value) && !value.length) return []
-        return [<div key={field.id}><dt>{field.name}</dt><dd>{field.kind === 'date' ? dateCellText(value, field.showTime, field.dateFormat)
-          : Array.isArray(value) ? value.join(', ') : typeof value === 'number' ? formattedNumber(value, field) : String(value)}</dd></div>]
-      })}</dl>}
+      {!!image && <ImageAsset key={image} source={image} scope={scope} className="view-cover" lazy placeholder={false} />}
+      {text && <p className="feed-excerpt">{text}</p>}
+      <ViewProperties row={row} fields={fields} value={fieldValue} names={view.showPropertyNames ?? !gallery}/>
     </article>
   })}</div>
 }
 
-function Chart({ rows, displayField, view }: Pick<Props, 'rows' | 'displayField' | 'view'>) {
+function Chart({ rows, displayField, view, fieldValue, fields }: Pick<Props, 'rows' | 'displayField' | 'view' | 'fieldValue' | 'fields'>) {
   const totals = new Map<string, number>()
+  const metricField = fields.find(field => field.id === view.metricFieldId)
   for (const row of rows) {
-    const value = displayField && row.cells[displayField.id]
+    const value = displayField && fieldValue(row, displayField)
     const group = displayField ? String(value ?? '') || 'Пусто' : 'Все записи'
-    const metric = view.metricFieldId ? Number(row.cells[view.metricFieldId] ?? 0) : 1
-    totals.set(group, (totals.get(group) ?? 0) + metric)
+    const metric = view.metricFieldId ? Number(metricField ? fieldValue(row, metricField) : row.cells[view.metricFieldId] ?? 0) : 1
+    totals.set(group, (totals.get(group) ?? 0) + (Number.isFinite(metric) ? metric : 0))
   }
-  const max = Math.max(1, ...Array.from(totals.values(), Math.abs))
-  return <ol className="view-chart" aria-label="Диаграмма по записям">
+  const max = [...totals.values()].reduce((max, value) => Math.max(max, Math.abs(value)), 1)
+  return <div className="view-chart-wrap"><p className="view-chart-caption">{view.metricFieldId ? 'Сумма' + (metricField ? ' · ' + metricField.name : '') : 'Количество записей'}{displayField && ' — ' + displayField.name}</p>
+  <ol className="view-chart" aria-label="Диаграмма по записям">
     {Array.from(totals, ([label, value]) => <li key={label}>
       <span>{label}</span><div className="chart-track" aria-hidden="true"><div className={value < 0 ? 'negative' : undefined}
         style={{ width: Math.abs(value) / max * 100 + '%' }} /></div>
       <strong>{new Intl.NumberFormat('ru', { maximumFractionDigits: 2 }).format(value)}</strong>
     </li>)}
-  </ol>
-}
-
-const day = 86_400_000
-const dateLabel = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeZone: 'UTC' })
-function parseDay(input: Cell | undefined) {
-  const day = dateInputValue(input)
-  if (!day) return null
-  const value = Date.parse(day + 'T00:00:00Z')
-  return Number.isFinite(value) ? value : null
-}
-
-function Timeline({ rows, pages, displayField, view, openPage }: Props) {
-  const entries = rows.flatMap(row => {
-    const start = parseDay(row.cells[displayField?.id ?? ''])
-    if (start === null) return []
-    const end = parseDay(row.cells[view.endFieldId ?? ''])
-    return [{ row, start, end: Math.max(start, end ?? start) }]
-  })
-  if (!entries.length) return <p className="layout-empty">Заполните даты в записях, чтобы построить таймлайн.</p>
-  const start = Math.min(...entries.map(item => item.start))
-  const end = Math.max(...entries.map(item => item.end)) + day
-  return <div className="view-timeline">
-    <div className="timeline-range"><time>{dateLabel.format(start)}</time><time>{dateLabel.format(end - day)}</time></div>
-    {entries.map(item => <div className="timeline-entry" key={item.row.id} onClick={event => {
-      if (event.target instanceof Element && !event.target.closest('button,a,input,select,textarea')) openPage(item.row.pageId)
-    }}>
-      <button className="view-record-title" data-export-record={item.row.pageId} onClick={() => openPage(item.row.pageId)}>{titleOf(pages.get(item.row.pageId))}</button>
-      <div className="timeline-track" title={dateLabel.formatRange(item.start, item.end)}>
-        <span style={{ left: (item.start - start) / (end - start) * 100 + '%', width: (item.end - item.start + day) / (end - start) * 100 + '%' }} />
-      </div>
-      <small>{dateLabel.formatRange(item.start, item.end)}</small>
-    </div>)}
-  </div>
+  </ol></div>
 }
 
 function MapView({ rows, pages, displayField, openPage }: Props) {
@@ -155,7 +121,7 @@ function MapView({ rows, pages, displayField, openPage }: Props) {
   }, [rows, pages, displayField, openPage])
   return <>
     <div className="database-map" ref={host} aria-label="Карта записей" />
-    <p className="layout-empty">Точки берутся из поля «{displayField?.name}». Введите широту и долготу через запятую.</p>
+    <p className="map-view-hint">Координаты из поля «{displayField?.name}» (широта, долгота).</p>
   </>
 }
 
@@ -186,14 +152,14 @@ export function ExtraViews(props: Props) {
     case 'feed': return rows.length ? <Cards {...props} /> : <p className="layout-empty">Нет записей для показа.</p>
     case 'chart': return rows.length ? <Chart {...props} /> : <p className="layout-empty">Нет данных для диаграммы.</p>
     case 'dashboard': return <div className="view-dashboard">
-      <section><h3>Записей в этом виде</h3><strong>{rows.length}</strong></section>
-      {!!rows.length && <section><h3>Распределение</h3><Chart {...props} /></section>}
-      <section><h3>Виды базы</h3>{views.filter(item => item.id !== view.id).map(item =>
-        <button className="button secondary small" key={item.id} onClick={() => selectView(item.id)}>
-          {item.name || layouts[item.layout ?? 'table'].name}
-        </button>)}</section>
+      <section className="dashboard-summary"><h3>Записей в этом виде</h3><strong>{rows.length}</strong></section>
+      {!!rows.length && <section className="dashboard-chart"><h3>Распределение</h3><Chart {...props} /></section>}
+      {views.some(item => item.id !== view.id) && <section className="dashboard-views"><h3>Виды базы</h3>{views.filter(item => item.id !== view.id).map(item => {
+        const { icon: Icon, name } = layouts[item.layout ?? 'table']
+        return <button className="view-menu-item" key={item.id} onClick={() => selectView(item.id)}><Icon size={16} aria-hidden="true"/>{item.name || name}</button>
+      })}</section>}
     </div>
-    case 'timeline': return displayField ? <Timeline {...props} /> : <p className="layout-empty">Добавьте поле даты в настройках полей.</p>
+    case 'timeline': return displayField ? <Timeline rows={rows} pages={props.pages} field={displayField} groupField={props.groupField} view={view} openPage={props.openPage} updateView={props.updateView} /> : <p className="layout-empty">Добавьте поле даты в настройках полей.</p>
     case 'map': return displayField ? <MapView {...props} /> : <p className="layout-empty">Добавьте поле «Координаты» в настройках полей.</p>
     case 'form': return <EntryForm {...props} />
     default: return null

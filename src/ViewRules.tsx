@@ -22,7 +22,7 @@ type FilterProps = { fields: Field[]; titleName: string }
 
 function FilterModeSelect({ mode, label, onChange }: { mode?: FilterMode; label: string; onChange: (mode: FilterMode) => void }) {
   return <SettingsSelect label={label} value={mode ?? 'all'} onChange={event => onChange(event.target.value === 'any' ? 'any' : 'all')}>
-    <option value="all">Все условия · И</option><option value="any">Любое условие · ИЛИ</option>
+    <option value="all">Все · И</option><option value="any">Любое · ИЛИ</option>
   </SettingsSelect>
 }
 
@@ -44,25 +44,24 @@ function FilterConditions({ fields, titleName, rules, onChange, groupIndex }: Fi
       const operator = resolvedOperator(rule, kind) ?? ''
       const isDate = kind === 'date' || kind === 'created-at' || kind === 'edited-at'
       const label = 'Условие ' + (index + 1)
-      return <fieldset className="rule-card" key={rule.id}>
-        <legend>{label}</legend>
+      return <div className="rule-card" role="group" aria-label={label} key={rule.id}>
         <div className="rule-line">
-          <label>Поле<SettingsSelect aria-label="Поле" value={rule.fieldId} onChange={event => {
+          <SettingsSelect aria-label="Поле" value={rule.fieldId} onChange={event => {
             const fieldId = event.target.value
             replace(rule.id, { fieldId, operator: operatorsFor(ruleFieldKind(fields.find(item => item.id === fieldId)) ?? 'text')[0], value: '' })
-          }}>{fieldOptions({ fields, titleName })}</SettingsSelect></label>
+          }}>{fieldOptions({ fields, titleName })}</SettingsSelect>
+          <SettingsSelect aria-label="Оператор" value={operator} onChange={event => {
+            const next = event.target.value as FilterOperator
+            const value = next === 'relative-date' ? 'today' : operator === 'relative-date' ? '' : rule.value
+            replace(rule.id, { operator: next, value })
+          }}>
+            {!operator && <option value="" disabled>Выбрать оператор</option>}
+            {choices.map(choice => <option key={choice} value={choice}>{(isDate && dateOperators[choice]) || operatorLabels[choice]}</option>)}
+          </SettingsSelect>
           <button type="button" className="icon-button" aria-label={'Удалить условие ' + (index + 1)}
             onClick={() => onChange(rules.filter(item => item.id !== rule.id))}><X size={15} /></button>
         </div>
-        <label>Оператор<SettingsSelect aria-label="Оператор" value={operator} onChange={event => {
-          const next = event.target.value as FilterOperator
-          const value = next === 'relative-date' ? 'today' : operator === 'relative-date' ? '' : rule.value
-          replace(rule.id, { operator: next, value })
-        }}>
-          {!operator && <option value="" disabled>Выберите оператор</option>}
-          {choices.map(choice => <option key={choice} value={choice}>{(isDate && dateOperators[choice]) || operatorLabels[choice]}</option>)}
-        </SettingsSelect></label>
-        {operator && operator !== 'empty' && operator !== 'not-empty' && <label>Значение
+        {operator && operator !== 'empty' && operator !== 'not-empty' && <div className="rule-value">
           {operator === 'relative-date' ? <SettingsSelect aria-label="Период даты" value={rule.value}
             onChange={event => { if (isDatePeriod(event.target.value)) replace(rule.id, { value: event.target.value }) }}>
             {Object.entries(datePeriods).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
@@ -72,10 +71,10 @@ function FilterConditions({ fields, titleName, rules, onChange, groupIndex }: Fi
               {kind === 'checkbox' ? <><option value="true">Отмечен</option><option value="false">Не отмечен</option></>
                 : [...new Set([...statusOptions(field), ...(rule.value ? [rule.value] : [])])].map(option => <option key={option} value={option}>{option}</option>)}
             </SettingsSelect>
-            : <input aria-label="Значение" type={isDate ? 'date' : ['number','formula','rollup'].includes(kind) ? 'number' : 'text'} value={rule.value}
+            : <input aria-label="Значение" placeholder="Значение" type={isDate ? 'date' : ['number','formula','rollup'].includes(kind) ? 'number' : 'text'} value={rule.value}
               step={['number','formula','rollup'].includes(kind) ? 'any' : undefined} onChange={event => replace(rule.id, { value: event.target.value })} />}
-        </label>}
-      </fieldset>
+        </div>}
+      </div>
     })}
     {groupIndex !== undefined && <button type="button" className="button ghost small"
       aria-label={'Добавить условие в группу ' + groupIndex} onClick={() => onChange([...rules, newCondition()])}>
@@ -93,8 +92,8 @@ export function FilterRules({ fields, rules, groups = [], mode, change, titleNam
   const save = (filters: FilterRule[]) => change({ filter: undefined, filters })
 
   return <div className="settings-rules">
-    {rules.length + groups.length > 1 && <label>Совпадение<FilterModeSelect label="Совпадение" mode={mode}
-      onChange={filterMode => change({ filterMode })} /></label>}
+    {rules.length + groups.length > 1 && <div className="filter-mode-line">Совпадение<FilterModeSelect label="Совпадение" mode={mode}
+      onChange={filterMode => change({ filterMode })} /></div>}
     {!rules.length && !groups.length && <p className="settings-empty">Показаны все записи.</p>}
     <FilterConditions fields={fields} titleName={titleName} rules={rules} onChange={save} />
     {groups.map((group, index) => <section key={group.id} className="filter-group" aria-label={'Группа условий ' + (index + 1)}>
