@@ -1,6 +1,6 @@
-import { dayDifference, localDateKey as dateKey, shiftDay } from './calendarDates'
+import { dayDifference, localDateKey as dateKey, shiftDate } from './calendarDates'
 import { GroupLabel } from './GroupLabel'
-import { boardGroups } from './boardGroups'
+import { boardGroups, moveBoardValue } from './boardGroups'
 import { PageCoverPreview } from './PageMedia'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { CalendarClock, ChevronLeft, ChevronRight, Plus, X } from 'lucide-react'
@@ -105,14 +105,8 @@ export function StatusBoard({ rows, pages, openPage, showIcons, field, addRow, u
             const row = byId.get(source.id)
             if (row && source.key !== key) {
               const [laneKey, groupKey] = JSON.parse(source.key) as [string, string]
-              const moveValue = (property: Field, from: string, value: Cell): Cell => {
-                if (property.kind !== 'multi-select' || !Array.isArray(value)) return value
-                if (!value.length) return []
-                const previous = row.cells[property.id]
-                return [...new Set([...(Array.isArray(previous) ? previous.filter(option => option !== from) : []), ...value])]
-              }
-              moveRow(row, { ...(groupKey !== group.key ? { [field.id]: moveValue(field, groupKey, group.value) } : {}),
-                ...(subgroup && laneKey !== lane.key ? { [subgroup.id]: moveValue(subgroup, laneKey, lane.value) } : {}) })
+              moveRow(row, { ...(groupKey !== group.key ? { [field.id]: moveBoardValue(field, groupKey, group.value, row.cells[field.id]) } : {}),
+                ...(subgroup && laneKey !== lane.key ? { [subgroup.id]: moveBoardValue(subgroup, laneKey, lane.value, row.cells[subgroup.id]) } : {}) })
             }
             clearDrag()
           }}>
@@ -174,15 +168,7 @@ const weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
 
 const shortDay = new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'short' })
 
-function shiftDate(value: Cell | undefined, days: number) {
-  if (typeof value !== 'string') return value
-  return value.split('|').map(part => {
-    const key = dateInputValue(part)
-    if (!key) return part
-    const shifted = shiftDay(key, days)
-    return dateInputValue(shifted) ? shifted + part.slice(10) : part
-  }).join('|')
-}
+
 
 export function DateCalendar({ rows, pages, openPage, showIcons, field, endFieldId, colorField, week, hideWeekends, points, addRow, moveRow, recordActions,
   selectedKey, revealPageId, selectDay, today, setWeek, readOnly }: WithRecordActions & Omit<LayoutProps, 'updateCell'> & {

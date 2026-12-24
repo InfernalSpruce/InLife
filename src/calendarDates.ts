@@ -1,3 +1,5 @@
+import { dateInputValue, type Cell } from './model'
+
 const dayMs = 86_400_000
 
 export function localDateKey(date = new Date()) {
@@ -15,6 +17,16 @@ export function dayDifference(from: string, to: string) {
 
 export function shiftDay(key: string, days: number) {
   return new Date(utcDay(key) + days * dayMs).toISOString().slice(0, 10)
+}
+
+export function shiftDate(value: Cell | undefined, days: number) {
+  if (typeof value !== 'string') return value
+  return value.split('|').map(part => {
+    const key = dateInputValue(part)
+    if (!key) return part
+    const shifted = shiftDay(key, days)
+    return dateInputValue(shifted) ? shifted + part.slice(10) : part
+  }).join('|')
 }
 
 export const datePeriods = {

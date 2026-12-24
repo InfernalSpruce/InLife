@@ -11,7 +11,7 @@ import { rolldown } from 'rolldown'
 
 const dir = await mkdtemp(join(tmpdir(), 'inlife-workspace-ui-'))
 test.after(() => rm(dir, { recursive: true, force: true }))
-const bundle = await rolldown({ input: { pages: './src/pageBranches.ts', records: './src/recordCopies.ts', relations: './src/relationCleanup.ts', batch: './src/recordBatch.ts', model: './src/model.ts' } })
+const bundle = await rolldown({ input: { pages: './src/pageBranches.ts', records: './src/recordCopies.ts', relations: './src/relationCleanup.ts', batch: './src/recordBatch.ts', model: './src/model.ts', groups: './src/boardGroups.ts' } })
 await bundle.write({ dir, format: 'esm', entryFileNames: '[name].mjs', chunkFileNames: '[name]-[hash].mjs' })
 await bundle.close()
 const { emptyWorkspaceTrash } = await import(pathToFileURL(join(dir, 'pages.mjs')))
@@ -307,4 +307,31 @@ test('removing or retargeting a relation clears only its obsolete import snapsho
   assert.strictEqual(renamed.rows, db.rows)
   assert.strictEqual(renamed.templates, db.templates)
   assert.equal(cell.total, 15)
+})
+
+
+test('number groups sort negative and fractional values numerically without creating NaN cells', async () => {
+  const { boardGroups } = await import(pathToFileURL(join(dir, 'groups.mjs')))
+  const field = { id: 'value', kind: 'number' }
+  const rows = [1.2, -2, 1.1, -10, 0, 'old text', undefined].map((value, i) => ({
+    id: 'row-' + i, pageId: 'page-' + i, cells: { value },
+  }))
+  const ascending = boardGroups(rows, field, { order: 'asc' })
+  const descending = boardGroups(rows, field, { order: 'desc' })
+  assert.deepEqual(ascending.map(group => group.key), ['-10', '-2', '0', '1.1', '1.2', 'old text', ''])
+  assert.deepEqual(descending.map(group => group.key), ['1.2', '1.1', '0', '-2', '-10', 'old text', ''])
+  assert.equal(ascending.find(group => group.key === 'old text').value, 'old text')
+  assert.equal(ascending.find(group => group.key === '0').value, 0)
+})
+
+test('moving a dated record on a board preserves time, timezone and duration like calendar moves', async () => {
+  const { moveBoardValue } = await import(pathToFileURL(join(dir, 'groups.mjs')))
+  const field = { id: 'when', kind: 'date' }
+  const previous = '2026-12-30T18:15:00+03:00|2027-01-02T09:00:00+03:00'
+  assert.equal(moveBoardValue(field, '2026-12-30', '2027-01-06', previous),
+    '2027-01-06T18:15:00+03:00|2027-01-09T09:00:00+03:00')
+  assert.equal(moveBoardValue(field, 'today', '2027-01-06', '2026-12-30T18:15:00+03:00'), '2027-01-06T18:15:00+03:00')
+  assert.equal(moveBoardValue(field, '', '2027-01-06', undefined), '2027-01-06')
+  assert.equal(moveBoardValue(field, 'today', '', previous), '')
+  assert.deepEqual(moveBoardValue({ id: 'labels', kind: 'multi-select' }, 'a', ['c'], ['a', 'b']), ['b', 'c'])
 })

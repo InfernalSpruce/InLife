@@ -1,3 +1,4 @@
+import { dayDifference, shiftDate } from './calendarDates'
 import { dateInputValue, isChoice, statusOptions, type BoardGrouping, type Cell, type Field, type Row } from './model'
 
 const dates = {
@@ -7,6 +8,7 @@ const dates = {
 } as const
 const dayMs = 86_400_000
 const groupCollator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' })
+const numericKey = (key: string) => key.trim() && Number.isFinite(Number(key)) ? Number(key) : undefined
 
 function localDate(offset = 0) {
   const d = new Date()
@@ -53,9 +55,29 @@ export function boardGroups(rows: Row[], field: Field, options: BoardGrouping = 
       const diff = relative ? (labelledDate(a)?.[1] ?? 0) - (labelledDate(b)?.[1] ?? 0) : a.localeCompare(b)
       return options.order === 'desc' ? -diff : diff
     })
+  } else if (field.kind === 'number' && options.order) {
+    keys.sort((a, b) => {
+      if (!a || !b) return a ? -1 : b ? 1 : 0
+      const left = numericKey(a), right = numericKey(b)
+      if (left === undefined || right === undefined) {
+        return left === undefined && right === undefined ? groupCollator.compare(a, b) : left === undefined ? 1 : -1
+      }
+      return (left - right) * (options.order === 'desc' ? -1 : 1)
+    })
   } else if (options.order) keys.sort((a, b) => groupCollator.compare(label(a), label(b)) * (options.order === 'desc' ? -1 : 1))
   return keys.map(key => {
-    const value: Cell = field.kind === 'number' && key ? Number(key) : field.kind === 'multi-select' ? (key ? [key] : []) : field.kind === 'checkbox' ? key === 'true' : relative && labelledDate(key) ? localDate(labelledDate(key)![1]) : key
+    const value: Cell = field.kind === 'number' ? numericKey(key) ?? key : field.kind === 'multi-select' ? (key ? [key] : []) : field.kind === 'checkbox' ? key === 'true' : relative && labelledDate(key) ? localDate(labelledDate(key)![1]) : key
     return { key, label: label(key), rows: bucket.get(key) ?? [], value }
   })
+}
+
+
+export function moveBoardValue(field: Field, from: string, value: Cell, previous?: Cell): Cell {
+  if (field.kind === 'date') {
+    const start = dateInputValue(previous), target = dateInputValue(value)
+    if (start && target) return shiftDate(previous, dayDifference(start, target)) ?? value
+  }
+  if (field.kind !== 'multi-select' || !Array.isArray(value)) return value
+  if (!value.length) return []
+  return [...new Set([...(Array.isArray(previous) ? previous.filter(option => option !== from) : []), ...value])]
 }
