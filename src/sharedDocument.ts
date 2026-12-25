@@ -1,17 +1,17 @@
 import { blockPath } from './blockReferences'
 import { HTML_WIDGET_PRIVATE } from './htmlWidgetPolicy'
 import { isCoverPreset } from './coverPresets'
-import { boardGroups } from './boardGroups'
+import { rowsInVisibleGroups } from './boardGroups'
 import { liveServiceLink, providerVideo } from './embeddedSources'
 import { bookmarkUrl, previewImage } from './WebBookmark'
 import { localDateKey } from './calendarDates'
-import { DEFAULT_TABLE_VIEW, isChoice, migrateStatusFields, relationPageIds, titleOf, type Database, type Page, type Workspace } from './model'
-import { filterPlan, filterRules, matchesFilter, matchesFilterPlan, ruleFieldKind } from './databaseRules'
+import { DEFAULT_TABLE_VIEW, isChoice, migrateStatusFields, relationPageIds, titleOf, type Database, type Page, type Row, type Workspace } from './model'
+import { compareCells, filterPlan, filterRules, matchesFilter, matchesFilterPlan, ruleFieldKind, sortRules } from './databaseRules'
 import { computedKinds, decodeFile, fieldDisplayValue, recordFieldValue } from './fieldValues'
 import { visibleWorkspacePages } from './pageBranches'
 import { pageBranch } from './publicationTree'
 
-export const SHARE_VISIBILITY_VERSION = 7
+export const SHARE_VISIBILITY_VERSION = 8
 
 export type Presentation = { outline: boolean; path: boolean; download: boolean; tree?: boolean }
 export const defaultPresentation: Presentation = { outline: false, path: true, download: false, tree: false }
@@ -85,37 +85,50 @@ export function publishedDocument(workspace: Workspace, root: string, includeChi
     fieldIdsByDatabase.set(database.id, allowed)
     const fieldMap = new Map(database.fields.map(field => [field.id, field]))
     const groupFields = database.fields.filter(field => isChoice(field.kind) || ['date', 'checkbox', 'text', 'number'].includes(field.kind))
-    const plans = views.map(view => {
+    const kindOf = (id: string) => id === 'title' ? 'text' as const : ruleFieldKind(fieldMap.get(id))
+    const contextFor = (row: Row) => ({ row, page: byId.get(row.pageId), fields: database.fields, databases, pages: byId, hiddenPageIds, scope: 'local', allowImportedSnapshot: false })
+    const read = (row: Row, fieldId: string) => {
+      if (fieldId === 'title') return byId.get(row.pageId)?.title
+      const field = fieldMap.get(fieldId)
+      if (!field) return
+      const context = contextFor(row)
+      return computedKinds.has(field.kind) ? recordFieldValue(field, context) : fieldDisplayValue(field, context)
+    }
+    const availableRows = database.rows.filter(row => byId.has(row.pageId))
+    const visibleRows = new Set<string>()
+    for (const view of views) {
       const layout = view.layout ?? 'table'
       const grouping = view.boardGroup
       const groupedBy = groupFields.find(field => field.id === (grouping?.fieldId ?? (layout === 'board' ? view.displayFieldId : undefined)))
         ?? (layout === 'board' ? groupFields.find(field => isChoice(field.kind)) ?? groupFields[0] : undefined)
       const subgroup = layout === 'board' ? groupFields.find(field => field.id === view.boardSubgroup?.fieldId && field.id !== groupedBy?.id) : undefined
-      const hasHidden = (layout === 'table' || layout === 'board') && (!!grouping?.hiddenKeys?.length || !!subgroup && !!view.boardSubgroup?.hiddenKeys?.length)
-      let visible: Set<string> | undefined
-      if (hasHidden) {
-        const entries = (items: Database['rows'], field: NonNullable<typeof groupedBy>, options: typeof grouping) =>
-          boardGroups(items, field, options).filter(group => !options?.hiddenKeys?.includes(group.key)).flatMap(group => group.rows)
-        const rows = subgroup ? entries(database.rows, subgroup, view.boardSubgroup) : database.rows
-        visible = new Set((groupedBy ? entries(rows, groupedBy, grouping) : rows).map(row => row.id))
-      }
       const filters = view.filtersEnabled === false ? { rules: [], groups: [] }
-        : filterPlan(filterRules(view), view.filterGroups ?? [], id => id === 'title' ? 'text' : ruleFieldKind(fieldMap.get(id)), today)
-      return { view, filters, visible }
-    })
+        : filterPlan(filterRules(view), view.filterGroups ?? [], kindOf, today)
+      let matching = availableRows.filter(row => matchesFilterPlan(filters, view.filterMode,
+        rule => matchesFilter(rule, read(row, rule.fieldId), kindOf(rule.fieldId) ?? 'text')))
+      if (view.limit) {
+        const sorts = view.sortsEnabled === false ? [] : sortRules(view).filter(rule => kindOf(rule.fieldId))
+        if (sorts.length) {
+          const values = new Map(matching.map(row => [row, sorts.map(rule => read(row, rule.fieldId))]))
+          matching.sort((left, right) => {
+            for (let index = 0; index < sorts.length; index++) {
+              const { fieldId, direction } = sorts[index]
+              const comparison = compareCells(values.get(left)![index], values.get(right)![index], kindOf(fieldId) ?? 'text', direction)
+              if (comparison) return comparison
+            }
+            return 0
+          })
+        }
+        matching = matching.slice(0, view.limit)
+      }
+      const groupedRows = layout === 'table' || layout === 'board' || layout === 'timeline'
+        ? rowsInVisibleGroups(rowsInVisibleGroups(matching, subgroup, view.boardSubgroup), groupedBy, grouping) : matching
+      for (const row of groupedRows) visibleRows.add(row.id)
+    }
     const rows = database.rows.flatMap(row => {
       const page = byId.get(row.pageId)
-      if (!page || excluded.has(page.id)) return []
-      const context = { row, page, fields: database.fields, databases, pages: byId, hiddenPageIds, scope: 'local', allowImportedSnapshot: false }
-      if (!plans.some(({ view, filters, visible }) => {
-        if (visible && !visible.has(row.id)) return false
-        return matchesFilterPlan(filters, view.filterMode, rule => {
-          if (rule.fieldId === 'title') return matchesFilter(rule, page.title, 'text')
-          const field = fieldMap.get(rule.fieldId)!
-          const value = computedKinds.has(field.kind) ? recordFieldValue(field, context) : fieldDisplayValue(field, context)
-          return matchesFilter(rule, value, ruleFieldKind(field) ?? 'text')
-        })
-      })) return []
+      if (!page || excluded.has(page.id) || !visibleRows.has(row.id)) return []
+      const context = contextFor(row)
       related.set(row.pageId, database.id)
       return [{ ...row, cells: Object.fromEntries(fields.flatMap(field => {
         const value = row.cells[field.id]

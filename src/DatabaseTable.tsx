@@ -14,7 +14,7 @@ import { computedKinds, fieldDisplayValue, formattedNumber, recordFieldValue, ty
 import { normalizeSearch } from './workspaceSearch'
 import { NewField, type FieldAction } from './NewField'
 import { GroupLabel } from './GroupLabel'
-import { boardGroups } from './boardGroups'
+import { boardGroups, rowsInVisibleGroups } from './boardGroups'
 import { ChoiceCell, DateCell, type OptionActions } from './CellPickers'
 import { BoardGroupSettings } from './BoardGroupSettings'
 import { DatabaseFields } from './DatabaseFields'
@@ -630,7 +630,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
         </div>
       </div>
     </div>
-    {aiOpen && commitBatch && <DatabaseAI snapshot={{databaseId:database.id,name:database.name,titleName:primaryField.name,fields:visibleFields,rows:limitedRows.filter(row=>!hiddenPageIds?.has(row.pageId)).map(row=>({row,title:pages.get(row.pageId)?.title ?? ''})),viewId:view.id,sort:JSON.stringify(activeSorts),filter:JSON.stringify([filters,groups,view.filterMode,view.filtersEnabled]),search:query}} close={()=>setAiOpen(false)} apply={plan=>{
+    {aiOpen && commitBatch && <DatabaseAI snapshot={{databaseId:database.id,name:database.name,titleName:primaryField.name,fields:visibleFields,rows:rowsInVisibleGroups(rowsInVisibleGroups(limitedRows, subgroup, view.boardSubgroup), tableGroup ?? timelineGroup ?? (layout === 'board' ? displayField : undefined), view.boardGroup).filter(row=>!hiddenPageIds?.has(row.pageId)).map(row=>({row,title:pages.get(row.pageId)?.title ?? ''})),viewId:view.id,sort:JSON.stringify(activeSorts),filter:JSON.stringify([filters,groups,view.filterMode,view.filtersEnabled]),search:query}} close={()=>setAiOpen(false)} apply={plan=>{
       const batches = new Map<string,RecordBatch>()
       let renamed=0
       for (const edit of plan.edits) {

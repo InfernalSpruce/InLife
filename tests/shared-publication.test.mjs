@@ -187,3 +187,33 @@ test('deleting a named reference retains its private label without leaking it in
   assert.ok(!JSON.stringify(published).includes('PRIVATE_REMOVED_TITLE'))
   assert.ok(JSON.stringify(published).includes('Custom public description'))
 })
+
+test('public database snapshots obey sorted view limits before removing hidden groups', async () => {
+  const virtual = '\0bookmark-fixture'
+  const bundle = await rolldown({ input: './src/sharedDocument.ts', plugins: [{
+    name: 'ignore unrelated bookmark UI',
+    resolveId: request => request === './WebBookmark' ? virtual : null,
+    load: id => id === virtual ? 'export const bookmarkUrl = () => undefined, previewImage = () => undefined' : null,
+  }] })
+  const { output } = await bundle.generate({ format: 'es', codeSplitting: false })
+  await bundle.close()
+  const { publishedDocument, defaultPresentation } = await import('data:text/javascript;base64,' + Buffer.from(output[0].code).toString('base64'))
+  const page = (id, title) => ({ id, title, icon: 'file', parentId: null, databaseIds: [], blocks: [] })
+  const root = { ...page('root', 'Root'), databaseIds: ['db'] }
+  const records = [page('low', 'Below limit'), page('top', 'Hidden group'), page('next', 'Visible'), page('middle', 'Second excluded')]
+  const db = { id: 'db', name: 'Records', fields: [{ id: 'rank', name: 'Rank', kind: 'number' }, { id: 'status', name: 'Status', kind: 'select', options: ['private','visible'] }],
+    rows: records.map((record, index) => ({ id: record.id, pageId: record.id, cells: { rank: [1,100,80,10][index], status: index === 1 ? 'private' : 'visible' } })),
+    views: [{ id:'limited', name:'Limited', layout:'table', limit:2, sorts:[{ id:'rank-sort',fieldId:'rank',direction:'desc' }], boardGroup:{fieldId:'status',hiddenKeys:['private']} }],
+  }
+  const document = { schema:1, pages:[root,...records], databases:[db] }
+  const published = publishedDocument(document,root.id,false,defaultPresentation,1)
+  assert.deepEqual(published.databases[0].rows.map(row=>row.pageId), ['next'])
+  assert.deepEqual(published.pages.map(page=>page.id),['root','next'])
+  const timeline = { ...db, views: [{ ...db.views[0], layout:'timeline' }] }
+  assert.deepEqual(publishedDocument({...document,databases:[timeline]},root.id,false,defaultPresentation,1).databases[0].rows.map(row=>row.pageId),['next'])
+  const ungrouped = { ...db, views: [{ ...db.views[0], boardGroup:undefined }] }
+  assert.deepEqual(new Set(publishedDocument({...document,databases:[ungrouped]},root.id,false,defaultPresentation,1).databases[0].rows.map(row=>row.pageId)),new Set(['top','next']))
+  const second = { id:'ascending', name:'Second', limit:1, sorts:[{id:'rank-sort',fieldId:'rank',direction:'asc'}] }
+  const combined = {...db,views:[...db.views,second]}
+  assert.deepEqual(new Set(publishedDocument({...document,databases:[combined]},root.id,false,defaultPresentation,1).databases[0].rows.map(row=>row.pageId)),new Set(['low','next']))
+})

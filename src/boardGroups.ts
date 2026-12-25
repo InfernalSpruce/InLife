@@ -72,6 +72,13 @@ export function boardGroups(rows: Row[], field: Field, options: BoardGrouping = 
 }
 
 
+export function rowsInVisibleGroups(rows: Row[], field?: Field, options?: BoardGrouping) {
+  if (!field || !options?.hiddenKeys?.length) return rows
+  const hidden = new Set(options.hiddenKeys)
+  const visible = new Set(boardGroups(rows, field, options).flatMap(group => hidden.has(group.key) ? [] : group.rows.map(row => row.id)))
+  return rows.filter(row => visible.has(row.id))
+}
+
 export function moveBoardValue(field: Field, from: string, value: Cell, previous?: Cell): Cell {
   if (field.kind === 'date') {
     const start = dateInputValue(previous), target = dateInputValue(value)
