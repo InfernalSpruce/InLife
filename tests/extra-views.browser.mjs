@@ -51,7 +51,16 @@ try {
     await click('[data-test-view='+name+']')
     await until("!!document.querySelector("+JSON.stringify({list:'.database-record-list',gallery:'.view-cards-gallery',feed:'.view-cards-feed',chart:'.view-chart',dashboard:'.view-dashboard',map:'.database-map',form:'.view-entry-form'}[name])+")")
     if(['list','gallery','feed'].includes(name))assert.ok(await ev("document.querySelectorAll('.view-card-properties').length===3"))
-    if(name==='map')assert.equal(await ev("document.querySelectorAll('.leaflet-interactive').length"),1)
+    if(name==='map'){
+      assert.equal(await ev("document.querySelectorAll('.leaflet-interactive').length"),1)
+      await click('.leaflet-control-zoom-in')
+      await wait(400)
+      await ev("window.__mapPane=document.querySelector('.leaflet-map-pane')")
+      await click('.view-settings-trigger')
+      assert.ok(await ev("window.__mapPane===document.querySelector('.leaflet-map-pane')"),'opening view settings must not reset the map')
+      await click('.settings-header .icon-button')
+      assert.ok(await ev("window.__mapPane===document.querySelector('.leaflet-map-pane')"))
+    }
     if(name==='form'){await ev("document.querySelector('.view-entry-form input[required]').focus()");await call('Input.insertText',{text:'New task'});await click('.view-entry-form button[type=submit],.view-entry-form button.primary');await until("document.querySelector('#opened').textContent==='created:New task'")}
     if(['chart','dashboard'].includes(name))assert.equal(await ev("[...document.querySelectorAll('.view-chart li strong')].map(e=>Number(e.textContent)).reduce((a,b)=>a+b,0)"),12)
   }

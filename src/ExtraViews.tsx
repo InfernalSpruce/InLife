@@ -97,6 +97,8 @@ function Chart({ rows, displayField, view, fieldValue, fields }: Pick<Props, 'ro
 
 function MapView({ rows, pages, displayField, openPage }: Props) {
   const host = useRef<HTMLDivElement>(null)
+  const open = useRef(openPage)
+  open.current = openPage
   useEffect(() => {
     if (!host.current) return
     const instance = map(host.current, { scrollWheelZoom: false }).setView([0, 0], 2)
@@ -113,12 +115,14 @@ function MapView({ rows, pages, displayField, openPage }: Props) {
       const title = document.createElement('span')
       title.textContent = titleOf(pages.get(row.pageId))
       circleMarker(coordinates as LatLngTuple, { radius: 8, color: '#6746ba' }).bindTooltip(title)
-        .on('click', () => openPage(row.pageId)).addTo(markers)
+        .on('click', () => open.current(row.pageId)).addTo(markers)
     }
     const bounds = markers.getBounds()
     if (bounds.isValid()) instance.fitBounds(bounds, { padding: [30, 30], maxZoom: 13 })
-    return () => { instance.remove() }
-  }, [rows, pages, displayField, openPage])
+    const observer = new ResizeObserver(() => instance.invalidateSize({ pan: false, debounceMoveend: true }))
+    observer.observe(host.current)
+    return () => { observer.disconnect(); instance.remove() }
+  }, [rows, pages, displayField?.id])
   return <>
     <div className="database-map" ref={host} aria-label="Карта записей" />
     <p className="map-view-hint">Координаты из поля «{displayField?.name}» (широта, долгота).</p>
