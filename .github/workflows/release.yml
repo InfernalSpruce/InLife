@@ -77,7 +77,7 @@ jobs:
 
   publish:
     # These releases are published manually with both verified Windows and signed Android assets.
-    if: github.ref_name != 'v0.2.22' && github.ref_name != 'v0.2.23' && github.ref_name != 'v0.2.24'
+    if: github.ref_name != 'v0.2.22' && github.ref_name != 'v0.2.23' && github.ref_name != 'v0.2.24' && github.ref_name != 'v0.2.27'
     needs: [verify, windows]
     runs-on: ubuntu-latest
     permissions:
@@ -100,7 +100,7 @@ jobs:
   web:
     needs: publish
     # GitHub-only Windows releases must leave the live web app unchanged.
-    if: github.repository == 'InfernalSpruce/InLife' && github.ref_name != 'v0.2.21' && github.ref_name != 'v0.2.25' && github.ref_name != 'v0.2.26'
+    if: github.repository == 'InfernalSpruce/InLife' && github.ref_name != 'v0.2.21' && github.ref_name != 'v0.2.25' && github.ref_name != 'v0.2.26' && github.ref_name != 'v0.2.27'
     runs-on: ubuntu-latest
     environment: production-web
     concurrency:
