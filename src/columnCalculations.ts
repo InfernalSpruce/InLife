@@ -34,7 +34,7 @@ const percentFormat = new Intl.NumberFormat('ru-RU', { style: 'percent', maximum
 export function calculateColumn<T>(mode: ColumnCalculation, rows: T[], read: (row: T) => Cell | undefined) {
   if (mode === 'count') return numberFormat.format(rows.length)
   const unique = new Set<string>()
-  let filled = 0, checked = 0, numericCount = 0, sum = 0, min = Infinity, max = -Infinity
+  let filled = 0, checked = 0, numericCount = 0, sum = 0, average = 0, min = Infinity, max = -Infinity
   for (const row of rows) {
     const value = read(row)
     if (isEmptyCell(value)) continue
@@ -44,6 +44,7 @@ export function calculateColumn<T>(mode: ColumnCalculation, rows: T[], read: (ro
     if (typeof value === 'number' && Number.isFinite(value)) {
       numericCount++
       sum += value
+      if (mode === 'average') average = average * ((numericCount - 1) / numericCount) + value / numericCount
       min = Math.min(min, value)
       max = Math.max(max, value)
     }
@@ -56,7 +57,10 @@ export function calculateColumn<T>(mode: ColumnCalculation, rows: T[], read: (ro
     case 'filled-percent': return rows.length ? percentFormat.format(filled / rows.length) : '—'
     case 'checked-percent': return rows.length ? percentFormat.format(checked / rows.length) : '—'
     case 'sum': return Number.isFinite(sum) ? numberFormat.format(sum) : '—'
-    case 'average': return numericCount && Number.isFinite(sum) ? numberFormat.format(sum / numericCount) : '—'
+    case 'average': {
+      const result = Number.isFinite(sum) ? sum / numericCount : average
+      return numericCount && Number.isFinite(result) ? numberFormat.format(result) : '\u2014'
+    }
     case 'min': return numericCount ? numberFormat.format(min) : '—'
     case 'max': return numericCount ? numberFormat.format(max) : '—'
     default: return '—'
