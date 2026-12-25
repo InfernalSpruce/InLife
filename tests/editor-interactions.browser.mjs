@@ -310,6 +310,15 @@ try{
  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'/',code:'Slash',text:'/',windowsVirtualKeyCode:191,nativeVirtualKeyCode:191})
  await call('Input.dispatchKeyEvent',{type:'keyUp',key:'/',code:'Slash',windowsVirtualKeyCode:191,nativeVirtualKeyCode:191})
  await wait(350)
+ const menuIcons=await evaluate("Array.from(document.querySelectorAll('.bn-suggestion-menu [role=option]')).map(e=>{const icon=e.querySelector('[data-block-icon]'),title=e.querySelector('.bn-mt-suggestion-menu-item-title');return {name:icon?.dataset.blockIcon,shape:icon?.innerHTML,title:title?.innerText,space:getComputedStyle(title).whiteSpace}})")
+ const listKeys=['bullet_list','numbered_list','check_list','toggle_list','heading','toggle_heading','database','linkedDatabase','pageLink']
+ const listIcons=menuIcons.filter(e=>listKeys.includes(e.name))
+ assert.equal(listIcons.length,listKeys.length,JSON.stringify(listIcons.map(e=>e.name)))
+ assert.equal(new Set(listIcons.map(e=>e.shape)).size,listIcons.length,'distinct block icons')
+ for (const item of menuIcons.filter(e=>e.name?.startsWith('toggle_'))) {
+   assert.match(item.title,/^[^\s]+\n[^\n]+$/)
+   assert.equal(item.space,'pre-line')
+ }
  const headingOptions=await evaluate("Array.from(document.querySelectorAll('[role=option]')).map(e=>e.textContent).filter(t=>/заголовок/i.test(t))")
  console.log('heading creation options',headingOptions)
  assert.ok(headingOptions.some(t=>t.includes('Заголовок 1')))
@@ -317,6 +326,16 @@ try{
 
 
 
+ // The desktop formatting toolbar uses the same icons and explicit wrap.
+ await load(); await wait(250)
+ await evaluate("(()=>{const el=document.querySelector('[data-id=before].bn-block .bn-inline-content');document.querySelector('.bn-editor').focus();const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r)})()")
+ await wait(300)
+ await evaluate("document.querySelector('.bn-formatting-toolbar button:has([data-block-icon=paragraph])').click()")
+ await wait(250)
+ const desktopIcons=await evaluate("Array.from(document.querySelectorAll('.bn-select [role=menuitem]')).map(e=>({name:e.querySelector('[data-block-icon]')?.dataset.blockIcon,shape:e.querySelector('[data-block-icon]')?.innerHTML,title:e.querySelector('.mantine-Menu-itemLabel')?.innerText}))")
+ assert.ok(desktopIcons.some(e=>e.name==='toggle_list'),JSON.stringify(desktopIcons))
+ assert.equal(new Set(desktopIcons.map(e=>e.shape)).size,desktopIcons.length)
+ for (const item of desktopIcons.filter(e=>e.name?.startsWith('toggle_'))) assert.match(item.title,/^[^\s]+\n[^\n]+$/)
  await load(); await wait(250)
  await evaluate("(()=>{const el=document.querySelector('[data-id=code].bn-block code');document.querySelector('.bn-editor').focus();const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r)})()")
  await wait(350)
@@ -336,6 +355,10 @@ try{
  const opened=await evaluate("({open:!!document.querySelector('.mobile-block-type-options:popover-open'),focus:document.activeElement?.className,options:document.querySelectorAll('.mobile-block-type-options [role=option]').length, rect:document.querySelector('.mobile-block-type-options')?.getBoundingClientRect().toJSON(),selected:document.querySelector('.mobile-block-type-options [aria-selected=false]')?.getBoundingClientRect().toJSON()})")
  console.log('popup',opened)
  assert.ok(opened.open && opened.options>2)
+ const mobileIcons=await evaluate("Array.from(document.querySelectorAll('.mobile-block-type-options [role=option]')).map(e=>({name:e.querySelector('[data-block-icon]')?.dataset.blockIcon,shape:e.querySelector('[data-block-icon]')?.innerHTML,title:e.querySelector('span:not(.block-type-icon)')?.innerText}))")
+ assert.ok(mobileIcons.some(e=>e.name==='toggle_list'))
+ assert.equal(new Set(mobileIcons.map(e=>e.shape)).size,mobileIcons.length)
+ for (const item of mobileIcons.filter(e=>e.name?.startsWith('toggle_'))) assert.match(item.title,/^[^\s]+\n[^\n]+$/)
  const conversionHeadings=await evaluate("Array.from(document.querySelectorAll('.mobile-block-type-options [role=option]')).map(e=>e.textContent).filter(t=>/заголовок/i.test(t))")
  assert.ok(conversionHeadings.some(t=>t.includes('Заголовок 1')))
  assert.ok(conversionHeadings.every(t=>!/уровн/i.test(t)))

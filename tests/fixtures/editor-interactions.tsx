@@ -32,6 +32,7 @@ function Fixture(){
 
  return <main className="main-shell"><div style={{margin: '35px auto',width:'min(85vw, 430px)'}}>
  <Editor page={page as any} scope="local" theme="light" linkablePages={targetHidden?[]:[destination as any]} getPage={id=>!targetHidden&&id===destination.id?destination as any:undefined}
+ createSubpage={()=>'fixture-subpage'} createDatabase={()=>'fixture-db'} chooseDatabase={insert=>insert('fixture-db')}
  pageHref={id=>'#'+id} openPage={(id,block)=>setOpened(block ? id+'/'+block : id)} onError={console.error} onChange={(blocks:any)=>setPage(old=>({...old,blocks}))}/>
  <button id="rename-target" onClick={()=>setDestination({...destination,title:'Renamed target'})}>Rename test page</button>
  <button id="toggle-target" onClick={()=>setTargetHidden(hidden=>!hidden)}>Toggle test page availability</button>

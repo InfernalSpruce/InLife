@@ -5,7 +5,7 @@ import { ru } from '@blocknote/core/locales'
 import { FormattingToolbarController, getDefaultReactSlashMenuItems, SuggestionMenuController, useCreateBlockNote } from '@blocknote/react'
 import { BlockNoteView } from '@blocknote/mantine'
 import { FilePlus, Link2 } from 'lucide-react'
-import { BlockTypeIcon } from './blockTypeIcons'
+import { BlockTypeIcon, blockTypeLabel } from './blockTypeIcons'
 import { DriveFileDialog } from './DriveDocument'
 import { CalendarLinkDialog } from './GoogleCalendar'
 import { EditorBlockControls, textOf, type BlockActionsProps } from './BlockSideMenu'
@@ -408,9 +408,9 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
         const ordered = items.map(item => {
           const key = 'key' in item && typeof item.key === 'string' ? item.key : customKeys[item.title]
           const order = menuKeys.get(key)
-          return { ...item, title: key === 'paragraph' ? 'Абзац' : item.title, subtext: undefined, icon: <BlockTypeIcon name={key}/>, group: order?.group ?? 'Дополнительно', rank: order?.rank ?? 999 }
+          return { ...item, title: key === 'paragraph' ? 'Абзац' : item.title, subtext: undefined, icon: <BlockTypeIcon name={key}/>, blockTypeKey: key, group: order?.group ?? 'Дополнительно', rank: order?.rank ?? 999 }
         }).sort((a, b) => a.rank - b.rank)
-        return filterSuggestionItems(ordered, query)
+        return filterSuggestionItems(ordered, query).map(item => ({ ...item, title: blockTypeLabel(item.blockTypeKey, item.title) }))
       }} />}
       {!readOnly && !!linkablePages?.length && <SuggestionMenuController triggerCharacter="@" shouldOpen={({ selection }) => {
         const { parent, parentOffset } = selection.$from

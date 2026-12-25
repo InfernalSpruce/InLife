@@ -2942,3 +2942,7 @@ html:has(.app-shell[data-native-chrome]), body:has(.app-shell[data-native-chrome
 .import-artifact-space ul { margin: 5px 0; padding-left: 20px; }
 .import-artifact-backups { margin-top: 12px; font-size: 13px; }
 .import-artifact-backups button { display: flex; margin-top: 6px; }
+
+/* Keep the disclosure label readable in all three block menus. */
+.bn-suggestion-menu .bn-mt-suggestion-menu-item-title, .block-type-label,
+.bn-select .mantine-Menu-itemLabel, .mobile-block-type-options [role=option] > span:not(.block-type-icon) { white-space: pre-line; line-height: 1.25; }

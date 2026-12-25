@@ -45,7 +45,7 @@ import {
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { editorSchema, PageBlocks, type NoteBlock } from './editorSchema'
-import { BlockTypeIcon } from './blockTypeIcons'
+import { BlockTypeIcon, blockTypeLabel } from './blockTypeIcons'
 import { titleOf, type Page } from './model'
 import { columnDestination, moveIntoColumn } from './columnDrop'
 import { copyTree, rootBlocks, useBlockRange } from './useBlockRange'
@@ -1041,7 +1041,7 @@ export function EditorBlockControls({
                         }
                       >
                         <BlockTypeIcon name={icon} />
-                        {label}
+                        <span className="block-type-label">{blockTypeLabel(icon, label)}</span>
                         {active && <Check className="tail" />}
                       </button>
                     )

@@ -1,4 +1,6 @@
-import { ComponentsContext, FormattingToolbar, getFormattingToolbarItems, useEditorState, useComponentsContext, useUIMode, type ComponentProps } from '@blocknote/react'
+import { getDefaultBlockTypeItems } from '@blocknote/core'
+import { BlockTypeIcon, blockTypeLabel } from './blockTypeIcons'
+import { ComponentsContext, FormattingToolbar, getFormattingToolbarItems, useEditorState, useComponentsContext, useUIMode, useBlockNoteEditor, type ComponentProps } from '@blocknote/react'
 import { Check, ChevronDown, FileText, MessageSquareText } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { useContext, useId, useRef, useState } from 'react'
@@ -70,7 +72,12 @@ function AiButton() {
 export function EditorFormattingToolbar() {
   const components = useComponentsContext()!
   const mode = useUIMode()
-  const toolbar = <FormattingToolbar>{getFormattingToolbarItems()}<ReferenceButton key="page-reference"/><AiButton key="chatgpt"/></FormattingToolbar>
+  const editor = useBlockNoteEditor()
+  const blockTypes = getDefaultBlockTypeItems(editor).map(({ key, type, props }) => ({
+    name: blockTypeLabel(key, editor.dictionary.slash_menu[key].title), type, props,
+    icon: () => <BlockTypeIcon name={key}/>,
+  }))
+  const toolbar = <FormattingToolbar>{getFormattingToolbarItems(blockTypes)}<ReferenceButton key="page-reference"/><AiButton key="chatgpt"/></FormattingToolbar>
   if (mode !== 'mobile') return toolbar
   // Mantine's menu can move focus away from the editor on a virtual keyboard.
   // Keep the normal toolbar items, replacing just the mobile type dropdown.
