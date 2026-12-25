@@ -46,12 +46,12 @@ export function watchAttachmentPreview(events: EventTarget, resolve: () => Promi
 }
 
 export function shareAttachmentRead(
-  pending: Map<string, Promise<string>>, key: string, load: () => Promise<string>, retain = false,
+  pending: Map<string, Promise<string>>, key: string, load: () => Promise<string>,
 ) {
   const cached = pending.get(key)
   if (cached) return cached
   const request = Promise.resolve().then(load).then(url => {
-    if (!retain) pending.delete(key)
+    pending.delete(key)
     return url
   }, error => {
     pending.delete(key)
@@ -59,4 +59,41 @@ export function shareAttachmentRead(
   })
   pending.set(key, request)
   return request
+}
+
+export type AttachmentUrlEntry = {
+  promise: Promise<string>; consumers: number; url?: string; timer?: ReturnType<typeof setTimeout>
+}
+
+// Keep a blob alive while any editor/preview is displaying it. The short grace period
+// also covers downloads and React remounts without retaining every opened file forever.
+export function leaseAttachmentRead(cache: Map<string, AttachmentUrlEntry>, key: string, load: () => Promise<string>,
+  dispose = (url: string) => URL.revokeObjectURL(url), grace = 10_000) {
+  let entry = cache.get(key)
+  if (!entry) {
+    const created: AttachmentUrlEntry = { consumers: 0, promise: Promise.resolve().then(load).then(url => {
+      created.url = url
+      if (cache.get(key) !== created) dispose(url)
+      return url
+    }, error => {
+      if (cache.get(key) === created) cache.delete(key)
+      throw error
+    }) }
+    cache.set(key, created)
+    entry = created
+  }
+  const active = entry
+  clearTimeout(active.timer)
+  active.consumers++
+  let released = false
+  return { promise: active.promise, release: () => {
+    if (released) return
+    released = true
+    if (--active.consumers || cache.get(key) !== active) return
+    active.timer = setTimeout(() => {
+      if (active.consumers || cache.get(key) !== active) return
+      cache.delete(key)
+      if (active.url) dispose(active.url)
+    }, grace)
+  } }
 }

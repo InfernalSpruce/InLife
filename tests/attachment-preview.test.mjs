@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { shareAttachmentRead, watchAttachmentPreview } from '../src/attachmentPreview.ts'
+import { shareAttachmentRead, leaseAttachmentRead, watchAttachmentPreview } from '../src/attachmentPreview.ts'
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
 const ready = url => ({ status: 'ready', url })
@@ -93,18 +93,48 @@ test('a playback error after losing connection waits for online before renewing 
   control.close()
 })
 
-test('simultaneous displays reuse one local read and object URL, but failures remain retryable', async () => {
-  const cache = new Map()
+test('shared object URLs survive active consumers and release after the last closes', async () => {
+  const cache = new Map(), revoked = []
   let reads = 0
-  const load = async () => { reads++; return 'blob:one' }
-  const first = shareAttachmentRead(cache,'file',load,true)
-  const second = shareAttachmentRead(cache,'file',load,true)
-  assert.strictEqual(first,second)
-  assert.equal(await first,'blob:one')
-  assert.equal(await shareAttachmentRead(cache,'file',load,true),'blob:one')
-  assert.equal(reads,1)
-  await assert.rejects(shareAttachmentRead(cache,'missing',async()=>{throw new Error('not ready')},true),/not ready/)
-  assert.equal(await shareAttachmentRead(cache,'missing',async()=> 'blob:later',true),'blob:later')
+  const load = async () => 'blob:' + ++reads
+  const acquire = () => leaseAttachmentRead(cache, 'file', load, url=>revoked.push(url), 0)
+  const first = acquire(), second = acquire()
+  assert.strictEqual(first.promise, second.promise)
+  assert.equal(await first.promise,'blob:1')
+  first.release(); first.release()
+  await new Promise(resolve=>setTimeout(resolve,5))
+  assert.equal(cache.size,1); assert.deepEqual(revoked,[])
+  second.release()
+  const reopened = acquire()
+  await new Promise(resolve=>setTimeout(resolve,5))
+  assert.equal(await reopened.promise,'blob:1'); assert.equal(reads,1); assert.deepEqual(revoked,[])
+  reopened.release()
+  await new Promise(resolve=>setTimeout(resolve,5))
+  assert.equal(cache.size,0); assert.deepEqual(revoked,['blob:1'])
+  const next=acquire(); assert.equal(await next.promise,'blob:2'); next.release()
+  await new Promise(resolve=>setTimeout(resolve,5))
+  assert.deepEqual(revoked,['blob:1','blob:2'])
+})
+
+test('abandoned in-flight local reads release on completion, failed reads remain retryable', async () => {
+  const cache=new Map(), revoked=[]
+  let complete
+  const lease=leaseAttachmentRead(cache,'late',()=>new Promise(resolve=>{complete=resolve}),url=>revoked.push(url),0)
+  await tick(); lease.release(); await new Promise(resolve=>setTimeout(resolve,5))
+  assert.equal(cache.size,0); complete('blob:late'); await lease.promise; assert.deepEqual(revoked,['blob:late'])
+  const bad=leaseAttachmentRead(cache,'missing',async()=>{throw new Error('not ready')},url=>revoked.push(url),0)
+  await assert.rejects(bad.promise,/not ready/); bad.release(); assert.equal(cache.size,0)
+  const retry=leaseAttachmentRead(cache,'missing',async()=> 'blob:retry',url=>revoked.push(url),0)
+  assert.equal(await retry.promise,'blob:retry'); retry.release(); await new Promise(resolve=>setTimeout(resolve,5))
+  assert.equal(cache.size,0)
+})
+
+test('opening and closing 1000 distinct previews keeps no idle object URLs', async () => {
+  const cache=new Map(), revoked=[]
+  const leases=Array.from({length:1000},(_,i)=>leaseAttachmentRead(cache,String(i),async()=> 'blob:'+i,url=>revoked.push(url),0))
+  await Promise.all(leases.map(lease=>lease.promise)); assert.equal(cache.size,1000)
+  leases.forEach(lease=>lease.release()); await new Promise(resolve=>setTimeout(resolve,10))
+  assert.equal(cache.size,0); assert.equal(new Set(revoked).size,1000)
 })
 test('concurrent cloud previews share signed-URL requests without reusing an expired response', async () => {
   const pending = new Map()

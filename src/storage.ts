@@ -1,4 +1,4 @@
-import { shareAttachmentRead } from './attachmentPreview'
+import { shareAttachmentRead, leaseAttachmentRead, type AttachmentUrlEntry } from './attachmentPreview'
 import { createClient } from '@supabase/supabase-js'
 import type { CachedWorkspace, Workspace } from './model'
 import { sameJson } from './workspacePatch'
@@ -298,8 +298,8 @@ export async function uploadFile(scope: string, file: File) {
   return ATTACHMENT_PREFIX + id
 }
 
-const localFileUrls = new Map<string, Promise<string>>()
-const chunkUrls = new Map<string, Promise<string>>()
+const localFileUrls = new Map<string, AttachmentUrlEntry>()
+const chunkUrls = new Map<string, AttachmentUrlEntry>()
 const signingFiles = new Map<string, Promise<string>>()
 
 export function attachmentParts(scope: string, value: string) {
@@ -334,18 +334,24 @@ export function attachmentParts(scope: string, value: string) {
     } }
 }
 
-function resolveChunks(scope: string, value: string) {
+function resolveLease(lease: ReturnType<typeof leaseAttachmentRead>, retain?: (release: () => void) => void) {
+  if (retain) retain(lease.release)
+  else void lease.promise.then(() => setTimeout(lease.release, 60_000), lease.release)
+  return lease.promise
+}
+
+function resolveChunks(scope: string, value: string, retain?: (release: () => void) => void) {
   const { count, mime, read } = attachmentParts(scope, value)
   const key = scope + '/' + value
-  return shareAttachmentRead(chunkUrls, key, async () => {
+  return resolveLease(leaseAttachmentRead(chunkUrls, key, async () => {
     const parts: Blob[] = []
     for (let index = 0; index < count; index++) parts.push(await read(index))
     return URL.createObjectURL(new Blob(parts, { type: mime }))
-  }, true)
+  }), retain)
 }
 
-export async function resolveFile(scope: string, value: string) {
-  if (value.startsWith('listva-chunks:')) return resolveChunks(scope, value)
+export async function resolveFile(scope: string, value: string, retain?: (release: () => void) => void) {
+  if (value.startsWith('listva-chunks:')) return resolveChunks(scope, value, retain)
   if (!value.startsWith(ATTACHMENT_PREFIX)) return value
   const id = value.slice(ATTACHMENT_PREFIX.length)
   if (!isLocalScope(scope) && cloud) {
@@ -355,11 +361,11 @@ export async function resolveFile(scope: string, value: string) {
       return data.signedUrl
     })
   }
-  return shareAttachmentRead(localFileUrls, id, async () => {
+  return resolveLease(leaseAttachmentRead(localFileUrls, id, async () => {
     const file = await readLocal<Blob>('attachments', id)
     if (!file) throw new Error('Файл недоступен на этом устройстве.')
     return URL.createObjectURL(file)
-  }, true)
+  }), retain)
 }
 export type CloudWorkspace = { revision: number; document: Workspace; storageRevision?: number }
 

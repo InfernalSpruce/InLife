@@ -65,6 +65,8 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
   renderDatabase?: (id: string) => ReactNode
   renderPageLink?: (id: string, style: PageLinkStyle, change?: (props: Partial<PageLinkStyle>) => void) => ReactNode
 }) {
+  const attachmentReleases = useRef(new Map<string, () => void>())
+  const attachmentAlive = useRef(true)
   const editor = useCreateBlockNote({
     schema: editorSchema,
     extensions: [syntaxHighlighter],
@@ -86,8 +88,16 @@ export function Editor({ page, reveal, scope, theme, readOnly = false, publicVie
         throw error
       }
     },
-    resolveFileUrl: url => resolveFile(scope, url),
+        resolveFileUrl: url => resolveFile(scope, url, release => {
+      if (!attachmentAlive.current) { release(); return }
+      attachmentReleases.current.get(url)?.()
+      attachmentReleases.current.set(url, release)
+    }),
   })
+  useEffect(() => {
+    attachmentAlive.current = true
+    return () => { attachmentAlive.current = false; attachmentReleases.current.forEach(release => release()); attachmentReleases.current.clear() }
+  }, [editor])
   const applied = useRef(page.blocks)
   const replacing = useRef(false)
 
