@@ -1,10 +1,11 @@
 import type { BuildinArchive } from './buildinImport'
 import type { NoteBlock } from './editorSchema'
-import { buildinBlock, buildinInline, buildinTable, buildinUrl, isBuildinDiscarded } from './buildinBlocks'
+import { buildinBlock, buildinInline, buildinTable, buildinUrl, isBuildinDiscarded, unnamedBuildinReferences } from './buildinBlocks'
 import { buildinId, SELECTED_BUILDIN_PAGES } from './buildinIds'
 import { buildinDatabaseFields, buildinRecordCells, checkBuildinDatabaseLinks } from './buildinDatabase'
 import { buildinDatabaseView } from './buildinDatabaseView'
 import type { Database, Page } from './model'
+import { rememberBuildinAnchor, type AnchorPart } from './buildinAnchorLinks'
 import { pageParentCycles } from './pageHierarchy'
 import { directFileLimit, directBuildinFileCount, materializeDirectBuildinFiles, rememberDirectBuildinFiles, type DirectFile } from './buildinAttachments'
 
@@ -305,6 +306,7 @@ async function collectBuildinSelection(source: BuildinSource, ids: Set<string>, 
   const databases = new Map<string, Database>()
   const rawIds = new Map<string, Promise<string>>()
   const privateFiles: DirectFile[] = []
+  const sourceBlocks = new WeakMap<NoteBlock, string>()
   const fileOccurrences = new Map<string, number>()
   const inlineOwners = new Map<string, string>()
   const standaloneDatabases = new Set<string>()
@@ -378,6 +380,7 @@ async function collectBuildinSelection(source: BuildinSource, ids: Set<string>, 
     }
     const visited = new Set([...ancestors, parent])
     const result: NoteBlock[] = []
+    const append = (block: NoteBlock, id: string) => { sourceBlocks.set(block, id); result.push(block) }
     const linkedPages = new Set<string>()
     const linkedDatabases = new Set<string>()
     const all: Dict[] = embedded ?? []
@@ -408,13 +411,13 @@ async function collectBuildinSelection(source: BuildinSource, ids: Set<string>, 
           if (hostId && hostId !== pageId && !linkedPages.has(hostId)) {
             linkedPages.add(hostId)
             if (!confirmedParents.has(hostId)) confirmedParents.set(hostId, pageId)
-            result.push({ type: 'listvaSubpage', props: { pageId: hostId, appearance: 'row' } })
+            append({ type: 'listvaSubpage', props: { pageId: hostId, appearance: 'row' } }, id)
           }
         } else if (databaseId) {
           if (!inlineOwners.has(databaseSource)) inlineOwners.set(databaseSource, pageId)
           if (!linkedDatabases.has(databaseId)) {
             linkedDatabases.add(databaseId)
-            result.push({ type: 'listvaDatabase', props: { databaseId } })
+            append({ type: 'listvaDatabase', props: { databaseId } }, id)
           }
         }
         finished()
@@ -428,24 +431,24 @@ async function collectBuildinSelection(source: BuildinSource, ids: Set<string>, 
         if (child && child.id !== pageId && !linkedPages.has(child.id)) {
           linkedPages.add(child.id)
           if (!confirmedParents.has(child.id)) confirmedParents.set(child.id, pageId)
-          result.push({ type: 'listvaSubpage', props: { pageId: child.id, appearance: 'row' } })
+          append({ type: 'listvaSubpage', props: { pageId: child.id, appearance: 'row' } }, id)
         }
         finished()
         if (type === 'child_page' || child) continue
       }
       if (type === 'table_row') {
         const table = buildinTable({}, [raw])
-        if (table) result.push(table)
+        if (table) append(table, id)
         continue
       }
       if (type === 'table') {
         const rows = entries(value.children)
         const available = rows.length > 0 || await readAvailable(() => remaining('buildin_get_block_children', { block_id: id }, undefined, undefined, rows, read), 'Строки обычной таблицы')
         const table = buildinTable(value, rows)
-        if (table) result.push(table)
+        if (table) append(table, id)
         else if (available) {
           const empty = buildinTable(value, [{ type: 'table_row', table_row: { cells: [[]] } }])
-          if (empty) result.push(empty)
+          if (empty) append(empty, id)
         } else {
           const sourcePage = sourcePageIds.get(pageId) ?? parent
           const url = 'https://buildin.ai/docs/' + sourcePage
@@ -500,12 +503,12 @@ async function collectBuildinSelection(source: BuildinSource, ids: Set<string>, 
           if (!confirmedParents.has(target.id)) confirmedParents.set(target.id, pageId)
           if (!linkedPages.has(target.id)) {
             linkedPages.add(target.id)
-            result.push({ type: 'listvaSubpage', props: { pageId: target.id, appearance: 'row' } })
+            append({ type: 'listvaSubpage', props: { pageId: target.id, appearance: 'row' } }, id)
           }
           continue
         }
       }
-      result.push(converted)
+      append(converted, id)
     }
     if (!bodyRead && !ancestors.size && sourcePageIds.get(pageId) === parent) {
       const owner = pageByInternalId.get(pageId)
@@ -755,16 +758,53 @@ async function collectBuildinSelection(source: BuildinSource, ids: Set<string>, 
   if (!pages.size) throw new Error('В выбранном пространстве Buildin нет доступных страниц или баз. ' + [...warnings].slice(0, 2).join(' '))
   if (omitted) warnings.add('Пропущено недоступных частей: ' + omitted + '.')
 
+  const anchors = new Map<string, Map<string, NoteBlock | null>>()
+  for (const owner of pages.values()) {
+    const targets = new Map<string, NoteBlock | null>()
+    const visit = (items: NoteBlock[]) => {
+      for (const block of items) {
+        const source = sourceBlocks.get(block)
+        if (source) targets.set(source, targets.has(source) ? null : block)
+        if (block.children && block.type !== 'listvaSynced') visit(block.children)
+      }
+    }
+    visit(owner.blocks)
+    anchors.set(owner.id, targets)
+  }
   async function linkInline(content: Extract<NoteBlock['content'], unknown[]>, ownerId: string) {
     return Promise.all(content.map(async part => {
       if (typeof part !== 'object' || !part || (part.type !== 'link' && part.type !== 'listvaPageLink')) return part
       const reference = part.type === 'listvaPageLink'
       const match = part.type === 'link' && /^https:\/\/(?:[a-z0-9-]+\.)?buildin\.ai\/[^?#]*?([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|[a-f0-9]{32})(?:[?#/]|$)/i.exec(part.href)
+      const address = match && part.type === 'link' ? new URL(part.href) : undefined
       const id = reference ? buildinId(part.props?.pageId) : match && buildinId(match[1])
       const databaseParent = id && inlineOwners.get(id)
       const page = id && (pages.get(id) ?? pages.get('host:' + id) ?? (databaseParent ? pageByInternalId.get(databaseParent) : undefined))
-      if (page && (reference || page.id !== ownerId)) return { type: 'listvaPageLink' as const, props: { pageId: page.id, keepInline: reference, blockId: '' }, content: part.content }
-      return reference ? { ...part, props: { pageId: id ? await mapId(id) : '', keepInline: true, blockId: '' } } : part
+      const legacy = page && (reference || page.id !== ownerId)
+        ? { type: 'listvaPageLink' as const, props: { pageId: page.id, keepInline: reference, blockId: '' }, content: part.content }
+        : reference ? { ...part, props: { pageId: id ? await mapId(id) : '', keepInline: true, blockId: '' } } : part
+      const hash = match && address?.hash.slice(1)
+      const query = match && address?.searchParams.get('block')
+      const block = reference ? buildinId(part.props?.blockId) : buildinId(hash) ?? buildinId(query)
+      if (!block) {
+        if (reference && page && unnamedBuildinReferences.has(part) && Array.isArray(part.content)) {
+          const renamed = { ...legacy, content: part.content.map(item => ({ ...item, text: page.title })) }
+          rememberBuildinAnchor(renamed, renamed, legacy)
+          return renamed
+        }
+        if (part.type === 'link' && (hash || query)) { rememberBuildinAnchor(part, part, legacy); return part }
+        return legacy
+      }
+      const fallback: AnchorPart = part.type === 'link' ? part : { type: 'link', href: 'https://buildin.ai/' + id + '#' + block, content: part.content ?? [] }
+      const target = page && anchors.get(page.id)?.get(block)
+      if (!target || !page || (hash && !buildinId(hash)) || (query && buildinId(query) !== block)) {
+        rememberBuildinAnchor(fallback, fallback, legacy)
+        return fallback
+      }
+      target.id ||= 'buildin-block-' + block
+      const link = { type: 'listvaPageLink' as const, props: { pageId: page.id, keepInline: true, blockId: target.id }, content: part.content }
+      rememberBuildinAnchor(link, fallback, legacy)
+      return link
     }))
   }
   async function linkPages(items: NoteBlock[], ownerId: string) {

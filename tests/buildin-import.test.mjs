@@ -1738,3 +1738,51 @@ test('a new connection invalidates a freshly selected direct link', async () => 
   assert.equal(imported.pages[0].title, current)
   assert.equal(calls.filter(call => call.action === 'buildin_get_page').length, 2)
 })
+
+
+test('direct import preserves exact block anchors, nested and table links, styles and unavailable URL fallbacks', async () => {
+  const targetId = id(901), tableId = id(902), missing = id(999), compact = value => value.replaceAll('-', '')
+  const url = (page, block) => 'https://buildin.ai/' + page + '#' + compact(block)
+  const mock = { ...source, roots: [page, { id: child, name: 'Lesson', database: false }] }
+  const same = url(root, id(904)), cross = url(child, targetId), unavailable = url(child, missing), wrongPage = url(root, targetId)
+  const link = (href, plain_text = 'Named link') => ({ href, plain_text, annotations: { bold: true } })
+  bridge((action, args) => {
+    if (action === 'buildin_get_page') return { data: { id: args.page_id, title: args.page_id === child ? 'Lesson' : 'Root' } }
+    const blocks = args.block_id === child ? [{ id: id(903), type: 'toggle', toggle: { rich_text: [{ plain_text: 'Parent' }], children: [fragment(901, 'Target')] } }]
+      : [fragment(904, 'Same page target'), { id: id(905), type: 'paragraph', paragraph: { rich_text: [link(same), link(cross), link(unavailable), link(wrongPage), link('https://buildin.ai/' + child + '?block=' + targetId),
+        { type: 'mention', plain_text: 'Mention', mention: { type: 'block', block: { id: targetId, page_id: child } } }, { type: 'mention', plain_text: 'Page mention', mention: { type: 'page', page: { id: child } }, href: cross }, link('https://example.test/' + child + '#' + targetId), { type: 'mention', mention: { type: 'page', page: { id: child } }, annotations: { italic: true } }, { type:'mention', plain_text:'Custom page name', mention: { type:'page', page:{id:child} } }] } },
+        { id: tableId, type: 'table', table: { children: [{ id: id(906), type:'table_row', table_row: { cells: [[link(cross, 'Cell')]] } }] } }]
+    return { data: list(blocks) }
+  })
+  const archive = await readBuildinSelection(mock, new Set([root, child]), () => {})
+  const workspace = mergeBuildinWorkspace({ schema: 1, pages: [], databases: [] }, archive)
+  const from = workspace.pages.find(page => page.title === 'Root'), to = workspace.pages.find(page => page.title === 'Lesson')
+  const [sameLink, nested, unknown, wrong, query, mention, mentionHref, external, unnamed, named] = from.blocks[1].content
+  for (const part of [nested, query, mention, mentionHref, from.blocks[2].content.rows[0].cells[0].content[0]]) {
+    assert.equal(part.type, 'listvaPageLink'); assert.equal(part.props.pageId, to.id); assert.equal(part.props.blockId, to.blocks[0].children[0].id); assert.equal(part.props.keepInline, true)
+  }
+  assert.equal(sameLink.props.pageId, from.id); assert.equal(sameLink.props.blockId, from.blocks[0].id)
+  assert.equal(nested.content[0].text, 'Named link'); assert.equal(nested.content[0].styles.bold, true)
+  assert.equal(unnamed.content[0].text, 'Lesson'); assert.equal(unnamed.content[0].styles.italic, true); assert.equal(named.content[0].text, 'Custom page name');
+  assert.equal(unknown.href, unavailable); assert.equal(wrong.href, wrongPage); assert.equal(external.type, 'link')
+  const old = { ...to, blocks: [{ ...to.blocks[0], children: [{ ...to.blocks[0].children[0], id: 'old-path-id' }] }] }
+  const combined = mergeBuildinWorkspace({ schema: 1, pages: [old], databases: [] }, archive)
+  assert.deepEqual(combined.pages.find(page => page.id === to.id), old)
+  assert.equal(combined.pages.find(page => page.id === from.id).blocks[1].content[1].href, cross)
+})
+
+
+test('legacy partial import resumes without changing old IDs and leaves unverified old targets external', async () => {
+  const target = id(930), href = 'https://buildin.ai/' + root + '#' + target
+  const first = fragment(930, 'Old target')
+  const second = { id: id(931), type: 'paragraph', paragraph: { rich_text: [{ plain_text: 'Old reference', href }] } }
+  bridge((action, args) => action === 'buildin_get_page' ? { data: { id: root, title: 'Root' } } : { data: list([first, second]) })
+  const incoming = await readBuildinSelection(source, new Set([root]), () => {})
+  const pageId = incoming.pages[0].id
+  const old = { ...incoming.pages[0], buildinPartialPrefix: 1, blocks: [{ ...incoming.pages[0].blocks[0], id: 'block-' + pageId + '-0' }] }
+  const result = mergeBuildinWorkspace({ schema: 1, pages: [old], databases: [] }, incoming)
+  assert.equal(result.pages[0].buildinPartialPrefix, undefined)
+  assert.equal(result.pages[0].blocks[0].id, old.blocks[0].id)
+  assert.equal(result.pages[0].blocks[1].content[0].href, href)
+  assert.strictEqual(mergeBuildinWorkspace({ schema: 1, pages: [{ ...old, blocks: [{ ...old.blocks[0], content: 'edited' }] }], databases: [] }, incoming).pages[0].blocks.length, 1)
+})

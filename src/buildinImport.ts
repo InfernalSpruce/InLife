@@ -1,3 +1,4 @@
+import { fallbackMissingBuildinAnchors, legacyBuildinAnchorBlocks } from './buildinAnchorLinks'
 import { reconcileImportedSyncCopies } from './syncedBlocks'
 import { identifyImportedBlocks, prepareWorkspaceBlocks, prepareWorkspacePage } from './workspaceBlocks'
 import { hasPageParentCycle, hasRecordParentCycle, pageParentCycles } from './pageHierarchy'
@@ -301,7 +302,8 @@ export function mergeBuildinWorkspace(current: Workspace, archive: BuildinArchiv
       prefixContext!.databases, prefixContext!.pages, legacyLinkRows).blocks
     const identified = identifyImportedBlocks(page.id, blocks)
     // Older partial imports converted styled links into plain rows.
-    return [blocks, identified].some(items => sameJson(page.blocks, normalize(items)) ||
+    const legacy = legacyBuildinAnchorBlocks(blocks)
+    return [blocks, identified, legacy, identifyImportedBlocks(page.id, legacy)].some(items => sameJson(page.blocks, normalize(items)) ||
       sameJson(page.blocks, normalize(items, true)))
   }
   let pagesUpdated = false
@@ -385,8 +387,10 @@ export function mergeBuildinWorkspace(current: Workspace, archive: BuildinArchiv
   })
   const databases = archive.databases.filter(database => !databaseIds.has(database.id))
   if (!pages.length && !databases.length && !updated && !pagesUpdated) return current
-  return prepareWorkspaceBlocks(normalizeWorkspaceDates({
+  const merged = prepareWorkspaceBlocks(normalizeWorkspaceDates({
     ...current, pages: [...retained, ...reconcileImportedSyncCopies(retained, pages).map(page => ({ ...page,
       blocks: identifyImportedBlocks(page.id, page.blocks) }))], databases: [...existing, ...databases],
   }))
+  const checkedPages = fallbackMissingBuildinAnchors(merged.pages, current.pages)
+  return { ...merged, pages: checkedPages }
 }

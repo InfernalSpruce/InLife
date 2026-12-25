@@ -39,6 +39,8 @@ function colors(value: Dict) {
   }
 }
 
+export const unnamedBuildinReferences = new WeakSet<object>()
+
 export function buildinInline(input: unknown) {
   const value = typeof input === 'string' ? [{ plain_text: input }] : list(input)
   return value.map(part => {
@@ -48,7 +50,14 @@ export function buildinInline(input: unknown) {
     const mention = buildinObject(raw.mention)
     const page = buildinId(buildinObject(mention.page).id ?? mention.page_id ?? (mention.type === 'page' ? mention.id : undefined))
     const database = buildinId(buildinObject(mention.database).id ?? mention.database_id ?? (mention.type === 'database' ? mention.id : undefined))
-    const label = text(raw.plain_text) || text(source.content) || text(equation.expression)
+    const mentionBlock = buildinObject(mention.block)
+    const anchor = buildinId(mentionBlock.id ?? mention.block_id ?? (mention.type === 'block' ? mention.id : undefined) ?? buildinObject(mention.page).block_id)
+    const anchorPage = page ?? buildinId(mentionBlock.page_id ?? mentionBlock.pageId ?? mention.page_id ?? mention.pageId)
+    const href = buildinUrl(raw.href, true) ?? buildinUrl(buildinObject(source.link).url, true)
+    const targetUrl = href && /^https:\/\/(?:[a-z0-9-]+\.)?buildin\.ai\//i.test(href) ? new URL(href) : undefined
+    const explicitAnchor = buildinId(targetUrl?.hash.slice(1)) ?? buildinId(targetUrl?.searchParams.get('block'))
+    const suppliedLabel = text(raw.plain_text) || text(source.content) || text(equation.expression)
+    const label = suppliedLabel
       || (page ? 'Страница Buildin' : database ? 'База Buildin' : '')
     if (!label) return
     const style = buildinObject(raw.annotations)
@@ -59,9 +68,13 @@ export function buildinInline(input: unknown) {
       ...((style.code === true || raw.type === 'equation') && { code: true as const }),
       ...(textColor && { textColor }), ...(backgroundColor && { backgroundColor }),
     } }
-    if (page || database) return { type: 'listvaPageLink' as const, props: { pageId: (page ?? database)!, keepInline: true, blockId: '' }, content: [item] }
-    const href = buildinUrl(raw.href, true) ?? buildinUrl(buildinObject(source.link).url, true)
-      ?? (page ? 'https://buildin.ai/docs/' + page : database ? 'https://buildin.ai/database/' + database : undefined)
+    if (href && explicitAnchor) return { type: 'link' as const, href, content: [item] }
+    if (anchor && anchorPage) return { type: 'link' as const, href: 'https://buildin.ai/' + anchorPage + '#' + anchor, content: [item] }
+    if (page || database) {
+      const reference = { type: 'listvaPageLink' as const, props: { pageId: (page ?? database)!, keepInline: true, blockId: '' }, content: [item] }
+      if (!suppliedLabel) unnamedBuildinReferences.add(reference)
+      return reference
+    }
     return href ? { type: 'link' as const, href, content: [item] } : item
   }).filter(part => part !== undefined)
 }
@@ -111,7 +124,8 @@ export function buildinBlock(type: string, value: Dict, children: NoteBlock[] | 
     case 'link_page': {
       const page = buildinId(value.page_id ?? value.pageId ?? value.id)
       const db = buildinId(value.database_id ?? value.databaseId)
-      const href = buildinUrl(value.url) ?? (page ? 'https://buildin.ai/docs/' + page : db ? 'https://buildin.ai/database/' + db : sourceUrl)
+      const anchor = buildinId(value.block_id ?? value.blockId)
+      const href = buildinUrl(value.url) ?? (page ? 'https://buildin.ai/docs/' + page + (anchor ? '#' + anchor : '') : db ? 'https://buildin.ai/database/' + db : sourceUrl)
       return { type: 'paragraph', content: [link(href, plain(value.title) || 'Страница Buildin')], children }
     }
     case 'image': case 'file': case 'video': case 'audio': case 'pdf': {
