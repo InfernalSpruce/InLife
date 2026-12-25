@@ -113,3 +113,14 @@ test('workspace record search recognizes displayed dates and numbers as well as 
     assert.equal(hit.snippet.match, match)
   }
 })
+test('search highlights a decomposed match near the beginning of a long imported block', async () => {
+  const bundle = await rolldown({ input: './src/workspaceSearch.ts' })
+  const { output } = await bundle.generate({ format: 'es' })
+  await bundle.close()
+  const { searchWorkspace } = await import('data:text/javascript;base64,' + Buffer.from(output[0].code).toString('base64'))
+  const value = 'Cafe\u0301 ' + 'x'.repeat(150000)
+  const page = { id:'fixture', title:'Title', parentId:null, icon:'file', databaseIds:[], blocks:[{type:'paragraph',content:value}] }
+  const [hit] = searchWorkspace([page], [], 'Caf\u00e9')
+  assert.equal(hit.snippet.match, 'Cafe\u0301')
+  assert.equal(hit.snippet.before, '')
+})

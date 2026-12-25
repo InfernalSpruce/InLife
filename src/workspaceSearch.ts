@@ -20,11 +20,12 @@ const passage = (text: string, block?: BlockPath): Passage => {
 }
 function originalSpan(part: Passage, start: number, length: number) {
   if (part.text.length === part.normalized.length && part.text.normalize('NFC') === part.text) return [start, start + length] as const
-  const segments = segmenter ? Array.from(segmenter.segment(part.text), item => item.segment)
+  const segments = segmenter ? segmenter.segment(part.text)
     : part.text.match(/\P{Mark}\p{Mark}*|\p{Mark}+/gu) ?? []
   let original = 0, normalized = 0
   let first = 0
-  for (const char of segments) {
+  for (const segment of segments) {
+    const char = typeof segment === 'string' ? segment : segment.segment
     const next = normalized + normalizeSearch(char).length
     if (normalized <= start && start < next) first = original
     original += char.length
