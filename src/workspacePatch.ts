@@ -22,15 +22,23 @@ function collectionPatch<T extends Item, P>(
   before: T[], after: T[], compareValues: boolean, change: (previous: T | undefined, current: T) => P,
 ): CollectionPatch<P> | undefined {
   if (before === after) return
-  const existing = new Map(before.map(item => [item.id, item]))
-  if (existing.size !== before.length || new Set(after.map(item => item.id)).size !== after.length)
-    throw new Error('Duplicate workspace IDs')
   const ordered = before.length !== after.length || after.some((item, index) => item.id !== before[index].id)
-  const changed = Object.fromEntries(after.flatMap(item => {
-    const previous = existing.get(item.id)
-    return previous === item || (compareValues && sameJson(previous, item)) ? [] : [[item.id, change(previous, item)]]
-  }))
-  return ordered || Object.keys(changed).length ? { changed, order: ordered ? after.map(item => item.id) : undefined } : undefined
+  // Most edits keep their collection order. Index by ID only for inserts, deletions and moves.
+  const existing = ordered ? new Map<string, T>() : undefined
+  if (existing) {
+    for (const item of before) existing.set(item.id, item)
+    if (existing.size !== before.length) throw new Error('Duplicate workspace IDs')
+  }
+  const seen = new Set<string>()
+  const changed: [string, P][] = []
+  for (let index = 0; index < after.length; index++) {
+    const item = after[index]
+    if (seen.has(item.id)) throw new Error('Duplicate workspace IDs')
+    seen.add(item.id)
+    const previous = existing ? existing.get(item.id) : before[index]
+    if (previous !== item && (!compareValues || !sameJson(previous, item))) changed.push([item.id, change(previous, item)])
+  }
+  return ordered || changed.length ? { changed: Object.fromEntries(changed), order: ordered ? after.map(item => item.id) : undefined } : undefined
 }
 
 export function workspacePatch(before: Workspace, after: Workspace, compareValues = false): WorkspacePatch | undefined {
