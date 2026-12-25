@@ -1677,3 +1677,64 @@ test('imported duplicate block IDs are repaired deterministically without droppi
   assert.deepEqual(collect(prepareWorkspaceBlocks({schema:1,pages:[page],databases:[]}).pages[0].blocks),output)
   assert.strictEqual(mergeBuildinWorkspace(first,archive),first)
 })
+
+test('an immediately selected page link reuses metadata once, then rereads it on a later import', async () => {
+  let version = 0
+  const calls = bridge((action, args) => {
+    if (action === 'buildin_get_page') return { data: { id: args.page_id, title: 'Version ' + ++version } }
+    assert.equal(action, 'buildin_get_block_children')
+    return { data: list([fragment(900, 'body')]) }
+  })
+  const selected = await buildinPageFromLink(root)
+  const direct = { ...source, roots: [selected] }
+  assert.equal((await readBuildinSelection(direct, new Set([root]), () => {})).pages[0].title, 'Version 1')
+  assert.deepEqual(calls.map(call => call.action), ['buildin_get_page', 'buildin_get_block_children'])
+  assert.equal((await readBuildinSelection(direct, new Set([root]), () => {})).pages[0].title, 'Version 2')
+  assert.equal(calls.filter(call => call.action === 'buildin_get_page').length, 2)
+})
+
+test('link metadata expires before a delayed import and preserves changes made in Buildin', async t => {
+  let now = 100000
+  t.mock.method(Date, 'now', () => now)
+  let current = 'before edit'
+  const calls = bridge((action, args) => action === 'buildin_get_page'
+    ? { data: { id: args.page_id, title: current } } : { data: list([fragment(901, 'body')]) })
+  const selected = await buildinPageFromLink(root)
+  now += 60_000
+  current = 'after edit'
+  const imported = await readBuildinSelection({ ...source, roots: [selected] }, new Set([root]), () => {})
+  assert.equal(imported.pages[0].title, current)
+  assert.equal(calls.filter(call => call.action === 'buildin_get_page').length, 2)
+})
+
+test('direct database link reuses metadata but always reads records and views', async () => {
+  const database = id(902), row = id(903)
+  const calls = bridge((action) => {
+    if (action === 'buildin_get_page') return { error: 'Not a page', status: 404 }
+    if (action === 'buildin_get_database') return { data: { id: database, title: 'Linked database', properties: {} } }
+    if (action === 'buildin_list_database_views') return { data: list([]) }
+    assert.equal(action, 'buildin_query_database')
+    return { data: list([{ id: row, title: 'Record', has_children: false }]) }
+  })
+  const selected = await buildinPageFromLink(database)
+  const imported = await readBuildinSelection({ ...source, roots: [selected] }, new Set([database]), () => {})
+  assert.equal(imported.databases[0].rows.length, 1)
+  assert.deepEqual(calls.map(call => call.action), ['buildin_get_page', 'buildin_get_database', 'buildin_list_database_views', 'buildin_query_database'])
+})
+
+test('a new connection invalidates a freshly selected direct link', async () => {
+  let current = 'original'
+  const calls = bridge((action, args) => {
+    if (action === 'connect') return { data: { restricted: true } }
+    if (action === 'buildin_search') return { data: list([]) }
+    if (action === 'buildin_get_page') return { data: { id: args.page_id, title: current } }
+    assert.equal(action, 'buildin_get_block_children')
+    return { data: list([fragment(904, 'body')]) }
+  })
+  const selected = await buildinPageFromLink(root)
+  await connectBuildin()
+  current = 'updated'
+  const imported = await readBuildinSelection({ ...source, roots: [selected] }, new Set([root]), () => {})
+  assert.equal(imported.pages[0].title, current)
+  assert.equal(calls.filter(call => call.action === 'buildin_get_page').length, 2)
+})

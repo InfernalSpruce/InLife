@@ -73,19 +73,23 @@ export async function materializeDirectBuildinFiles(archive: BuildinArchive, sco
     active.set(source.key, request)
     return await request
   }
-  // Limit simultaneous 8 MB files; wait for every started transfer before reporting an error.
-  for (let offset = 0; offset < transfer.pending.length; offset += 3) {
-    const batch = transfer.pending.slice(offset, offset + 3)
-    const results = await Promise.allSettled(batch.map(async source => {
-      const url = await transferFile(source)
-      progress(++completed)
-      return url
-    }))
-    for (const [index, item] of results.entries()) {
-      if (item.status === 'rejected') throw item.reason
-      applyFile(batch[index], item.value)
+  // Reuse a freed slot immediately, but wait for all in-flight saves before throwing.
+  const pending = transfer.pending
+  const urls: (string | undefined)[] = new Array(pending.length)
+  let cursor = 0
+  let failure: { reason: unknown } | undefined
+  async function worker() {
+    while (!failure && cursor < pending.length) {
+      const index = cursor++
+      try {
+        urls[index] = await transferFile(pending[index])
+        progress(++completed)
+      } catch (reason) { failure ??= { reason } }
     }
   }
+  await Promise.all(Array.from({ length: Math.min(3, urls.length) }, worker))
+  if (failure) throw failure.reason
+  pending.forEach((source, index) => applyFile(source, urls[index]))
   function applyFile(source: DirectFile, url: string | undefined) {
     if (!url) missed++
     else if ('block' in source) {

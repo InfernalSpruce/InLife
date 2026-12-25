@@ -38,6 +38,9 @@ internal sealed class BuildinConnection
     private int sequence;
     private DateTimeOffset nextToolCall;
     private DateTimeOffset blockedUntil;
+    private string cachedAttachmentProperty;
+    private DateTimeOffset cachedAttachmentUntil;
+    private readonly Dictionary<string, string> cachedAttachmentUrls = new Dictionary<string, string>(StringComparer.Ordinal);
     internal event Action<DateTimeOffset> CoolingDown;
 
     internal async Task<object> Execute(string action, Dictionary<string, object> args)
@@ -47,18 +50,28 @@ internal sealed class BuildinConnection
             await mediaGate.WaitAsync();
             try
             {
-                Uri address;
+                Tuple<Uri, bool> address;
                 await gate.WaitAsync();
                 try { address = await ResolveAttachment(args ?? new Dictionary<string, object>()); }
                 finally { gate.Release(); }
                 // CDN reads do not use MCP credentials or consume its request budget.
-                return await DownloadAttachment(address);
+                try { return await DownloadAttachment(address.Item1); }
+                catch (BuildinReadException error)
+                {
+                    if (!address.Item2 || (error.Status != 403 && error.Status != 404)) throw;
+                }
+                // A cached signed URL may have expired. Reauthorize once instead of losing the file.
+                await gate.WaitAsync();
+                try { ClearRecordAttachmentCache(); address = await ResolveAttachment(args); }
+                finally { gate.Release(); }
+                return await DownloadAttachment(address.Item1);
             }
             finally { mediaGate.Release(); }
         }
         await gate.WaitAsync();
         try
         {
+            ClearRecordAttachmentCache();
             if (action == "connect")
             {
                 available = null;
@@ -77,7 +90,7 @@ internal sealed class BuildinConnection
         finally { gate.Release(); }
     }
 
-    private async Task<Uri> ResolveAttachment(Dictionary<string, object> args)
+    private async Task<Tuple<Uri, bool>> ResolveAttachment(Dictionary<string, object> args)
     {
         Guid id;
         var blockId = Text(args, "block_id");
@@ -89,6 +102,7 @@ internal sealed class BuildinConnection
             throw new InvalidDataException("Некорректная ссылка на вложение Buildin.");
 
         object file;
+        bool cached = false;
         if (pageId == null && propertyId == null && Guid.TryParseExact(blockId, "D", out id))
         {
             var data = AsObject(await Tool("buildin_get_download_url", new Dictionary<string, object>
@@ -100,7 +114,8 @@ internal sealed class BuildinConnection
         else if (blockId == null && Guid.TryParseExact(pageId, "D", out id) &&
             !String.IsNullOrEmpty(propertyId) && propertyId.Length <= 256 && !propertyId.Any(Char.IsControl))
         {
-            file = await ReadRecordAttachment(id, propertyId, key);
+            var result = await ReadRecordAttachment(id, propertyId, key);
+            file = result.Item1; cached = result.Item2;
             if (file == null) throw new BuildinReadException("buildin_get_page_property", 404);
         }
         else throw new InvalidDataException("Некорректная ссылка на вложение Buildin.");
@@ -112,7 +127,7 @@ internal sealed class BuildinConnection
             !address.AbsolutePath.StartsWith("/s3/", StringComparison.Ordinal))
             throw new BuildinReadException("Buildin не предоставил безопасный адрес вложения.", 404);
 
-        return address;
+        return Tuple.Create(address, cached);
     }
 
     private static async Task<object> DownloadAttachment(Uri address)
@@ -147,40 +162,74 @@ internal sealed class BuildinConnection
         catch (OperationCanceledException) { throw new BuildinReadException("Buildin не успел отдать вложение.", 408); }
     }
 
-    private async Task<object> ReadRecordAttachment(Guid pageId, string propertyId, string key)
+    private void ClearRecordAttachmentCache()
     {
+        cachedAttachmentProperty = null;
+        cachedAttachmentUrls.Clear();
+    }
+
+    private async Task<Tuple<object, bool>> ReadRecordAttachment(Guid pageId, string propertyId, string key)
+    {
+        // Reuse only recently authorized pages of the same record property; misses still query Buildin.
+        var identity = pageId.ToString("D") + ":" + propertyId;
+        if (cachedAttachmentProperty == identity && cachedAttachmentUntil > DateTimeOffset.UtcNow)
+        {
+            string url;
+            if (cachedAttachmentUrls.TryGetValue(key, out url) && url != null)
+                return Tuple.Create((object)new Dictionary<string, object> { { "url", url } }, true);
+        }
+        ClearRecordAttachmentCache();
+        cachedAttachmentProperty = identity;
         var parameters = new Dictionary<string, object> { { "page_id", pageId.ToString("D") },
             { "property_id", propertyId }, { "page_size", 100 } };
         var used = new HashSet<string>(StringComparer.Ordinal);
-        for (var page = 0; page < 8; page++)
+        try
         {
-            var response = AsObject(await Tool("buildin_get_page_property", parameters));
-            string next;
-            var file = FindPropertyAttachment(response, key, out next);
-            if (file != null) return file;
-            if (String.IsNullOrEmpty(next) || !used.Add(next)) break;
-            parameters["start_cursor"] = next;
+            for (var page = 0; page < 8; page++)
+            {
+                var response = AsObject(await Tool("buildin_get_page_property", parameters));
+                if (page == 0) cachedAttachmentUntil = DateTimeOffset.UtcNow.AddSeconds(10);
+                string next;
+                Dictionary<string, object> file = null;
+                foreach (var candidate in PropertyAttachments(response, out next))
+                {
+                    var name = Text(candidate, "oss_name");
+                    var url = Text(candidate, "url");
+                    if (name == key && file == null) file = candidate;
+                    if (name != null && name.Length <= 1024 && cachedAttachmentUrls.Count < 800 && !cachedAttachmentUrls.ContainsKey(name))
+                        cachedAttachmentUrls.Add(name, url != null && url.Length <= 8192 ? url : null);
+                }
+                if (file != null) return Tuple.Create((object)file, false);
+                if (String.IsNullOrEmpty(next) || !used.Add(next)) break;
+                parameters["start_cursor"] = next;
+            }
+            return Tuple.Create((object)null, false);
         }
-        return null;
+        catch { ClearRecordAttachmentCache(); throw; }
     }
 
-    internal static object FindPropertyAttachment(Dictionary<string, object> response, string key, out string cursor)
+    private static IEnumerable<Dictionary<string, object>> PropertyAttachments(Dictionary<string, object> response, out string cursor)
     {
         cursor = null;
         object items;
         var type = Text(response, "type");
-        if (!String.IsNullOrEmpty(type) && type != "files") return null;
+        if (!String.IsNullOrEmpty(type) && type != "files") return new Dictionary<string, object>[0];
         if (!response.TryGetValue("files", out items))
         {
             object property, more;
             if (Text(response, "object") != "list" || !response.TryGetValue("property_item", out property) ||
-                !(property is Dictionary<string, object>) || Text((Dictionary<string, object>)property, "type") != "files" || !response.TryGetValue("results", out items)) return null;
+                !(property is Dictionary<string, object>) || Text((Dictionary<string, object>)property, "type") != "files" || !response.TryGetValue("results", out items)) return new Dictionary<string, object>[0];
             if (response.TryGetValue("has_more", out more) && more is bool && (bool)more)
                 cursor = Text(response, "next_cursor");
         }
         return (items as System.Collections.IEnumerable ?? new object[0]).OfType<Dictionary<string, object>>().Where(item => Text(item, "type") == "file")
             .Select(item => { object value; return item.TryGetValue("file", out value) ? value as Dictionary<string, object> : null; })
-            .FirstOrDefault(candidate => candidate != null && Text(candidate, "oss_name") == key);
+            .Where(candidate => candidate != null);
+    }
+
+    internal static object FindPropertyAttachment(Dictionary<string, object> response, string key, out string cursor)
+    {
+        return PropertyAttachments(response, out cursor).FirstOrDefault(candidate => Text(candidate, "oss_name") == key);
     }
 
     internal async Task<object> DiscoverSource()

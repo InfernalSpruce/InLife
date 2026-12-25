@@ -15,8 +15,9 @@ const richText = (value: unknown): string => text(value) || list(value).map(part
   text(object(object(part).text).content)).join('')
 const personName = (value: unknown): string => text(object(value).name) || text(object(value).id) || text(value)
 const safeHttp = (value: unknown) => {
+  if (typeof value !== 'string' || !value) return
   try {
-    const url = new URL(text(value))
+    const url = new URL(value)
     if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) return url.href
   } catch { /* Older exports may contain a private path instead. */ }
 }

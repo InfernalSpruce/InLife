@@ -10,8 +10,9 @@ const text = (value: unknown) => typeof value === 'string' ? value : ''
 const list = (value: unknown) => Array.isArray(value) ? value : []
 
 export function buildinUrl(raw: unknown, inline = false) {
+  if (typeof raw !== 'string' || !raw) return
   try {
-    const url = new URL(text(raw))
+    const url = new URL(raw)
     if (url.username || url.password || url.href.length > 4096) return
     if (url.protocol === 'https:' || inline && ['http:', 'mailto:', 'tel:'].includes(url.protocol)) return url.href
   } catch { }

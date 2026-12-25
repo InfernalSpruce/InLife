@@ -179,6 +179,7 @@ internal sealed class BuildinBridgeFixture : HttpMessageHandler
     private sealed class AttachmentMediaFixture : HttpMessageHandler
     {
         private int calls;
+        internal string FailOnce;
         internal readonly TaskCompletionSource<bool> First = new TaskCompletionSource<bool>();
         internal readonly TaskCompletionSource<bool> Second = new TaskCompletionSource<bool>();
         internal readonly TaskCompletionSource<bool> Finish = new TaskCompletionSource<bool>();
@@ -186,6 +187,11 @@ internal sealed class BuildinBridgeFixture : HttpMessageHandler
         {
             if (req.RequestUri.Host != "cdn2.buildin.ai" || !req.RequestUri.AbsolutePath.StartsWith("/s3/"))
                 throw new Exception("Unexpected media address");
+            if (FailOnce != null && req.RequestUri.AbsolutePath.EndsWith(FailOnce, StringComparison.Ordinal))
+            {
+                FailOnce = null;
+                return new HttpResponseMessage(HttpStatusCode.Forbidden);
+            }
             if (Interlocked.Increment(ref calls) == 1) First.TrySetResult(true);
             else Second.TrySetResult(true);
             await Finish.Task;
@@ -231,10 +237,78 @@ internal sealed class BuildinBridgeFixture : HttpMessageHandler
         Console.WriteLine("Passed: CDN downloads overlap serialized MCP authorization and preserve bytes.");
     }
 
+    private sealed class RecordFilesFixture : HttpMessageHandler
+    {
+        internal int Calls;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
+        {
+            var codec = new JavaScriptSerializer();
+            var rpc = codec.Deserialize<Dictionary<string, object>>(await req.Content.ReadAsStringAsync());
+            Calls++;
+            var files = new List<object>();
+            for (var index = 0; index < 3; index++) files.Add(new { type = "file", file = new {
+                oss_name = "s3/record-" + index, url = "https://cdn2.buildin.ai/s3/record-" + index } });
+            return new HttpResponseMessage(HttpStatusCode.OK) {
+                Content = new StringContent(codec.Serialize(new { id = rpc["id"], result = new {
+                  structuredContent = new { type = "files", files = files } } }), Encoding.UTF8, "application/json")
+            };
+        }
+    }
+
+    private static async Task VerifyRecordFileReads()
+    {
+        var tool = new RecordFilesFixture();
+        var media = new AttachmentMediaFixture();
+        media.Finish.TrySetResult(true);
+        var bridge = new BuildinConnection();
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(BuildinConnection).GetField("available", flags).SetValue(bridge, new HashSet<string> { "buildin_get_page_property" });
+        typeof(BuildinConnection).GetField("token", flags).SetValue(bridge, "synthetic");
+        typeof(BuildinConnection).GetField("http", flags).SetValue(bridge, new HttpClient(tool));
+        var mediaField = typeof(BuildinConnection).GetField("mediaHttp", BindingFlags.Static | BindingFlags.NonPublic);
+        var original = mediaField.GetValue(null);
+        using (var client = new HttpClient(media))
+        {
+            mediaField.SetValue(null, client);
+            try
+            {
+                var args = new Dictionary<string, object> { { "page_id", Guid.NewGuid().ToString("D") }, { "property_id", "file-field" } };
+                for (var index = 0; index < 3; index++)
+                {
+                    args["oss_name"] = "s3/record-" + index;
+                    var result = await bridge.Execute("inlife_read_buildin_attachment", args);
+                    if (!Equals(result.GetType().GetProperty("base64").GetValue(result, null), Convert.ToBase64String(Encoding.UTF8.GetBytes("fixture"))))
+                        throw new Exception("Record file bytes were changed");
+                }
+                if (tool.Calls != 1) throw new Exception("Expected one property read, got " + tool.Calls);
+                media.FailOnce = "record-1";
+                args["oss_name"] = "s3/record-1";
+                await bridge.Execute("inlife_read_buildin_attachment", args);
+                if (tool.Calls != 2) throw new Exception("Expired signed URL did not reauthorize once");
+                typeof(BuildinConnection).GetField("cachedAttachmentUntil", flags).SetValue(bridge, DateTimeOffset.UtcNow.AddSeconds(-1));
+                await bridge.Execute("inlife_read_buildin_attachment", args);
+                if (tool.Calls != 3) throw new Exception("Expired property cache was reused");
+                args["page_id"] = Guid.NewGuid().ToString("D");
+                await bridge.Execute("inlife_read_buildin_attachment", args);
+                if (tool.Calls != 4) throw new Exception("Property result crossed page boundary");
+                args["property_id"] = "another-field";
+                await bridge.Execute("inlife_read_buildin_attachment", args);
+                if (tool.Calls != 5) throw new Exception("Property result crossed field boundary");
+                args["oss_name"] = "s3/missing";
+                try { await bridge.Execute("inlife_read_buildin_attachment", args); throw new Exception("Missing file unexpectedly downloaded"); }
+                catch (BuildinConnection.BuildinReadException error) { if (error.Status != 404) throw; }
+                if (tool.Calls != 6) throw new Exception("A cache miss did not re-read the property");
+            }
+            finally { mediaField.SetValue(null, original); }
+        }
+        Console.WriteLine("Passed: three record attachments use one authorized property read; expiry, retry, page/property boundaries and cache miss checked.");
+    }
+
     private static void Main()
     {
         DiscoveryFixture.Verify();
         VerifyParallelMedia().GetAwaiter().GetResult();
+        VerifyRecordFileReads().GetAwaiter().GetResult();
         var mock = new BuildinBridgeFixture();
         var bridge = new BuildinConnection();
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;

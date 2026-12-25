@@ -149,3 +149,30 @@ test('the byte limit is enforced after Base64 decoding even if padding hides one
   assert.equal(result.missed, 1)
   assert.strictEqual(result.archive, archive)
 })
+
+test('an idle attachment slot starts the next file before its slow neighbour finishes', async () => {
+  const { archive, page, asset } = fixture()
+  const other = Array.from({ length: 3 }, (_, i) => ({ ...asset.block, id: 'later-' + i }))
+  page.blocks.push(...other)
+  rememberDirectBuildinFiles(archive, [asset, ...other.map(block => ({ ...asset, block, blockId: block.id,
+    key: 's3/' + block.id, name: block.id }))])
+  let releaseSlow
+  const slow = new Promise(resolve => { releaseSlow = resolve })
+  let startNext
+  const next = new Promise(resolve => { startNext = resolve })
+  let active = 0, peak = 0
+  const importResult = materializeDirectBuildinFiles(archive, 'local', async file => 'listva-file:' + file.name,
+    () => {}, async (id) => {
+      peak = Math.max(peak, ++active)
+      if (id === asset.blockId) await slow
+      if (id === 'later-2') startNext(true)
+      active--
+      return payload
+    })
+  try {
+    assert.equal(await Promise.race([next, new Promise(resolve => setTimeout(() => resolve(false), 80))]), true,
+      'freed slot must not wait for the full initial batch')
+  } finally { releaseSlow(); await importResult }
+  assert.ok(peak <= 3)
+  assert.equal((await importResult).missed, 0)
+})

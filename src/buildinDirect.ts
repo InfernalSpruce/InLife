@@ -91,6 +91,8 @@ async function remaining(action: string, args: Dict, initial?: Dict, received?: 
 
 type BuildinNode = { id: string; name: string; database: boolean; parentId?: string; folder?: boolean; hasChildren?: boolean }
 export type BuildinSource = { id: string; name: string; roots: BuildinNode[]; catalog?: BuildinNode[]; restricted?: boolean; catalogCycle?: boolean; searchIncomplete?: boolean }
+const requestKey = (action: string, args: Dict) => JSON.stringify([action, args])
+let linkedReads = new WeakMap<BuildinNode, { key: string; data: Dict; at: number }>()
 
 function rawParentId(item: Dict, fallbackParent?: string) {
   const parent = asObject(item.parent)
@@ -122,6 +124,7 @@ function unavailable(error: unknown) {
 }
 
 export async function connectBuildin(): Promise<BuildinSource> {
+  linkedReads = new WeakMap()
   const space = await call('connect')
   const spaceId = sourceId(space.id)
   let restricted = space.restricted === true || asObject(space.credential).resource_scope === 'pages'
@@ -210,6 +213,7 @@ export async function buildinPageFromLink(raw: string): Promise<BuildinSource['r
     const page = await call('buildin_get_page', { page_id: id })
     const node = nodeOf({ ...page, id })
     if (!node) throw new Error('Страница Buildin находится в архиве или корзине.')
+    linkedReads.set(node, { key: requestKey('buildin_get_page', { page_id: id }), data: page, at: Date.now() })
     return node
   } catch (error) {
     if (!unavailable(error)) throw error
@@ -217,6 +221,7 @@ export async function buildinPageFromLink(raw: string): Promise<BuildinSource['r
       const database = await call('buildin_get_database', { database_id: id })
       const node = nodeOf({ ...database, id, object: 'database' })
       if (!node) throw new Error('База Buildin находится в архиве или корзине.')
+      linkedReads.set(node, { key: requestKey('buildin_get_database', { database_id: id }), data: database, at: Date.now() })
       return node
     } catch (reason) {
       if (!unavailable(reason)) throw reason
@@ -244,10 +249,18 @@ export async function readBuildinSelection(source: BuildinSource, ids: Set<strin
   const elapsed = previous ? Date.now() - previous.at : Infinity
   const results = previous?.selection === selection && elapsed >= 0 && elapsed < interruptedReadTtlMs
     ? previous.results : new Map<string, Dict>()
+  // Reuse a direct-link lookup only on the immediate, first read in this connection.
+  for (const root of source.roots) {
+    if (!ids.has(root.id)) continue
+    const linked = linkedReads.get(root)
+    linkedReads.delete(root)
+    const age = linked ? Date.now() - linked.at : Infinity
+    if (linked && age >= 0 && age < 5_000 && !results.has(linked.key)) results.set(linked.key, linked.data)
+  }
   const pending = new Map<string, Promise<Dict>>()
   const read = async (action: string, args: Dict = {}) => {
     signal?.throwIfAborted()
-    const key = JSON.stringify([action, args])
+    const key = requestKey(action, args)
     const cached = results.get(key)
     if (cached) return Promise.resolve(cached)
     const active = pending.get(key)
