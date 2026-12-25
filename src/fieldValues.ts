@@ -79,7 +79,10 @@ function arithmetic(expression: string, context: FieldContext) {
     return n
   }
   const result = sum()
-  return index === tokens.length && Number.isFinite(result) ? Number(result.toPrecision(12)) : undefined
+  if (index !== tokens.length || !Number.isFinite(result)) return undefined
+  if (Number.isSafeInteger(result)) return result
+  const rounded = Number(result.toPrecision(15))
+  return Number.isFinite(rounded) ? rounded : result
 }
 
 export function visibleRelationPage(context: FieldContext, id: string) {
@@ -197,9 +200,14 @@ function calculateFieldValue(field: Field, context: FieldContext, evaluation: Ro
       for (const value of values) if (typeof value === 'number' && Number.isFinite(value)) {
         total += value; numberCount++; min = Math.min(min, value); max = Math.max(max, value)
       }
-      if (operation === 'sum') return numberCount || !values.length ? total : unresolved
+      if (operation === 'sum') return (numberCount || !values.length) && Number.isFinite(total) ? total : unresolved
       if (!numberCount) return values.length ? unresolved : undefined
-      return operation === 'average' ? total / numberCount : operation === 'min' ? min : max
+      if (operation === 'average') {
+        const average = Number.isFinite(total) ? total / numberCount : values.reduce<number>((sum, value) =>
+          sum + (typeof value === 'number' && Number.isFinite(value) ? value / numberCount : 0), 0)
+        return Number.isFinite(average) ? average : unresolved
+      }
+      return operation === 'min' ? min : max
     }
     default: return row.cells[field.id]
   }

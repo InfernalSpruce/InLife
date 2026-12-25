@@ -543,3 +543,20 @@ test('cycle-dependent imported rollup snapshots do not leak across evaluation pa
   const pages=new Map(rows.map(record=>[record.pageId,page(record.pageId,record.pageId)]))
   assert.equal(recordFieldValue(fields[1],{row:rows[2],fields,databases:[db],pages,scope:'local'}),3)
 })
+
+test('arithmetic keeps exact safe integers and normalizes decimal floating-point noise', () => {
+  const number={id:'n',name:'Amount',kind:'number'}, formula={id:'f',name:'Formula',kind:'formula',expression:'[Amount] + 1'}
+  const context={row:row('value',{n:1234567890123}),fields:[number,formula],databases:[],pages:new Map(),scope:'local'}
+  assert.equal(recordFieldValue(formula,context),1234567890124)
+  assert.equal(recordFieldValue({...formula,expression:'1234567890123.25 + 0.25'},context),1234567890123.5)
+  assert.equal(recordFieldValue({...formula,expression:'0.1 + 0.2'},context),0.3)
+  assert.equal(recordFieldValue({...formula,expression:'1 / 0'},context),undefined)
+})
+
+test('rollups do not expose Infinity on overflow and can still compute a finite average', () => {
+  const relation={id:'next',name:'Related',kind:'relation',targetDatabaseId:'target'}, total={id:'total',name:'Total',kind:'rollup',relationId:'next',rollupFieldId:'n',rollupOperation:'sum'}
+  const target={id:'target',name:'Target',fields:[{id:'n',name:'Number',kind:'number'}],rows:[row('a',{n:Number.MAX_VALUE}),row('b',{n:Number.MAX_VALUE})]}
+  const context={row:row('root',{next:['a','b']}),fields:[relation,total],databases:[target],pages:new Map([['a',page('a','A')],['b',page('b','B')]]),scope:'local'}
+  assert.equal(recordFieldValue(total,context),undefined)
+  assert.equal(recordFieldValue({...total,rollupOperation:'average'},context),Number.MAX_VALUE)
+})
