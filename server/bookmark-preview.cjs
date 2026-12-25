@@ -81,14 +81,14 @@ function clean(value, maxLength) {
 
 async function metadata({ html, url }, signal) {
   const values = new Map()
-  for (const match of html.matchAll(/<meta\b[^>]*>/gi)) {
+  for (const match of html.matchAll(/<meta\b(?:[^<>"']|"[^"]*"|'[^']*')*>/gi)) {
     const attributes = new Map(Array.from(match[0].matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+))/g),
       ([, key, double, single, unquoted]) => [key.toLowerCase(), double ?? single ?? unquoted]))
     const key = (attributes.get('property') ?? attributes.get('name'))?.toLowerCase()
     const content = attributes.get('content')
     if (key && content && !values.has(key)) values.set(key, content)
   }
-  const title = clean(values.get('og:title') ?? values.get('twitter:title') ?? /<title\b[^>]*>([^<]*)<\/title\s*>/i.exec(html)?.[1], 180)
+  const title = clean(values.get('og:title') ?? values.get('twitter:title') ?? /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(html)?.[1], 180)
   const description = clean(values.get('og:description') ?? values.get('description') ?? values.get('twitter:description'), 320)
   let image = ''
   const rawImage = clean(values.get('og:image:secure_url') ?? values.get('og:image') ?? values.get('twitter:image'), 2048)

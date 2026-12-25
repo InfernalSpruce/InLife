@@ -26,3 +26,33 @@ test('bookmark preview rejects unsafe URL types and private literal or local hos
   const res=await request({body:{url}});assert.equal(res.statusCode,204,url);assert.equal(res.value,undefined)
  }
 })
+
+test('bookmark preview preserves quoted angle brackets and escaped titles', async t => {
+ const { createRequire } = await import('node:module')
+ const { Readable } = await import('node:stream')
+ const { EventEmitter } = await import('node:events')
+ const require = createRequire(import.meta.url)
+ const dns = require('node:dns/promises'), http = require('node:http')
+ t.mock.method(dns,'lookup',async()=>[{address:'93.184.216.34',family:4}])
+ let html = '<head><meta property="og:title" content="A > B &amp; C"><title>Fallback</title></head>'
+ t.mock.method(http,'get',(_url,_options,callback)=>{
+   const response=Readable.from([Buffer.from(html)])
+   response.statusCode=200;response.headers={'content-type':'text/html; charset=utf-8'}
+   queueMicrotask(()=>callback(response))
+   return new EventEmitter()
+ })
+ const path=require.resolve('../server/bookmark-preview.cjs')
+ delete require.cache[path]
+ const mockedPreview=require(path)
+ t.after(()=>delete require.cache[path])
+ async function read(){
+   const req={method:'POST',headers:{'content-type':'application/json'},body:{url:'http://example.com/'}}
+   const res={statusCode:200,setHeader(){},end(data){this.data=data}}
+   await mockedPreview(req,res)
+   assert.equal(res.statusCode,200)
+   return JSON.parse(res.data).title
+ }
+ assert.equal(await read(),'A > B & C')
+ html='<head><title>Price < 100 &amp; available</title></head>'
+ assert.equal(await read(),'Price < 100 & available')
+})
