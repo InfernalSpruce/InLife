@@ -48,8 +48,8 @@ begin
     select 1 from pg_settings
     where name = 'default_toast_compression' and 'lz4' = any(enumvals)
   ) then
-    alter table public.workspaces alter column document set compression lz4;
-    alter table public.listva_spaces alter column document set compression lz4;
+    execute 'alter table public.workspaces alter column document set compression lz4';
+    execute 'alter table public.listva_spaces alter column document set compression lz4';
   end if;
 end;
 $$;
