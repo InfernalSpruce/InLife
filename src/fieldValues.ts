@@ -89,12 +89,31 @@ export function visibleRelationPage(context: FieldContext, id: string) {
 
 const unresolvedRollup = Symbol()
 
+type FieldValue = Cell | typeof unresolvedRollup | undefined
+type RollupEvaluation = { stack: Map<Row, Set<Field>>; memo: Map<Row, Map<Field, FieldValue>>; cutoff: number }
+
 export function recordFieldValue(field: Field, context: FieldContext): Cell | undefined {
-  const value = readFieldValue(field, context, new Map())
+  const evaluation: RollupEvaluation | undefined = field.kind === 'rollup' ? { stack: new Map(), memo: new Map(), cutoff: 0 } : undefined
+  const value = readFieldValue(field, context, evaluation)
   return value === unresolvedRollup ? undefined : value
 }
 
-function readFieldValue(field: Field, context: FieldContext, stack: Map<Row, Set<Field>>): Cell | typeof unresolvedRollup | undefined {
+function readFieldValue(field: Field, context: FieldContext, evaluation?: RollupEvaluation, depth = 0): FieldValue {
+  if (!evaluation) return calculateFieldValue(field, context, undefined, depth)
+  const cached = evaluation.memo.get(context.row)
+  if (cached?.has(field)) return cached.get(field)
+  const cutoff = evaluation.cutoff
+  const value = calculateFieldValue(field, context, evaluation, depth)
+  // A cycle or depth fallback can depend on the current path; never memoize it or its parents.
+  if (evaluation.cutoff === cutoff) {
+    const values = evaluation.memo.get(context.row) ?? new Map<Field, FieldValue>()
+    values.set(field, value)
+    evaluation.memo.set(context.row, values)
+  }
+  return value
+}
+
+function calculateFieldValue(field: Field, context: FieldContext, evaluation: RollupEvaluation | undefined, depth: number): FieldValue {
   const { row, page, fields, databases } = context
   switch (field.kind) {
     case 'id': return row.id
@@ -114,7 +133,12 @@ function readFieldValue(field: Field, context: FieldContext, stack: Map<Row, Set
         !relationPageIds(relationValue).some(isHidden)
         ? row.cells[field.id] : undefined
       const unresolved = snapshot ?? unresolvedRollup
-      if (operation === 'snapshot' || stack.get(row)?.has(field) || stack.size >= 32) return unresolved
+      if (operation === 'snapshot' || !evaluation) return unresolved
+      const { stack } = evaluation
+      if (stack.get(row)?.has(field) || stack.size >= 32 || depth >= 128) {
+        evaluation.cutoff++
+        return unresolved
+      }
       const target = databases.find(item => item.id === relation?.targetDatabaseId)
       if (!relation || !target) return unresolved
       const partial = row.cells[partialBuildinRelationKey(relation.id)]
@@ -141,7 +165,7 @@ function readFieldValue(field: Field, context: FieldContext, stack: Map<Row, Set
           count += targetRows.length
           if (operation === 'count') continue
           for (const targetRow of targetRows) {
-            const value = targetField ? readFieldValue(targetField, { ...context, row: targetRow, page: linked, fields: target.fields }, stack) : linked.title
+            const value = targetField ? readFieldValue(targetField, { ...context, row: targetRow, page: linked, fields: target.fields }, evaluation, depth + 1) : linked.title
             if (value === unresolvedRollup) return unresolved
             if (value !== undefined && value !== '' && (!Array.isArray(value) || value.length)) values.push(value)
           }

@@ -504,3 +504,42 @@ test('number sorting remains consistent when a legacy cell contains text', () =>
   assert.deepEqual([...values].sort((a, b) => compareCells(a, b, 'number', 'desc')),
     [1.2, 1.1, -2, -10, '-3', 'old', undefined])
 })
+
+test('shared branches of a rollup graph are evaluated once, with exact totals', () => {
+  const depth=14, databases=[], pages=new Map()
+  let leafReads=0
+  for(let layer=0;layer<=depth;layer++){
+    const fields=layer===depth?[{id:'value',name:'Value',kind:'number'}]:[
+      {id:'next',name:'Related',kind:'relation',targetDatabaseId:'layer-'+(layer+1)},
+      {id:'value',name:'Total',kind:'rollup',relationId:'next',rollupFieldId:'value',rollupOperation:'sum'},
+    ]
+    const rows=[0,1].map(n=>{
+      const pageId='layer-'+layer+'-'+n
+      pages.set(pageId,page(pageId,pageId))
+      const cells=layer===depth?{get value(){leafReads++;return 1}}:{next:['layer-'+(layer+1)+'-0','layer-'+(layer+1)+'-1']}
+      return row(pageId,cells)
+    })
+    databases.push({id:'layer-'+layer,name:'Layer '+layer,fields,rows})
+  }
+  const start=performance.now(), root=databases[0]
+  assert.equal(recordFieldValue(root.fields[1],{row:root.rows[0],fields:root.fields,databases,pages,scope:'local'}),2**depth)
+  console.log('rollup repeated leaf reads',leafReads,'ms',Math.round((performance.now()-start)*10)/10)
+  assert.equal(leafReads,2)
+})
+
+test('deep same-record rollup chains are bounded just like cross-record chains', () => {
+  const fields=[{id:'self',name:'Self',kind:'relation',targetDatabaseId:'db'}]
+  for(let i=0;i<2000;i++)fields.push({id:'r'+i,name:'Rollup '+i,kind:'rollup',relationId:'self',rollupFieldId:'r'+(i+1),rollupOperation:'sum'})
+  fields.push({id:'r2000',name:'Number',kind:'number'})
+  const record=row('self-page',{self:['self-page'],r2000:1}), db={id:'db',name:'Self',fields,rows:[record]}
+  assert.equal(recordFieldValue(fields[1],{row:record,fields,databases:[db],pages:new Map([['self-page',page('self-page','Self')]]),scope:'local'}),undefined)
+})
+
+test('cycle-dependent imported rollup snapshots do not leak across evaluation paths', () => {
+  const fields=[{id:'next',name:'Next',kind:'relation',targetDatabaseId:'cycle'},
+    {id:'total',name:'Total',kind:'rollup',importedRollup:true,relationId:'next',rollupFieldId:'total',rollupOperation:'sum'}]
+  const rows=[row('a',{next:['b'],total:1}),row('b',{next:['a'],total:2}),row('root',{next:['a','b']})]
+  const db={id:'cycle',name:'Cycle',fields,rows}
+  const pages=new Map(rows.map(record=>[record.pageId,page(record.pageId,record.pageId)]))
+  assert.equal(recordFieldValue(fields[1],{row:rows[2],fields,databases:[db],pages,scope:'local'}),3)
+})
