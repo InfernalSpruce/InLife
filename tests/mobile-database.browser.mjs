@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict'
+const [vitePort='5202',cdpPort='9232']=process.argv.slice(2)
+const page=(await (await fetch('http://127.0.0.1:'+cdpPort+'/json/list')).json()).find(x=>x.type==='page')
+const ws=new WebSocket(page.webSocketDebuggerUrl)
+await new Promise(r=>ws.onopen=r)
+let id=0
+function call(method,params={}) {return new Promise((resolve,reject)=>{let n=++id;const listener=e=>{const d=JSON.parse(e.data);if(d.id!==n)return;ws.removeEventListener('message',listener);d.error?reject(d.error):resolve(d.result)};ws.addEventListener('message',listener);ws.send(JSON.stringify({id:n,method,params}))})}
+async function ev(expression){const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description??r.exceptionDetails.text);return r.result.value}
+const wait=ms=>new Promise(r=>setTimeout(r,ms))
+async function until(expression){for(let i=0;i<80;i++){if(await ev(expression))return;await wait(100)}throw Error(expression)}
+async function click(selector,fraction=.5){
+  await until('!!document.querySelector('+JSON.stringify(selector)+')')
+  const [x,y]=await ev('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');e.scrollIntoView({block:"nearest",inline:"nearest"});const r=e.getBoundingClientRect();return [r.left+r.width*'+fraction+',r.top+r.height/2]})()')
+  for(const type of ['mousePressed','mouseReleased'])await call('Input.dispatchMouseEvent',{type,x,y,button:'left',clickCount:1})
+  await wait(180)
+}
+async function layout(width,height=800){await call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});await wait(300)}
+async function viewMetrics(){
+  return await ev("(()=>{const bar=document.querySelector('.view-tabs'),items=[...bar.querySelectorAll(':scope > .view-tab,:scope > .view-overflow,:scope > .view-create-slot')],r=bar.getBoundingClientRect();return {shown:items.filter(i=>i.matches('.view-tab')).map(i=>i.dataset.viewId),active:items.find(i=>i.matches('.view-tab[data-active=true]'))?.dataset.viewId,within:items.every(i=>i.getBoundingClientRect().right<=r.right+1),row:items.every(i=>Math.abs(i.getBoundingClientRect().top-items[0].getBoundingClientRect().top)<8),width:r.width}})()")
+}
+try{
+  await call('Page.enable');await call('Network.enable');await call('Network.setBlockedURLs',{urls:['https://*']})
+  await layout(390)
+  await call('Page.navigate',{url:'http://127.0.0.1:'+vitePort+'/tests/fixtures/mobile-database.html'})
+  await until("!!document.querySelector('.board-card')&&document.querySelectorAll('.view-tabs > .view-tab').length>0")
+  const first=await viewMetrics();console.log('390px',first)
+  assert.ok(first.shown.length>=3, 'three short view names should fit')
+  assert.equal(first.active,'v1');assert.ok(first.within&&first.row)
+  await click('.view-overflow > button')
+  await click('.view-overflow-list [data-view-id=v4] .view-tab-label')
+  await until("!!document.querySelector('.view-tabs > [data-view-id=v4][data-active=true]')")
+  assert.equal((await viewMetrics()).active,'v4')
+  assert.ok((await viewMetrics()).within)
+  await click('.view-overflow > button')
+  await click('.view-overflow-list [data-view-id=v5] .view-tab-label')
+  await until("!!document.querySelector('.view-tabs > [data-view-id=v5][data-active=true]')")
+  assert.ok((await viewMetrics()).within)
+  await layout(320)
+  let narrow=await viewMetrics();console.log('320px',narrow)
+  assert.equal(narrow.active,'v5');assert.ok(narrow.within&&narrow.row)
+  await layout(390)
+  await click('.board-card .record-link')
+  await until("!!document.querySelector('.record-preview-center[open]')")
+  await click('.record-preview .record-property:first-child .record-property-name',.2)
+  await until("!!document.querySelector('.cell-picker-panel:popover-open .choice-picker-value')")
+  await click('.cell-picker-panel:popover-open .choice-picker-row:nth-child(2) .choice-picker-value',.9)
+  await until("JSON.parse(document.querySelector('#data').textContent).cells.status==='Низкий'")
+  await click('.record-preview .record-property:nth-child(2)',.95)
+  await until("!!document.querySelector('.cell-picker-panel:popover-open .choice-picker-value')")
+  await click('.cell-picker-panel:popover-open .choice-picker-row:nth-child(2) .choice-picker-value',.9)
+  await click('.cell-picker-panel:popover-open .choice-picker-header .primary')
+  await until("JSON.parse(document.querySelector('#data').textContent).cells.tags.includes('Личное')")
+  await click('.record-preview header .icon-button:last-child')
+  await until("!document.querySelector('.record-preview-center[open]')")
+  await click('.database-top')
+  await until("!!document.querySelector('.mobile-row-control[data-block-id=db-block]')")
+  await click('.mobile-row-control[data-block-id=db-block]')
+  await until("!!document.querySelector('.bn-block[data-id=db-block].whole-block-selected')")
+  for(const mode of ['dark','light']){
+    if(mode==='light')await ev("document.querySelector('#theme').click()")
+    await wait(100)
+    const paint=await ev("(()=>{const b=document.querySelector('.bn-block[data-id=db-block]'),d=b.querySelector('.embedded-database'),q=document.querySelector('.mobile-row-control[data-block-id=db-block]'),r=q.getBoundingClientRect();return {outer:getComputedStyle(b,'::after').content,inner:getComputedStyle(d,'::after').content,inset:getComputedStyle(d,'::after').inset,active:q.getAttribute('aria-pressed'),checkbox:document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)?.closest('.mobile-row-control')===q,width:d.getBoundingClientRect().width,block:b.getBoundingClientRect().width}})()")
+    console.log(mode,paint)
+    assert.equal(paint.outer,'none');assert.equal(paint.inner,'""');assert.equal(paint.inset,'0px')
+    assert.ok(paint.width>paint.block&&paint.active==='true'&&paint.checkbox)
+  }
+  await click('.mobile-row-control[data-block-id=db-block]')
+  await until("!document.querySelector('.bn-block[data-id=db-block].whole-block-selected')")
+  await layout(1280)
+  assert.equal((await viewMetrics()).active,'v5');assert.ok((await viewMetrics()).within)
+  await click('.board-card .record-link')
+  await click('.record-preview .record-property:first-child .record-property-name',.2)
+  await until("!!document.querySelector('.cell-picker-panel:popover-open .choice-picker-value')")
+  await click('.cell-picker-panel:popover-open .choice-picker-row:first-child .choice-picker-value',.9)
+  await until("JSON.parse(document.querySelector('#data').textContent).cells.status==='Высокий'")
+  console.log('PASS mobile visible active tabs, one full-width selection overlay, selectable property row on mobile and desktop')
+}finally{await call('Browser.close').catch(()=>{});ws.close()}

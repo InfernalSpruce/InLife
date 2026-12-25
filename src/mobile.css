@@ -166,9 +166,11 @@
 @media (max-width: 680px) {
   .block-menu-layer.mobile-block-sheet:popover-open { bottom: var(--sheet-keyboard-offset, 0px); max-height: min(90dvh, var(--sheet-visible-height, 90dvh)); }
   .column-add-below { opacity: 1; }
-  .notes-editor .whole-block-selected:has(> .node-listvaDatabase)::after { content: none; }
-  .notes-editor .whole-block-selected > .node-listvaDatabase .embedded-database { position: relative; }
-  .notes-editor .whole-block-selected > .node-listvaDatabase .embedded-database::after { content: ''; position: absolute; inset: 0; background: color-mix(in srgb, var(--accent) 18%, transparent); pointer-events: none; }
+  :is(.notes-editor .bn-block.whole-block-selected, .notes-editor.whole-page-selected .bn-editor > .bn-block-group > .bn-block-outer > .bn-block):has(> .node-listvaDatabase)::after { content: none; }
+  :is(.notes-editor .bn-block.whole-block-selected, .notes-editor.whole-page-selected .bn-editor > .bn-block-group > .bn-block-outer > .bn-block) > .node-listvaDatabase .embedded-database { position: relative; }
+  :is(.notes-editor .bn-block.whole-block-selected, .notes-editor.whole-page-selected .bn-editor > .bn-block-group > .bn-block-outer > .bn-block) > .node-listvaDatabase .embedded-database::after {
+    content: ''; position: absolute; inset: 0; border-radius: var(--inlife-card); background: color-mix(in srgb, var(--accent) 18%, transparent); pointer-events: none;
+  }
 }
 @media (max-width: 680px) { .mobile-row-control { touch-action: none; } }
 

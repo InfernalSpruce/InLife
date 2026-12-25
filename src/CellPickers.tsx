@@ -3,15 +3,15 @@ import { useId, useRef, useState, type ReactNode } from 'react'
 import { dateCellText, dateInputValue, optionColor, OPTION_COLORS, statusOptions, updateDateCellValue, type Cell, type Field, type OptionColor } from './model'
 import { useAnchoredPopover } from './useAnchoredPopover'
 
-export function Picker({ label, preview, renderPanel, calendar = false, onOpen }: {
-  label: string; preview: ReactNode; renderPanel: (close: () => void) => ReactNode; calendar?: boolean; onOpen?: () => void
+export function Picker({ label, preview, renderPanel, calendar = false, onOpen, choice = false }: {
+  label: string; preview: ReactNode; renderPanel: (close: () => void) => ReactNode; calendar?: boolean; onOpen?: () => void; choice?: boolean
 }) {
   const panel = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const id = useId()
   const [open, setOpen] = useState(false)
   useAnchoredPopover(trigger, panel)
-  return <div className="cell-picker">
+  return <div className="cell-picker" data-choice={choice || undefined}>
     <button ref={trigger} className="cell-picker-trigger" type="button" aria-label={label} popoverTarget={id} onClick={() => {
       if (!panel.current?.matches(':popover-open')) { onOpen?.(); setOpen(true) }
     }}>{preview}</button>
@@ -117,7 +117,7 @@ export function ChoiceCell({ field, value, update, options }: {
     setQuery('')
   }
 
-  return <Picker label={field.name} preview={chosen.length ? chosen.map(option => <span key={option}>{chip(option)}</span>) : <span className="cell-placeholder">Пусто</span>} onOpen={() => { setDraft(chosen); setQuery(''); setSelected(undefined) }} renderPanel={close => {
+  return <Picker choice label={field.name} preview={chosen.length ? chosen.map(option => <span key={option}>{chip(option)}</span>) : <span className="cell-placeholder">Пусто</span>} onOpen={() => { setDraft(chosen); setQuery(''); setSelected(undefined) }} renderPanel={close => {
     const selection = multiple ? draft : chosen
     const all = [...new Set([...statusOptions(field), ...chosen])]
     const needle = query.trim().toLocaleLowerCase('ru')
@@ -126,6 +126,7 @@ export function ChoiceCell({ field, value, update, options }: {
     <div className="choice-picker-header"><input type="search" aria-label="Найти вариант" placeholder={options ? 'Найти или создать вариант' : 'Найти вариант'} value={query} onChange={event => setQuery(event.target.value)} />
     {multiple && <button type="button" className="button primary small" aria-label="Применить выбор" onClick={() => { update(draft); close() }}><Check size={16}/></button>}</div>
     <div className="choice-picker-list">{filtered.map(option => <div className="choice-picker-row" key={option}
+      onClick={event => { if (event.target === event.currentTarget) pick(option, close) }}
       onDragOver={event => { if (dragged && dragged !== option) event.preventDefault() }}
       onDrop={event => { event.preventDefault(); if (dragged !== option && dragged) options?.reorder(field, dragged, option); setDragged('') }}>
       {options && <button className="icon-button choice-grip" type="button" draggable aria-label={'Перетащить «' + option + '»'}

@@ -1633,7 +1633,10 @@ html:has(.view-settings-dialog[open]) { overflow: hidden }
 .date-picker-footer:empty { display: none; }
 .date-picker-footer small { color: var(--danger); }
 .choice-picker-list { display: grid; gap: 4px; padding-block: 7px; }
-.choice-picker-row { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; border-radius: 7px; }
+.choice-picker-row { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; border-radius: 7px; cursor: pointer; }
+.record-property:has(> .cell-picker[data-choice]) { position: relative; cursor: pointer; }
+.record-property > .cell-picker[data-choice] > .cell-picker-trigger { width: 100%; }
+.record-property > .cell-picker[data-choice] > .cell-picker-trigger::before { content: ""; position: absolute; inset: 0; }
 .choice-picker-row > .icon-button { min-width: 25px; width: 25px; height: 29px; padding: 2px; }
 .choice-grip { cursor: grab; }
 .choice-picker-value { display: flex; flex: 1; min-width: 0; justify-content: space-between; gap: 5px; align-items: center;
@@ -2052,6 +2055,7 @@ tr:is(:hover,:focus-within,[data-selected=true]) .record-select-cell input,
 .workspace-tab-select { font: 500 12px/1.35 var(--inlife-ui-font); }
 
 .view-tabs .view-tab { display: flex; padding: 0; gap: 0; min-height: 34px; }
+.view-tabs > .view-tab[data-active=true] { flex-shrink: 1; min-width: 0; }
 .view-tabs .view-tab[data-active=true] { background: var(--tint); color: var(--accent-dark); }
 .view-tabs .view-tab :is(.view-tab-icon,.view-tab-label) {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 34px;
@@ -2092,7 +2096,9 @@ tr:is(:hover,:focus-within,[data-selected=true]) .record-select-cell input,
 .view-quick-switch input:checked::after { transform: translateX(14px); }
 @media (max-width: 680px) {
   .view-tabs .view-tab :is(.view-tab-icon,.view-tab-label), .view-quick-action, .view-quick-switch { min-height: 41px; }
-  .view-tabs .view-tab .view-tab-icon { flex-basis: 36px; }
+  .view-tabs .view-tab .view-tab-icon { flex-basis: 25px; }
+  .view-tabs .view-tab .view-tab-label { gap: 3px; padding-inline: 1px 5px; }
+  .view-tabs .view-more { min-height: 41px; width: 32px; flex-basis: 32px; }
 }
 .table-scroll .column-field-heading,.table-scroll .column-field-label { text-align: left; }
 .table-scroll .cell-picker-trigger .option-chip { font-size: 13px; padding-block: 2px; padding-inline: 6px; }
