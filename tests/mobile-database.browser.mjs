@@ -14,6 +14,14 @@ async function click(selector,fraction=.5){
   for(const type of ['mousePressed','mouseReleased'])await call('Input.dispatchMouseEvent',{type,x,y,button:'left',clickCount:1})
   await wait(180)
 }
+async function tap(selector,fraction=.5){
+  await until('!!document.querySelector('+JSON.stringify(selector)+')')
+  const [x,y]=await ev('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');e.scrollIntoView({block:"nearest",inline:"nearest"});const r=e.getBoundingClientRect();return [r.left+r.width*'+fraction+',r.top+r.height/2]})()')
+  await call('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]})
+  await wait(50)
+  await call('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+  await wait(180)
+}
 async function layout(width,height=800){await call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});await wait(300)}
 async function viewMetrics(){
   return await ev("(()=>{const bar=document.querySelector('.view-tabs'),items=[...bar.querySelectorAll(':scope > .view-tab,:scope > .view-overflow,:scope > .view-create-slot')],r=bar.getBoundingClientRect();return {shown:items.filter(i=>i.matches('.view-tab')).map(i=>i.dataset.viewId),active:items.find(i=>i.matches('.view-tab[data-active=true]'))?.dataset.viewId,within:items.every(i=>i.getBoundingClientRect().right<=r.right+1),row:items.every(i=>Math.abs(i.getBoundingClientRect().top-items[0].getBoundingClientRect().top)<8),width:r.width}})()")
@@ -79,5 +87,24 @@ try{
   await until("!!document.querySelector('.cell-picker-panel:popover-open .choice-picker-value')")
   await click('.cell-picker-panel:popover-open .choice-picker-row:first-child .choice-picker-value',.9)
   await until("JSON.parse(document.querySelector('#data').textContent).cells.status==='Высокий'")
+  const initialStatus=await ev("JSON.parse(document.querySelector('#data').textContent).cells.status")
+  await click('.record-preview header .icon-button:last-child')
+  await until("!document.querySelector('.record-preview-center[open]')")
+  await layout(390)
+  await call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1})
+  await tap('.view-overflow > button')
+  await until("!!document.querySelector('.view-overflow-list [data-view-id]')")
+  const overflowId=await ev("document.querySelector('.view-overflow-list [data-view-id]').dataset.viewId")
+  await tap('.view-overflow-list [data-view-id='+overflowId+'] .view-tab-label')
+  await until('!!document.querySelector('+JSON.stringify('.view-tabs > [data-view-id='+overflowId+'][data-active=true]')+')')
+  await tap('.board-card .record-link')
+  await until("!!document.querySelector('.record-preview-center[open]')")
+  await tap('.record-preview .record-property:first-child .record-property-name',.2)
+  await until("!!document.querySelector('.cell-picker-panel:popover-open .choice-picker-value')")
+  await tap('.cell-picker-panel:popover-open .choice-picker-row:nth-child(2) .choice-picker-value',.9)
+  await until("JSON.parse(document.querySelector('#data').textContent).cells.status!=="+JSON.stringify(initialStatus))
+  assert.notEqual(await ev("JSON.parse(document.querySelector('#data').textContent).cells.status"),initialStatus)
+  await call('Emulation.setTouchEmulationEnabled',{enabled:false})
+  console.log('PASS mobile touch: overflow view stays visible and full property row opens picker')
   console.log('PASS mobile visible active tabs, one full-width selection overlay, selectable property row on mobile and desktop')
 }finally{await call('Browser.close').catch(()=>{});ws.close()}
