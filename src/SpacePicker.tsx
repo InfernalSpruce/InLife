@@ -5,7 +5,7 @@ import { LOCAL_GUIDE } from './localGuide'
 import { transferLocalFiles } from './useWorkspace'
 import type { CachedWorkspace, Workspace } from './model'
 import { createSpace, DEFAULT_SPACE_NAME, listSpaces, MAIN_SPACE, renameSpace, type Space } from './spaces'
-import { readLocal, writeLocal } from './storage'
+import { readLocal, updateWorkspaceValue, writeLocal } from './storage'
 import { IconPicker, itemIcon } from './IconPicker'
 import { MediaScope } from './PageMedia'
 
@@ -160,12 +160,14 @@ export function SpacePicker({ local, scope, activeId, ready, switching, switchEr
       } else {
         if (title !== editing.name) await renameSpace(local, scope, editing.id, title)
         if ((avatars[editing.id] ?? '') !== draftAvatar) {
-          const saved = await readLocal<Record<string, string>>('workspaces', avatarKey) ?? {}
-          if (draftAvatar) saved[editing.id] = draftAvatar
-          else delete saved[editing.id]
-          await writeLocal('workspaces', avatarKey, saved)
+          await updateWorkspaceValue<Record<string, string>>(avatarKey, previous => {
+            const next = { ...previous }
+            if (draftAvatar) next[editing.id] = draftAvatar
+            else delete next[editing.id]
+            return next
+          })
           avatarRevision.current++
-          setAvatars(saved)
+          setAvatars(await readLocal<Record<string, string>>('workspaces', avatarKey) ?? {})
         }
         const next = spaces.map(space => space.id === editing.id ? { ...space, name: title } : space)
         edited.current++

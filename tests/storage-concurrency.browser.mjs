@@ -35,6 +35,9 @@ try {
  for(let i=0;i<30;i++){second=(await targetList()).find(t=>t.id===targetId);if(second)break;await wait(100)}
  assert.ok(second,'second target exists')
  b=await connect(second);await load(b)
+ await write(a,'audit-avatars',{original:'icon:home'})
+ await Promise.all([a.ev("auditStorage.updateWorkspaceValue('audit-avatars', previous=>({...previous,one:'icon:star'}))"),b.ev("auditStorage.updateWorkspaceValue('audit-avatars', previous=>({...previous,two:'icon:folder'}))")])
+ assert.deepEqual(await read(a,'audit-avatars'),{original:'icon:home',one:'icon:star',two:'icon:folder'})
  await write(a,'audit-local',base)
  const localResults=await Promise.all([commit(a,'audit-local',changed(base,'p1','Alpha left'),base,'audit-local:history'),commit(b,'audit-local',changed(base,'p2','Beta right'),base,'audit-local:history')])
  assert.ok(localResults.every(result=>!result.conflict));const merged=await read(a,'audit-local')
