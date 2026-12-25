@@ -11,7 +11,7 @@ import type { CachedWorkspace, Workspace } from './model'
 type Result = Space & { artifacts?: Artifact[]; unavailable?: boolean }
 type Backup = { at: string; data: Workspace }
 const short = (text: string) => text.length > 48 ? text.slice(0, 48) + '…' : text
-const kindLabel = { copy: 'Метка копии Buildin', mixed: 'Возможный след импорта', text: 'Иностранный текст (не изменяется)' }
+const kindLabel = { copy: 'Метка копии Buildin', mixed: 'Возможный след импорта', text: 'Иностранный текст (не изменяется)', title: 'Возможная метка копии — проверьте это название отдельно' }
 
 export function ImportArtifactsDialog({ scope, spaceId, current, repair, openSpace, close, download }: {
   scope: string; spaceId: string; current: () => Workspace | undefined
@@ -77,7 +77,7 @@ export function ImportArtifactsDialog({ scope, spaceId, current, repair, openSpa
   return <DismissibleDialog className="cloud-dialog page-export-dialog" aria-label="Очистить следы импорта" ref={dialog}
     onCancel={event => {event.preventDefault(); if (!busy) close()}}>
     <div className="dialog-top"><h2>Очистить следы импорта</h2><button className="icon-button" disabled={busy} aria-label="Закрыть" onClick={close}><X size={17}/></button></div>
-    <p>Проверяем названия и обычный текст страниц. Ссылки, формулы, код, вложения, ячейки и история не изменяются.</p>
+    <p>Проверяем названия и обычный текст страниц. Китайские и смешанные названия не меняются при очистке текста. Возможную метку копии в конкретном названии можно удалить только после отдельного выбора. Ссылки, формулы, код, вложения, ячейки и история не изменяются.</p>
     <button className="button secondary small" disabled={busy} onClick={() => void scan()}><ScanText size={15}/> {busy ? 'Выполняется…' : 'Проверить все пространства'}</button>
     {!!results.length && <div className="import-artifact-results">
       <p>Найдено в проверенных пространствах: {total}</p>

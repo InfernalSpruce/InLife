@@ -329,18 +329,23 @@ for (const relationList of ['results', 'relation']) test('imports related databa
 })
 
 
-test('repairs only the confirmed Buildin copy prefix and does not erase existing notes', async () => {
+test('ZIP and repeated import preserve exact Chinese, mixed and copy-like titles', async () => {
   const pid = n => 'buildin-' + String(n).repeat(64)
   const make = (id, title) => ({ id, title, parentId: null, databaseIds: [], blocks: [] })
   const archive = { format: 'listva-buildin-1', pages: [make(pid(1), '副本副本Подготовка'),
     make(pid(2), '副本工作计划'), make(pid(3), 'Русский 中文'), make(pid(4), 'Подготовка'),
-    make(pid(5), '副本 — 2026: Проекты'), make(pid(6), '副本 — 📅 План'), make(pid(7), '副本 2026')], databases: [], attachments: [] }
+    make(pid(5), '副本 — 2026: Проекты'), make(pid(6), '副本 — 📅 План'), make(pid(7), '副本 2026')],
+    databases: [{ id: pid(8), name: '副本 Data 中文', fields: [], rows: [] }], attachments: [] }
   const parsed = (await readBuildinArchive(archiveFile(JSON.stringify(archive)))).archive
-  assert.deepEqual(parsed.pages.map(p => p.title), ['Подготовка', '副本工作计划', 'Русский 中文', 'Подготовка', '2026: Проекты', '📅 План', '副本 2026'])
+  assert.deepEqual(parsed.pages.map(p => p.title), archive.pages.map(p => p.title))
+  assert.equal(parsed.databases[0].name, archive.databases[0].name)
+  const fresh = mergeBuildinWorkspace({ schema: 1, pages: [], databases: [] }, parsed)
+  assert.deepEqual(fresh.pages.map(p => p.title), archive.pages.map(p => p.title))
+  assert.equal(fresh.databases[0].name, archive.databases[0].name)
   const current = { schema: 1, pages: [{ ...archive.pages[0], blocks: [{ type: 'paragraph', content: 'Local note' }] },
     make(pid(2), 'Моё переименование')], databases: [] }
   const merged = mergeBuildinWorkspace(current, parsed)
-  assert.equal(merged.pages[0].title, 'Подготовка')
+  assert.equal(merged.pages[0].title, archive.pages[0].title)
   assert.deepEqual(merged.pages[0].blocks, current.pages[0].blocks)
   assert.equal(merged.pages[1].title, 'Моё переименование')
   assert.equal(merged.pages.length, 7)
@@ -351,25 +356,26 @@ test('repairs only the confirmed Buildin copy prefix and does not erase existing
 
 test('one inline database appears only at its source placement and repeated rows keep stable IDs', async () => {
   const dbId = id(401), rowId = id(402)
-  const mockSource = { ...source, roots: [{ id: dbId, name: 'DB', database: true }, page] }
+  const mockSource = { ...source, roots: [{ id: dbId, name: '副本 DB', database: true }, page] }
   const record = { id: rowId, has_children: false, title: '错误标题', properties: {
     title: { id: 'title', type: 'title', title: [{
       type: 'text', plain_text: '错误标题', text: { content: '副本Проект' },
     }] },
   } }
   bridge((action, args) => {
-    if (action === 'buildin_get_database') return { data: { title: 'DB', is_inline: true, properties: {} } }
+    if (action === 'buildin_get_database') return { data: { title: '副本 DB', is_inline: true, properties: {} } }
     if (action === 'buildin_list_database_views') return { data: list([]) }
     if (action === 'buildin_query_database') return { data: list([record, record]) }
-    if (action === 'buildin_get_page') return { data: { id: args.page_id, title: 'Root' } }
+    if (action === 'buildin_get_page') return { data: { id: args.page_id, title: '副本 Root' } }
     assert.equal(action, 'buildin_get_block_children')
     return { data: list([{ id: id(403), type: 'child_database', child_database: { database_id: dbId, title: 'DB' } },
       { id: id(404), type: 'child_database', child_database: { database_id: dbId, title: 'DB' } }]) }
   })
   const archive = await readBuildinSelection(mockSource, new Set([root, dbId]), () => {})
-  const parent = archive.pages.find(p => p.title === 'Root')
+  const parent = archive.pages.find(p => p.title === '副本 Root')
   assert.equal(archive.pages.length, 2)
-  assert.equal(archive.pages.find(p => p.title === 'Проект').parentId, parent.id)
+  assert.equal(archive.pages.find(p => p.title === '副本Проект').parentId, parent.id)
+  assert.equal(archive.databases[0].name, '副本 DB')
   assert.equal(archive.databases[0].rows.length, 1)
   assert.equal(parent.blocks.length, 1)
   assert.equal(parent.blocks[0].props.databaseId, archive.databases[0].id)
@@ -378,12 +384,12 @@ test('one inline database appears only at its source placement and repeated rows
 test('explicitly selecting a child and its parent preserves one nested page', async () => {
   const mockSource = { ...source, roots: [{ id: child, name: 'Child', database: false }, page] }
   bridge((action, args) => {
-    if (action === 'buildin_get_page') return { data: { id: args.page_id, title: args.page_id === child ? 'Child' : 'Root' } }
+    if (action === 'buildin_get_page') return { data: { id: args.page_id, title: args.page_id === child ? '工作计划' : 'Русский 中文' } }
     return { data: list(args.block_id === root ? [{ id: id(610), type: 'child_page', child_page: { page_id: child } }] : []) }
   })
   const archive = await readBuildinSelection(mockSource, new Set([root, child]), () => {})
   assert.equal(archive.pages.length, 2)
-  assert.equal(archive.pages.find(p => p.title === 'Child').parentId, archive.pages.find(p => p.title === 'Root').id)
+  assert.equal(archive.pages.find(p => p.title === '工作计划').parentId, archive.pages.find(p => p.title === 'Русский 中文').id)
 })
 
 

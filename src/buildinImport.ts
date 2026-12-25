@@ -5,7 +5,6 @@ import { editorSchema } from './editorSchema'
 import { validStoredBlocks, validStoredCells, validStoredRecordTemplates } from './storedBlocks'
 import { storedStringList, validStoredLinkedViews, validStoredViews } from './storedViews'
 import { Unzip, UnzipInflate } from 'fflate'
-import { normalizeBuildinTitle } from './buildinTitles'
 import { buildinPropertyKey, SELECTED_BUILDIN_PAGES } from './buildinIds'
 import { sameJson } from './workspacePatch'
 import { buildinDateValue } from './buildinDates'
@@ -112,10 +111,9 @@ export async function readBuildinArchive(file: File) {
       throw new Error('В архиве повреждён блок страницы «' + (typeof input.title === 'string' ? input.title : 'Без названия') + '».')
     }
     if (!validStoredLinkedViews(input.linkedViews)) throw new Error('В архиве повреждено представление связанной базы.')
-    const page = typeof input.title === 'string' ? { ...input, title: normalizeBuildinTitle(input.title) } : input
-    const previous = uniquePages.get(page.id)
-    if (previous && !sameJson(previous, page)) throw new Error('Архив содержит разные страницы с одним идентификатором.')
-    if (!previous) uniquePages.set(page.id, page)
+    const previous = uniquePages.get(input.id)
+    if (previous && !sameJson(previous, input)) throw new Error('Архив содержит разные страницы с одним идентификатором.')
+    if (!previous) uniquePages.set(input.id, input)
   }
   if (uniquePages.size < archive.pages.length) warnings.push('Одинаковые записи одной страницы в архиве объединены.')
   archive = { ...archive, pages: [...uniquePages.values()], warnings }
@@ -164,7 +162,7 @@ export async function readBuildinArchive(file: File) {
     throw new Error('В архиве есть повторяющиеся вложения.')
   }
   const allWarnings = new Set(warnings)
-  const normalized = archive.databases.map(database => ({ ...normalizeBuildinDatabase(database, warning => allWarnings.add(warning)), name: normalizeBuildinTitle(database.name) }))
+  const normalized = archive.databases.map(database => normalizeBuildinDatabase(database, warning => allWarnings.add(warning)))
   return { archive: { ...archive, databases: normalized, warnings: [...allWarnings] }, file }
 }
 
@@ -288,7 +286,7 @@ export function mergeBuildinWorkspace(current: Workspace, archive: BuildinArchiv
   const pageIds = new Set(current.pages.map(page => page.id))
   const databaseIds = new Set(current.databases.map(database => database.id))
   const pages = keepImportedBranchesVisible(current.pages,
-    archive.pages.filter(page => !pageIds.has(page.id)).map(page => ({ ...page, title: normalizeBuildinTitle(page.title) })),
+    archive.pages.filter(page => !pageIds.has(page.id)),
     page => page.parentId, page => ({ ...page, parentId: null }))
   const incomingPages = new Map(archive.pages.map(page => [page.id, page]))
   let prefixContext: { databases: Set<string>; pages: Map<string, Page> } | undefined
@@ -310,8 +308,7 @@ export function mergeBuildinWorkspace(current: Workspace, archive: BuildinArchiv
   const retained = current.pages.map(page => {
     const source = incomingPages.get(page.id)
     if (!source) return page
-    const cleaned = normalizeBuildinTitle(page.title)
-    let next = cleaned !== page.title && normalizeBuildinTitle(source.title) === cleaned ? { ...page, title: cleaned } : page
+    let next = page
     const prefix = page.buildinPartialPrefix
     if (!page.trashed && prefix !== undefined && Number.isSafeInteger(prefix) && prefix >= 0 && source.blocks.length >= prefix &&
         unchangedPrefix(page, source, prefix)) {

@@ -19,9 +19,9 @@ const page = {id:'p',title:'副本 Курс 文', blocks:[
 const workspace = {schema:1,pages:[page,{...page,id:'trashed',trashed:true}],databases:[{rows:[{cells:{a:'text 文'}}]}]}
 test('scan isolates candidates and preserves actual foreign text, links, code, cells and files',()=>{
  const found=scanImportArtifacts(workspace)
- assert.deepEqual(Object.fromEntries(found.map(a=>[a.key,a.count])),{'copy:副本':2,'mixed:文':3,'text:中文':1,'mixed:学习中文':1})
+ assert.deepEqual(Object.fromEntries(found.map(a=>[a.key,a.count])),{'copy:副本':1,'mixed:文':2,'text:副本':1,'text:文':1,'text:中文':1,'mixed:学习中文':1})
  const clean=cleanImportArtifacts(workspace,new Set(['copy:副本','text:中文','text:学习中文']))
- assert.equal(clean.pages[0].title,'Курс 文')
+ assert.equal(clean.pages[0].title,page.title)
  assert.equal(clean.pages[0].blocks[1].content,' Course')
  assert.equal(clean.pages[0].blocks[2],page.blocks[2])
  assert.equal(clean.pages[0].blocks[3],page.blocks[3])
@@ -29,18 +29,24 @@ test('scan isolates candidates and preserves actual foreign text, links, code, c
  assert.equal(clean.databases,workspace.databases)
  assert.equal(cleanImportArtifacts(workspace,new Set()),workspace)
  const mixed=cleanImportArtifacts(clean,new Set(['mixed:文']))
- assert.equal(mixed.pages[0].title,'Курс')
+ assert.equal(mixed.pages[0].title,page.title)
  assert.deepEqual(mixed.pages[0].blocks[0].content,[styled('Привет '),styled(' мир')])
  for(let i=4;i<=9;i++)assert.equal(mixed.pages[0].blocks[i],page.blocks[i])
  assert.equal(mixed.pages[0].blocks[10].children[0].content,'Text ')
  assert.equal(page.blocks[0].content[0].text,'Привет 文')
 })
 
-test('known Buildin copy title drops separators and candidate samples omit URLs',()=>{
- const source={...workspace,pages:[{...page,title:'副本_Название',blocks:[]}]}
+test('possible copy titles require explicit, individual selection; mixed and pure names are protected',()=>{
+ const titles=['副本_Название','副本 Course','副本工作计划','Русский 文','中文']
+ const source={...workspace,pages:titles.map((title,i)=>({...page,id:'page-'+i,title,blocks:[]}))}
  const artifacts=scanImportArtifacts(source)
- assert.equal(artifacts[0].sample,'副本_Название')
- assert.equal(cleanImportArtifacts(source,new Set(['copy:副本'])).pages[0].title,'Название')
+ const chosen=artifacts.find(a=>a.kind==='title'&&a.text===titles[0])
+ assert.equal(chosen.sample,'副本_Название → Название')
+ assert.equal(artifacts.filter(a=>a.kind==='title').length,2)
+ assert.equal(cleanImportArtifacts(source,new Set(['copy:副本','mixed:文','text:中文'])),source)
+ assert.deepEqual(cleanImportArtifacts(source,new Set([chosen.key])).pages.map(p=>p.title),['Название',...titles.slice(1)])
+ const renamed={...source,pages:[{...source.pages[0],title:'副本 New name'},...source.pages.slice(1)]}
+ assert.equal(cleanImportArtifacts(renamed,new Set([chosen.key])),renamed)
 })
 
 test('isolated rich text runs use parent paragraph context while preserving styles and Japanese',()=>{

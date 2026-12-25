@@ -1,7 +1,7 @@
 import type { Page, Workspace } from './model'
-import { normalizeBuildinTitle } from './buildinTitles.ts'
+import { suggestBuildinCopyTitle } from './buildinTitles.ts'
 
-export type ArtifactKind = 'copy' | 'mixed' | 'text'
+export type ArtifactKind = 'copy' | 'mixed' | 'text' | 'title'
 export type Artifact = { key: string; text: string; kind: ArtifactKind; count: number; sample?: string }
 const han = /\p{Script=Han}+/gu
 const prose = new Set(['paragraph', 'heading', 'bulletListItem', 'numberedListItem', 'checkListItem', 'toggleListItem', 'quote', 'listvaSharedCheck'])
@@ -10,12 +10,12 @@ type Block = { type?: string; content?: unknown; children?: Block[] }
 
 function process(workspace: Workspace, enabled?: ReadonlySet<string>) {
   const found = new Map<string, Artifact>()
-  function clean(value: string, context = value, contextOffset = 0) {
+  function clean(value: string, context = value, contextOffset = 0, protectTitle = false) {
     // A literal URL/e-mail may be the displayed text rather than a link object.
     if (/(?:[a-z][a-z0-9+.-]*:\/\/|mailto:|www\.|\S@\S|[\p{L}\d-]+\.[\p{L}]{2,}\/)/iu.test(context)) return value
     const mixed = /[\p{Script=Latin}\p{Script=Cyrillic}]/u.test(context) && !/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(context)
     const result = value.replace(han, (text, offset: number) => {
-      const kind: ArtifactKind = mixed && /^(?:副本)+$/u.test(text) ? 'copy' : mixed ? 'mixed' : 'text'
+      const kind: ArtifactKind = protectTitle ? 'text' : mixed && /^(?:副本)+$/u.test(text) ? 'copy' : mixed ? 'mixed' : 'text'
       const key = kind + ':' + text
       const previous = found.get(key)
       if (previous) previous.count++
@@ -55,10 +55,14 @@ function process(workspace: Workspace, enabled?: ReadonlySet<string>) {
   }
   const pages = workspace.pages.map(page => {
     if (page.trashed) return page
-    const cleanedTitle = clean(page.title)
-    const normalized = normalizeBuildinTitle(page.title)
-    const title = cleanedTitle === page.title ? page.title : normalized !== page.title &&
-      !/\p{Script=Han}/u.test(cleanedTitle) ? normalized : cleanedTitle.trim()
+    const suggested = suggestBuildinCopyTitle(page.title)
+    let title = page.title
+    if (suggested !== title) {
+      // A prefix may be intentional too; each complete title needs its own selection.
+      const key = 'title:' + JSON.stringify([page.id, title])
+      found.set(key, { key, text: title, kind: 'title', count: 1, sample: title + ' → ' + suggested })
+      if (enabled?.has(key)) title = suggested
+    } else clean(title, title, 0, true)
     const blocks = page.blocks.map(item => block(item as Block))
     // Never leave an empty title as the result of a clean-up.
     if (title === page.title && blocks.every((item,i) => item === page.blocks[i])) return page

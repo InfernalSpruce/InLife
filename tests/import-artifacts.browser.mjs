@@ -10,10 +10,10 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms))
 async function until(expression){for(let i=0;i<200;i++){const value=await ev(expression);if(value)return value;await wait(100)} throw Error(expression)}
 async function click(selector){await until('!!document.querySelector('+JSON.stringify(selector)+')'); const p=await ev('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');el.scrollIntoView({block:"nearest"});const r=el.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()'); for(const type of ['mousePressed','mouseReleased'])await call('Input.dispatchMouseEvent',{type,x:p[0],y:p[1],button:'left',clickCount:1})}
 const second='space-11111111-1111-4111-8111-111111111111'
-const first={schema:1,pages:[{id:'home',title:'副本 Курс 文',parentId:null,icon:'',databaseIds:[],blocks:[
+const first={schema:1,pages:[{id:'home',title:'副本 Курс',parentId:null,icon:'',databaseIds:[],blocks:[
   {id:'p',type:'paragraph',content:[{type:'text',text:'Заметка 文',styles:{}}],children:[],props:{}},
   {id:'cn',type:'paragraph',content:[{type:'text',text:'中文',styles:{}}],children:[],props:{}}
-]}],databases:[]}
+]},{id:'protected',title:'Китайский 文',parentId:null,icon:'',databaseIds:[],blocks:[]},{id:'duplicate',title:'副本 Intentional course',parentId:null,icon:'',databaseIds:[],blocks:[]}],databases:[]}
 const another={...first,pages:[{...first.pages[0],title:'副本 Another'}]}
 try {
  await call('Page.enable'); await call('Network.enable'); await call('Network.setBlockedURLs',{urls:['https://*']})
@@ -35,20 +35,20 @@ try {
  await until("document.body.innerText.includes('Second fixture')")
  assert.ok(await ev("document.body.innerText.includes('First fixture')"))
  assert.equal(await ev("document.querySelectorAll('.import-artifact-list input:checked').length"),0)
- assert.equal(await ev("document.querySelectorAll('.import-artifact-list input:disabled').length"),1)
+ assert.equal(await ev("document.querySelectorAll('.import-artifact-list input:disabled').length"),2)
  assert.equal(await ev("document.querySelectorAll('.import-artifact-space').length"),2)
- await ev("Array.from(document.querySelectorAll('.import-artifact-list label')).find(e=>e.textContent.includes('副本')).querySelector('input').id='copy-check'")
+ await ev("Array.from(document.querySelectorAll('.import-artifact-list label')).find(e=>e.textContent.includes('副本 Курс')).querySelector('input').id='copy-check'")
  await click('#copy-check')
  await click(d+' .button.primary')
  await until("document.body.innerText.includes('Очистка сохранена')")
  const data=await ev("(async()=>{const {readLocal}=await import('/src/storage.ts');return [await readLocal('workspaces','local'),await readLocal('workspaces','import-artifacts-backup:local'),await readLocal('workspaces','local:"+second+"')]})()")
- assert.equal(data[0].data.pages.find(p=>p.id==='home').title,'Курс 文')
- assert.equal(data[1][0].data.pages.find(p=>p.id==='home').title,'副本 Курс 文')
+ assert.equal(data[0].data.pages.find(p=>p.id==='home').title,'Курс')
+ assert.equal(data[1][0].data.pages.find(p=>p.id==='home').title,'副本 Курс')
  assert.equal(data[2].data.pages[0].title,'副本 Another')
  assert.ok(await ev("!!document.querySelector('.import-artifact-backups')"))
  await click(d+' .dialog-top button')
  await call('Page.reload',{ignoreCache:true})
- await until("document.body.innerText.includes('Курс 文') && document.body.innerText.includes('Заметка 文')")
+ await until("document.body.innerText.includes('Курс') && document.body.innerText.includes('Заметка 文')")
  await click('.workspace-settings-button')
  await until("!!document.querySelector('#workspace-settings:popover-open')")
  await wait(180)
@@ -64,6 +64,8 @@ try {
  await until("document.body.innerText.includes('Очистка сохранена')")
  const repaired=await ev("(async()=>{const {readLocal}=await import('/src/storage.ts');return [await readLocal('workspaces','local'),await readLocal('workspaces','import-artifacts-backup:local')]})()")
  assert.equal(repaired[0].data.pages.find(p=>p.id==='home').title,'Курс')
+ assert.equal(repaired[0].data.pages.find(p=>p.id==='protected').title,'Китайский 文')
+ assert.equal(repaired[0].data.pages.find(p=>p.id==='duplicate').title,'副本 Intentional course')
  assert.ok(repaired[0].data.pages.find(p=>p.id==='home').blocks[0].content[0].text.includes('Заметка'))
  assert.ok(!repaired[0].data.pages.find(p=>p.id==='home').blocks[0].content[0].text.includes('文'))
  assert.equal(repaired[0].data.pages.find(p=>p.id==='home').blocks[1].content[0].text,'中文')

@@ -5,7 +5,6 @@ import { buildinId, SELECTED_BUILDIN_PAGES } from './buildinIds'
 import { buildinDatabaseFields, buildinRecordCells, checkBuildinDatabaseLinks } from './buildinDatabase'
 import { buildinDatabaseView } from './buildinDatabaseView'
 import type { Database, Page } from './model'
-import { normalizeBuildinTitle } from './buildinTitles'
 import { pageParentCycles } from './pageHierarchy'
 import { directFileLimit, directBuildinFileCount, materializeDirectBuildinFiles, rememberDirectBuildinFiles, type DirectFile } from './buildinAttachments'
 
@@ -21,8 +20,8 @@ const catalogListActions = new Set(['buildin_search', 'buildin_list_team_pages',
 const asObject = (value: unknown): Dict => value && typeof value === 'object' && !Array.isArray(value) ? value as Dict : {}
 const entries = (value: unknown): Dict[] => Array.isArray(value) ? value.map(asObject) : []
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
-const title = (value: unknown): string => normalizeBuildinTitle(text(value) || entries(value).map(part =>
-  (part.type === 'text' ? text(asObject(part.text).content) : '') || text(part.plain_text) || text(asObject(part.text).content)).join(''))
+const title = (value: unknown): string => text(value) || entries(value).map(part =>
+  (part.type === 'text' ? text(asObject(part.text).content) : '') || text(part.plain_text) || text(asObject(part.text).content)).join('')
 const sourceId = (value: unknown) => buildinId(value) ?? text(value).toLowerCase()
 const validId = (id: string) => /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id)
 
@@ -522,7 +521,7 @@ async function collectBuildinSelection(source: BuildinSource, ids: Set<string>, 
     if (isBuildinDiscarded(raw)) return
     const props = Object.values(asObject(raw.properties)).map(asObject)
     const recordTitle = title(props.find(item => item.type === 'title')?.title)
-    const name = (record ? recordTitle || title(raw.title) : title(raw.title) || recordTitle) || normalizeBuildinTitle(fallback) || 'Без названия'
+    const name = (record ? recordTitle || title(raw.title) : title(raw.title) || recordTitle) || fallback || 'Без названия'
     const isFolder = raw.page_type === 'folder' || catalog.get(id)?.folder
     const entry: Page = { id: await mapId(id), parentId, title: name, icon: icon(raw) ?? (isFolder ? 'folder' : 'file'),
       cover: cover(raw), createdAt: timestamp(raw.created_time), editedAt: timestamp(raw.last_edited_time),
@@ -691,7 +690,7 @@ async function collectBuildinSelection(source: BuildinSource, ids: Set<string>, 
     databaseHosts.set(node.id, hostId)
     const sourceParent = databaseSourceParents.get(node.id)
     if (sourceParent) metadataParents.set(hostId, sourceParent)
-    const entry: Page = { id: hostId, title: databases.get(node.id)?.name ?? normalizeBuildinTitle(node.name),
+    const entry: Page = { id: hostId, title: databases.get(node.id)?.name ?? node.name,
       parentId, icon: 'table', databaseIds: [databaseId], blocks: [] }
     pages.set('host:' + node.id, entry)
     pageByInternalId.set(hostId, entry)
