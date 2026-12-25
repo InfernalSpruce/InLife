@@ -90,6 +90,7 @@ try{
  await until("document.querySelector('[data-id=middle].bn-block .bn-inline-content').textContent==='Unselected private sibling'")
  await openAi('before')
  assert.equal(await evaluate("document.querySelector('.chatgpt-context pre').textContent"),'Leading paragraph first line')
+ await until("!document.querySelectorAll('.chatgpt-mode button')[1].disabled")
  await evaluate("document.querySelectorAll('.chatgpt-mode button')[1].click()")
  await until("document.querySelectorAll('.chatgpt-mode button')[1].getAttribute('aria-pressed')==='true'")
  await send()
