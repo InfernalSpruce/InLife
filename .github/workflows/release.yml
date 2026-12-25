@@ -54,6 +54,15 @@ jobs:
       - name: Check ChatGPT native transport
         shell: pwsh
         run: ./tests/chatgpt-native.ps1
+      - name: Check Windows update archive extraction
+        shell: pwsh
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $test = Join-Path $env:RUNNER_TEMP 'inlife-portable-update.exe'
+          & $csc /nologo /codepage:65001 /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll "/out:$test" (Resolve-Path desktop/PortableUpdate.cs).Path (Resolve-Path tests/portable-update-native.cs).Path
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package offline InLife
         shell: pwsh
         run: |

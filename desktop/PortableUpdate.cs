@@ -151,7 +151,8 @@ internal static class PortableUpdate
                 if (relative.Length == 0) continue;
                 foreach (var part in relative.TrimEnd('/').Split('/'))
                     if (part.Length == 0 || part == "." || part == ".." || part.EndsWith(".") ||
-                        part.EndsWith(" ") || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                        part.EndsWith(" ") || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                        Regex.IsMatch(part, @"^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)", RegexOptions.IgnoreCase))
                         throw new InvalidDataException("Invalid archive path.");
                 var target = Path.GetFullPath(Path.Combine(folder, relative));
                 if (!target.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
