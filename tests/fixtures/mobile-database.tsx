@@ -39,7 +39,7 @@ function Fixture(){
   const opts={change:noop,remove:noop,reorder:noop}
   return <main className="app-shell" style={{display:'block'}} data-theme={theme}>
     <div className="main-shell"><div className="content" style={{maxWidth:720,margin:'0 auto'}}>
-      <button id="theme" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>Theme</button>
+      <button id="long-view" onClick={()=>setDatabase(old=>({...old,views:old.views?.map(v=>v.id==="v1"?{...v,name:v.name==="Very long first view name"?"Месяц":"Very long first view name"}:v)}))}>Long tab</button><button id="theme" onClick={()=>setTheme(theme==='dark'?'light':'dark')}>Theme</button>
       <Editor page={page} scope="local" theme={theme} onChange={blocks=>setPage(old=>({...old,blocks}))} onError={console.error}
         renderDatabase={()=> <DatabaseTable database={database} databases={[database]} pages={pages} scope="local" viewId={view}
           selectView={setView} openPage={()=>setPreview(true)} rename={noop} updateViews={update=>setDatabase(old=>({...old,views:update(old.views)}))}

@@ -42,7 +42,7 @@ export function ViewTabs({ views, active, select, actions, createView }: {
         }
         for (let index = 0; index < widths.length; index++) {
           if (index === activeIndex) continue
-          if (used + widths[index] > available) break
+          if (used + widths[index] > available) continue
           used += widths[index]
           fitted.push(index)
         }

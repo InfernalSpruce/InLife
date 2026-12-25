@@ -67,7 +67,7 @@ export function parseDatabasePlan(raw: string, snapshot: Snapshot, schemaOnly = 
     if (seen.has(key)) throw new Error('Повторяющееся изменение.')
     seen.add(key)
     const before = isTitle ? row.title : row.row.cells[field.id]
-        let after = isTitle ? str(entry.value,200).trim() : cell(field,entry.value)
+    let after = isTitle ? str(entry.value,200).trim() : cell(field,entry.value)
     const priorDate = field.kind === 'date' ? dateInputValue(before) : ''
     if (priorDate && typeof after === 'string') after = shiftDate(before, dayDifference(priorDate, after))
     if (isTitle && !after) throw new Error('Название записи не может быть пустым.')
@@ -94,7 +94,7 @@ export function parseDatabasePlan(raw: string, snapshot: Snapshot, schemaOnly = 
     const field=viewField(entry.field), operator=entry.operator as FilterOperator
     if (operator==='relative-date' || !operatorsFor(field.kind).includes(operator)) throw new Error('Неподдерживаемое условие фильтра.')
     const value=operator==='empty'||operator==='not-empty' ? '' : str(entry.value,200)
-        if (value && ['select','multi-select'].includes(field.kind) && !statusOptions(field).includes(value)) throw new Error('Вариант фильтра отсутствует в свойстве.')
+    if (value && ['select','multi-select'].includes(field.kind) && !statusOptions(field).includes(value)) throw new Error('Вариант фильтра отсутствует в свойстве.')
     const rule={id:'preview-'+i,fieldId:field.id,operator,value}
     if (!filterPlan([rule],[],()=>field.kind,'2000-01-01').rules.length) throw new Error('Неверное значение фильтра.')
     return rule
