@@ -1,3 +1,5 @@
+import { DatabaseAI } from './DatabaseAI'
+import { hasChatGPT } from './ChatGPTDialog'
 import { periodBounds } from './calendarDates'
 import { useLocalDay } from './useLocalDay'
 import { SettingsSelect } from './SettingsSelect'
@@ -20,7 +22,7 @@ import { operatorsFor, compareCells, filterPlan, filterRules, matchesFilter, mat
 import { FilterRules, SortRules } from './ViewRules'
 import { ResizeGrip } from './ResizeGrip'
 import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { ChevronRight, ExternalLink, SlidersHorizontal, Plus, Search, Table2, X } from 'lucide-react'
+import { ChevronRight, ExternalLink, MessageSquareText, SlidersHorizontal, Plus, Search, Table2, X } from 'lucide-react'
 import { DateCalendar, RecordList, StatusBoard } from './DatabaseLayouts'
 import { DEFAULT_TABLE_VIEW, fieldFallback, isChoice, dateCellText, dateEndValue, dateInputValue, optionColor, statusOptions, titleOf, type Cell, type ColumnCalculation, type Database, type Field, type FieldKind, type Page, type Row, type TableView, type ViewLayout, type RecordTemplate } from './model'
 
@@ -93,6 +95,8 @@ type Props = {
 
 export function DatabaseTable({ database, exportMode, databases, pages, hiddenPageIds, openPage: navigate, rename, updateViews, viewId, selectView, copyView, canCopyView, allowCsv = true, changeTemplates, templateTheme = 'light', scope, addRow, renameRow, updateTitleIcon, updateTitleName, addField, deleteField, recordAction, trashRecords, duplicateRecords, allowsRecordAction, updateField, removeOption, optionActions, updateCell, moveRow, commitBatch }: Props) {
   const [settings, setSettings] = useState(false)
+  const [aiOpen,setAiOpen] = useState(false)
+  const [aiNotice,setAiNotice] = useState('')
   const [settingsTab, setSettingsTab] = useState<'view' | 'filter' | 'fields'>('view')
   const [settingsField, setSettingsField] = useState<string>()
   const [attachment, setAttachment] = useState<{ beside: string; side: 'left' | 'right' }>()
@@ -605,6 +609,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
 
       </div>
       <div className="table-actions">
+        {!exportMode && commitBatch && hasChatGPT() && <button type="button" className="button ghost small database-ai-trigger" title="ChatGPT: база данных" aria-label="ChatGPT: база данных" onClick={()=>setAiOpen(true)}><MessageSquareText size={16}/> <span>ИИ</span></button>}
         {csvStatus && <span className="database-search-count csv-status" role="status">{csvStatus}</span>}
         <div className="database-search"><Search size={16} aria-hidden="true" />
           <input ref={searchInput} type="search" aria-label="Поиск по базе" placeholder="Поиск по базе" value={query}
@@ -625,6 +630,20 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
         </div>
       </div>
     </div>
+    {aiOpen && commitBatch && <DatabaseAI snapshot={{name:database.name,titleName:primaryField.name,fields:visibleFields,rows:rows.filter(row=>!hiddenPageIds?.has(row.pageId)).map(row=>({row,title:titleOf(pages.get(row.pageId))})),viewId:view.id,sort:JSON.stringify(activeSorts),search:query}} close={()=>setAiOpen(false)} apply={plan=>{
+      const batches = new Map<string,RecordBatch>()
+      for (const edit of plan.edits) {
+        const batch=batches.get(edit.field.id) ?? {fieldId:edit.field.id,kind:edit.field.kind,changes:[]}
+        batch.changes.push({rowId:edit.row.row.id,before:edit.before,after:edit.after}); batches.set(edit.field.id,batch)
+      }
+      const edited=[...batches.values()].reduce((total,batch)=>total+commitBatch(batch).length,0)
+      let added=0
+      for (const row of plan.add) if (addRow(row.cells,row.title)) added++
+      setAiNotice('ChatGPT: изменено ячеек '+edited+'/'+plan.edits.length+', создано записей '+added+'/'+plan.add.length)
+      if (plan.search!==undefined) setQuery(plan.search)
+      if (plan.sort!==undefined) updateView({sort:undefined,sortsEnabled:true,sorts:plan.sort.map(rule=>({...rule,id:crypto.randomUUID()}))})
+    }}/>}
+    {aiNotice && <div className="record-batch-notice" role="status"><span>{aiNotice}</span><button type="button" className="icon-button" aria-label="Закрыть уведомление" onClick={()=>setAiNotice('')}><X size={14}/></button></div>}
     {settings && <ViewSettings key={view.id + settingsTab} initialTab={settingsTab} view={{ ...view, endFieldId }} resolvedDisplayId={displayField?.id} fields={database.fields} candidates={candidates}
       update={updateView} close={() => { setSettings(false); (settingsAnchor.current ?? settingsButton.current)?.focus() }}
       propertyPanel={<DatabaseFields initialField={settingsTab === 'fields' ? settingsField : undefined}

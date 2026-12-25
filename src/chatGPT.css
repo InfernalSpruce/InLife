@@ -35,3 +35,9 @@
 .chatgpt-dialog { font-size: 13px; }
 .chatgpt-dialog .chatgpt-actions > .button { min-height: 32px; }
 .chatgpt-dialog .chatgpt-actions > small { flex: 1 1 145px; line-height: 1.4; }
+
+.database-ai-dialog .chatgpt-context { margin-bottom: 12px; }
+.database-ai-dialog .database-ai-diff { display:grid; gap:8px; max-height:240px; overflow:auto; margin:0 0 12px; overflow-wrap:anywhere; }
+.database-ai-diff > div { padding:8px; background:var(--hover); border-radius:6px; }
+.database-ai-dialog h3 { font-size:14px; margin:0 0 8px; }
+@media (max-width:680px) { .database-ai-trigger span { display:none; } }

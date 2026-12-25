@@ -13,7 +13,7 @@ function bridge() {
 }
 export const hasChatGPT = () => !!bridge()
 
-function call<T>(action: string, args: Record<string, unknown> = {}) {
+export function call<T>(action: string, args: Record<string, unknown> = {}) {
   const connection = bridge()
   if (!connection) return Promise.reject(new Error('ChatGPT доступен в локальном приложении InLife для Windows.'))
   return new Promise<T>((resolve, reject) => {
@@ -40,7 +40,7 @@ function preferredModel(session: Session, models: Model[]) {
   return models.find(item=>item.slug === saved)?.slug ?? models[0]?.slug ?? ''
 }
 
-function useAccount() {
+export function useAccount() {
   const [session, setSession] = useState<Session>()
   const [models, setModels] = useState<Model[]>([])
   const [model, setModel] = useState('')
