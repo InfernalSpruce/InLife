@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { directBuildinFileCount, directFileLimit, materializeDirectBuildinFiles,
+import { buildinAttachmentName, directBuildinFileCount, directFileLimit, materializeDirectBuildinFiles,
   rememberDirectBuildinFiles, restoreDirectBuildinFiles } from '../src/buildinAttachments.ts'
+
+test('private attachment uses the complete original filename, not the storage folder', () => {
+  assert.equal(buildinAttachmentName('s3/private/%E8%B5%84%E6%96%99+%2B+2026.docx'), '\u8d44\u6599 + 2026.docx')
+  assert.equal(buildinAttachmentName('s3/private/photo.jpg'), 'photo.jpg')
+  assert.equal(buildinAttachmentName('s3/private/100%25.png'), '100%.png')
+  assert.equal(buildinAttachmentName('s3/private/%2e%2e'), '')
+  assert.equal(buildinAttachmentName('s3/private/%2Fsecret.txt'), '')
+  assert.equal(buildinAttachmentName('s3/private/%00file'), '')
+  assert.equal(buildinAttachmentName('https://example.test/a.pdf'), '')
+})
 
 const payload = { base64: Buffer.from('%PDF fixture').toString('base64'), mime: 'application/pdf' }
 function fixture() {

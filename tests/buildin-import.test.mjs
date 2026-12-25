@@ -1505,11 +1505,11 @@ test('direct Buildin private file uses scoped block request and upgrades only an
   bridge((action, args) => {
     if (action === 'buildin_get_page') return { data: { id: root, title: 'Private attachment' } }
     if (action === 'buildin_get_block_children') return { data: list([{
-      id: blockId, type: 'file', file: { type:'file', name:'План.pdf', caption:[{ plain_text:'План' }],
-        file:{ oss_name:'s3/folder/plan.pdf', url:'https://cdn2.buildin.ai/s3/folder/plan.pdf?token=fixture-only', size:12 } },
+      id: blockId, type: 'file', file: { type:'file', caption:[{ plain_text:'План' }],
+        file:{ oss_name:'s3/folder/%D0%9F%D0%BB%D0%B0%D0%BD.pdf', url:'https://cdn2.buildin.ai/s3/folder/plan.pdf?token=fixture-only', size:12 } },
     }]) }
     assert.equal(action, 'inlife_read_buildin_attachment')
-    assert.deepEqual(args, { block_id: blockId, oss_name: 's3/folder/plan.pdf' })
+    assert.deepEqual(args, { block_id: blockId, oss_name: 's3/folder/%D0%9F%D0%BB%D0%B0%D0%BD.pdf' })
     downloaded++
     return allow ? { data:{ base64: Buffer.from('%PDF fixture').toString('base64'), mime:'application/pdf' } }
       : { error:'different grant', status:403 }

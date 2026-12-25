@@ -1,6 +1,7 @@
 import { OPTION_COLORS, partialBuildinRelationKey, type Cell, type Database, type Field, type FieldKind, type OptionColor, type RollupOperation } from './model'
 import { buildinId, buildinPropertyKey, sameBuildinProperty } from './buildinIds'
 import { buildinDateValue } from './buildinDates'
+import { buildinAttachmentName } from './buildinAttachments'
 
 type Dict = Record<string, unknown>
 type MapId = (id: string) => Promise<string>
@@ -156,9 +157,9 @@ export async function buildinRecordCells(fields: Field[], properties: unknown, m
       for (const item of values) {
         const file = object(item)
         const source = safeHttp(object(file.external).url)
-        const name = text(file.name) || 'Файл Buildin'
         const recordFile = object(file.file)
         const key = text(recordFile.oss_name)
+        const name = text(file.name) || text(recordFile.name) || buildinAttachmentName(key) || 'Файл Buildin'
         const identity = key || (source ? source + '|' + name : text(file.id))
         if (incomplete && identity) {
           if (seen.has(identity)) continue

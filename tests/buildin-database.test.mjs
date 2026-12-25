@@ -67,6 +67,17 @@ test('fields match stable property IDs, preserve statuses, format and file names
   assert.ok([...warnings].some(message => message.includes('без пересчёта')))
 })
 
+test('private database file name falls back to original encoded basename when metadata is missing', async () => {
+  const schema = await buildinDatabaseFields({ files: { type: 'files', name: 'Files' } }, mapId, () => {})
+  const captured = []
+  const cells = await buildinRecordCells(schema.fields, { files: { type: 'files', files: [
+    { type: 'file', file: { oss_name: 's3/private/Report+%E8%B5%84%E6%96%99.pdf' } },
+    { type: 'file', name: 'Custom.pdf', file: { oss_name: 's3/private/Other.pdf' } },
+  ] } }, mapId, () => {}, undefined, 'https://buildin.ai/docs/test', undefined, asset => (captured.push(asset), true))
+  assert.deepEqual(captured.map(asset => asset.name), ['Report 资料.pdf', 'Custom.pdf'])
+  assert.deepEqual(cells.files.map(value => JSON.parse(value).name), captured.map(asset => asset.name))
+})
+
 test('cross-database rollups recalculate actual linked rows, not their imported snapshots', async () => {
   const source = await buildinDatabaseFields({
     projects: rel,

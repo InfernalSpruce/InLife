@@ -7,7 +7,7 @@ import { buildinDatabaseView } from './buildinDatabaseView'
 import type { Database, Page } from './model'
 import { rememberBuildinAnchor, type AnchorPart } from './buildinAnchorLinks'
 import { pageParentCycles } from './pageHierarchy'
-import { directFileLimit, directBuildinFileCount, materializeDirectBuildinFiles, rememberDirectBuildinFiles, type DirectFile } from './buildinAttachments'
+import { buildinAttachmentName, directFileLimit, directBuildinFileCount, materializeDirectBuildinFiles, rememberDirectBuildinFiles, type DirectFile } from './buildinAttachments'
 
 type Dict = Record<string, unknown>
 type Bridge = EventTarget & { postMessage: (value: string) => void }
@@ -487,7 +487,7 @@ async function collectBuildinSelection(source: BuildinSource, ids: Set<string>, 
         converted.id = 'buildin-file-' + id + '-' + occurrence
         const caption = buildinInline(value.caption).map(part => part.type === 'text' ? part.text : part.content[0].text).join('')
         privateFiles.push({ block: converted, pageId, blockId: id, key: fileKey, type: type === 'pdf' ? 'file' : type as Extract<DirectFile, { block: NoteBlock }>['type'],
-          name: text(value.name) || 'Вложение Buildin', caption })
+          name: text(value.name) || text(asObject(value.file).name) || buildinAttachmentName(fileKey) || 'Вложение Buildin', caption })
       }
       if (type === 'child_mind_map') {
         finished()

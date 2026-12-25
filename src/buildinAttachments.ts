@@ -5,6 +5,15 @@ import { buildinPropertyKey } from './buildinIds.ts'
 import { sameJson } from './workspacePatch.ts'
 
 export const directFileLimit = 8 * 1024 * 1024
+
+// Buildin omits the original name in some file blocks but encodes it in the object key.
+export function buildinAttachmentName(key: string) {
+  if (!key.startsWith('s3/')) return ''
+  const segment = key.slice(key.lastIndexOf('/') + 1)
+  let name = segment
+  try { name = decodeURIComponent(segment.replace(/\+/g, ' ')) } catch { }
+  return name && name !== '.' && name !== '..' && !/[\/\\\u0000-\u001f\u007f]/.test(name) ? name : ''
+}
 type Reader = (blockOrPageId: string, key: string, propertyId?: string) => Promise<unknown>
 type AssetName = { key: string; name: string }
 export type DirectFile = AssetName & ({
