@@ -66,5 +66,33 @@ try {
  await a.call('Page.reload',{ignoreCache:true});await wait(300);await load(a)
  assert.deepEqual((await read(a,'audit-cloud')).data.pages.map(p=>p.title),['Cloud first','Cloud second'])
  assert.equal((await read(a,'audit-local')).data.pages[1].title,'Beta right')
+ const backup=await a.ev(`(async()=>{
+   const {exportBackup,inspectBackup,restoreBackup}=await import('/src/workspaceBackup.ts')
+   const image=await auditStorage.uploadFile('local',new File(['fixture-image'],'sample.png',{type:'image/png'}))
+   const hash='c'.repeat(64),pdf='listva-chunks:'+hash+':2:application%2Fpdf'
+   await auditStorage.writeLocal('attachments','buildin-'+hash+'-0',new Blob(['PDF first'],{type:'application/pdf'}))
+   await auditStorage.writeLocal('attachments','buildin-'+hash+'-1',new Blob([' PDF second'],{type:'application/pdf'}))
+   const document={schema:1,pages:[{id:'root',title:'Backup fixture',icon:'image:'+image,cover:image,parentId:null,databaseIds:['db'],blocks:[{type:'file',props:{url:pdf,name:'sample.pdf'}}]},
+     {id:'child',title:'Child fixture',icon:'file',parentId:'root',databaseIds:[],blocks:[{type:'paragraph',content:'Fixture body'}]}],databases:[{id:'db',name:'Backup records',fields:[{id:'files',name:'Files',kind:'files'},{id:'relation',name:'Relation',kind:'relation',targetDatabaseId:'db'}],rows:[{id:'record',pageId:'child',cells:{files:[JSON.stringify({name:'sample.pdf',source:pdf})],relation:['child']}}]}]}
+   await auditStorage.writeLocal('workspaces','audit-backup-original',{data:document,revision:null,dirty:false})
+   const chunks=[],signal=AbortSignal.timeout(20000),writer=new WritableStream({write(bytes){chunks.push(bytes.slice())}}).getWriter()
+   const manifest=await exportBackup(document,'local',writer,()=>{},signal)
+   const file=new File(chunks,'synthetic.zip'),parsed=await inspectBackup(file,signal)
+   const [first,second]=await Promise.all([restoreBackup(parsed,()=>{},signal),restoreBackup(parsed,()=>{},signal)])
+   const original=await auditStorage.readLocal('workspaces','audit-backup-original'),copy=await auditStorage.readLocal('workspaces',first.id)
+   const pages=copy.data.pages,record=copy.data.databases[0].rows[0],imageRef=pages[0].cover,pdfRef=pages[0].blocks[0].props.url
+   const imageData=await auditStorage.attachmentParts(first.id,imageRef).read(0,signal),pdfData=await auditStorage.attachmentParts(first.id,pdfRef).read(0,signal)
+   const index=await auditStorage.listRestoredCopies()
+   return {first:first.id,second:second.id,attachmentCount:manifest.attachments.length,unchanged:JSON.stringify(original.data)===JSON.stringify(document),sameImage:pages[0].icon==='image:'+imageRef,remappedImage:imageRef!==image,remappedPdf:pdfRef!==pdf&&JSON.parse(record.cells.files[0]).source===pdfRef,relation:record.cells.relation,child:pages[1].parentId,image:await imageData.text(),pdf:await pdfData.text(),index:index.map(x=>x.id),imageRef,pdfRef}
+ })()`)
+ assert.equal(backup.attachmentCount,2)
+ assert.ok(backup.unchanged&&backup.sameImage&&backup.remappedImage&&backup.remappedPdf)
+ assert.deepEqual(backup.relation,['child']);assert.equal(backup.child,'root')
+ assert.equal(backup.image,'fixture-image');assert.equal(backup.pdf,'PDF first PDF second')
+ assert.ok(backup.index.includes(backup.first)&&backup.index.includes(backup.second))
+ await a.call('Page.reload',{ignoreCache:true});await wait(300);await load(a)
+ assert.equal((await read(a,backup.first)).data.pages[0].title,'Backup fixture')
+ assert.equal(await a.ev(`(async()=>await (await auditStorage.attachmentParts(${JSON.stringify(backup.first)},${JSON.stringify(backup.pdfRef)}).read(0)).text())()`),'PDF first PDF second')
+ console.log('PASS real IndexedDB backup: duplicate attachment deduplicated, chunked PDF restored, relation and nesting preserved, parallel copies indexed, reload verified')
  console.log('PASS real two-tab IndexedDB: independent changes merged; conflicting draft retained; clean refresh protected pending draft; offline queue reconciled; reload preserved data')
 } finally {b?.ws.close();await a.call('Browser.close').catch(()=>undefined);a.ws.close()}
