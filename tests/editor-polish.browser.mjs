@@ -22,7 +22,7 @@ try {
   await until("!!document.querySelector('.bookmark-dialog[open]')")
   const dialog=await ev(`(()=>{const q=s=>document.querySelector(s).getBoundingClientRect().toJSON();return {heading:q('.bookmark-dialog .dialog-heading'),input:q('.bookmark-dialog input'),style:[...document.querySelectorAll('.bookmark-style button')].map(e=>e.getBoundingClientRect().toJSON()),actions:[...document.querySelectorAll('.bookmark-actions button')].map(e=>e.getBoundingClientRect().toJSON()),width:q('.bookmark-dialog').width}})()`)
   console.log('bookmark dialog',dialog)
-  assert.equal(dialog.style.length,2);assert.ok(Math.abs(dialog.style[0].width-dialog.style[1].width)<2);assert.ok(Math.abs(dialog.actions[0].height-dialog.actions[1].height)<2)
+  assert.equal(dialog.style.length,3);assert.ok(dialog.style.every(rect=>Math.abs(rect.width-dialog.style[0].width)<2&&Math.abs(rect.top-dialog.style[0].top)<2));assert.ok(Math.abs(dialog.actions[0].height-dialog.actions[1].height)<2)
   await ev("document.querySelector('.bookmark-actions button').click()")
   await until("!document.querySelector('.bookmark-dialog[open]')")
   const inject=await call('Page.addScriptToEvaluateOnNewDocument',{source:"window.inlifeWindowChrome=true; window.__nativeMessages=[];window.chrome=window.chrome||{};window.chrome.webview={postMessage:s=>window.__nativeMessages.push(s),addEventListener:()=>{},removeEventListener:()=>{}};"})

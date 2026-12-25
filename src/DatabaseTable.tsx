@@ -609,7 +609,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
 
       </div>
       <div className="table-actions">
-        {!exportMode && commitBatch && hasChatGPT() && <button type="button" className="button ghost small database-ai-trigger" title="ChatGPT: база данных" aria-label="ChatGPT: база данных" onClick={()=>setAiOpen(true)}><MessageSquareText size={16}/> <span>ИИ</span></button>}
+        {!exportMode && commitBatch && hasChatGPT() && <button type="button" className="button ghost small database-ai-trigger" title="ChatGPT: база данных" aria-label="ChatGPT: база данных" disabled={query !== deferredQuery} onClick={()=>setAiOpen(true)}><MessageSquareText size={16}/> <span>ИИ</span></button>}
         {csvStatus && <span className="database-search-count csv-status" role="status">{csvStatus}</span>}
         <div className="database-search"><Search size={16} aria-hidden="true" />
           <input ref={searchInput} type="search" aria-label="Поиск по базе" placeholder="Поиск по базе" value={query}
@@ -630,7 +630,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
         </div>
       </div>
     </div>
-    {aiOpen && commitBatch && <DatabaseAI snapshot={{name:database.name,titleName:primaryField.name,fields:visibleFields,rows:rows.filter(row=>!hiddenPageIds?.has(row.pageId)).map(row=>({row,title:pages.get(row.pageId)?.title ?? ''})),viewId:view.id,sort:JSON.stringify(activeSorts),filter:JSON.stringify([filters,groups,view.filterMode,view.filtersEnabled]),search:query}} close={()=>setAiOpen(false)} apply={plan=>{
+    {aiOpen && commitBatch && <DatabaseAI snapshot={{databaseId:database.id,name:database.name,titleName:primaryField.name,fields:visibleFields,rows:limitedRows.filter(row=>!hiddenPageIds?.has(row.pageId)).map(row=>({row,title:pages.get(row.pageId)?.title ?? ''})),viewId:view.id,sort:JSON.stringify(activeSorts),filter:JSON.stringify([filters,groups,view.filterMode,view.filtersEnabled]),search:query}} close={()=>setAiOpen(false)} apply={plan=>{
       const batches = new Map<string,RecordBatch>()
       let renamed=0
       for (const edit of plan.edits) {

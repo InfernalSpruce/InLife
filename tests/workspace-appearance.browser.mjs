@@ -19,7 +19,8 @@ const click=selector=>evaluate('document.querySelector('+JSON.stringify(selector
 async function edit(){
  await click('.space-trigger')
  await until("!!document.querySelector('.workspace-picker[open] .space-list li')")
- await click('.space-list li .icon-button')
+ await until("!!document.querySelector('.space-list li .icon-button:not(:disabled)')")
+ await click('.space-list li .icon-button:not(:disabled)')
  await until("!!document.querySelector('.space-avatar-button')")
 }
 async function chooseAvatar(){

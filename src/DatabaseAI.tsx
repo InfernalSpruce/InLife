@@ -4,9 +4,10 @@ import { ChatGPTSettings, call, useAccount } from './ChatGPTDialog'
 import { DismissibleDialog } from './DismissibleDialog'
 import { dateInputValue, statusOptions, type Cell, type Field, type Row, type FilterOperator } from './model'
 import { filterPlan, operatorsFor } from './databaseRules'
+import { dayDifference, shiftDate } from './calendarDates'
 
 type InputRow = { row: Row; title: string }
-type Snapshot = { fields: Field[]; rows: InputRow[]; name: string; titleName: string; viewId: string; sort: string; filter: string; search: string }
+type Snapshot = { databaseId: string; fields: Field[]; rows: InputRow[]; name: string; titleName: string; viewId: string; sort: string; filter: string; search: string }
 const writable = new Set(['text','number','checkbox','select','multi-select','date','url','email','phone','place','person'])
 const available = (fields: Field[]) => fields.filter(field => writable.has(field.kind))
 const alias = (i: number) => 'f' + (i + 1)
@@ -66,7 +67,9 @@ export function parseDatabasePlan(raw: string, snapshot: Snapshot, schemaOnly = 
     if (seen.has(key)) throw new Error('Повторяющееся изменение.')
     seen.add(key)
     const before = isTitle ? row.title : row.row.cells[field.id]
-    const after = isTitle ? str(entry.value,200).trim() : cell(field,entry.value)
+        let after = isTitle ? str(entry.value,200).trim() : cell(field,entry.value)
+    const priorDate = field.kind === 'date' ? dateInputValue(before) : ''
+    if (priorDate && typeof after === 'string') after = shiftDate(before, dayDifference(priorDate, after))
     if (isTitle && !after) throw new Error('Название записи не может быть пустым.')
     if (JSON.stringify(before) !== JSON.stringify(after)) edits.push({row,field,before,after,isTitle})
   }
@@ -91,6 +94,7 @@ export function parseDatabasePlan(raw: string, snapshot: Snapshot, schemaOnly = 
     const field=viewField(entry.field), operator=entry.operator as FilterOperator
     if (operator==='relative-date' || !operatorsFor(field.kind).includes(operator)) throw new Error('Неподдерживаемое условие фильтра.')
     const value=operator==='empty'||operator==='not-empty' ? '' : str(entry.value,200)
+        if (value && ['select','multi-select'].includes(field.kind) && !statusOptions(field).includes(value)) throw new Error('Вариант фильтра отсутствует в свойстве.')
     const rule={id:'preview-'+i,fieldId:field.id,operator,value}
     if (!filterPlan([rule],[],()=>field.kind,'2000-01-01').rules.length) throw new Error('Неверное значение фильтра.')
     return rule
