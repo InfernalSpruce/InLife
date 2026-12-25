@@ -92,15 +92,19 @@ export function FilesCell({ field, value, scope, update }: { field: Field; value
 }
 
 export function NumberCell({ field, value, update }: { field: Field; value?: Cell; update: (value: Cell) => void }) {
-  const [editing, setEditing] = useState(false)
-  const plain = editing || (!field.numberFormat && field.decimals === undefined) || typeof value !== 'number'
-  return <input aria-label={field.name} title={field.description} type={plain ? 'number' : 'text'} inputMode="decimal" step="any"
-    value={plain ? String(value ?? '') : formattedNumber(value, field)} placeholder={field.placeholder || '—'}
-    onFocus={() => setEditing(true)} onBlur={() => setEditing(false)} onChange={event => {
-      const input = event.target
-      if (input.validity.badInput) return
-      if (input.value === '') update('')
-      else if (Number.isFinite(input.valueAsNumber)) update(input.valueAsNumber)
+  const [draft, setDraft] = useState<string>()
+  const plain = (!field.numberFormat && field.decimals === undefined) || typeof value !== 'number'
+  return <input aria-label={field.name} title={field.description} type="text" inputMode="decimal"
+    value={draft ?? (plain ? String(value ?? '') : formattedNumber(value, field))} placeholder={field.placeholder || '—'}
+    onFocus={() => setDraft(String(value ?? ''))} onBlur={() => setDraft(undefined)} onChange={event => {
+      const next = event.target.value
+      if (!/^[+-]?\d*(?:[.,]\d*)?(?:[eE][+-]?\d*)?$/.test(next)) return
+      setDraft(next)
+      if (!next) update('')
+      else if (/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?$/.test(next)) {
+        const number = Number(next.replace(',', '.'))
+        if (Number.isFinite(number)) update(number)
+      }
     }}/>
 }
 
