@@ -630,18 +630,21 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
         </div>
       </div>
     </div>
-    {aiOpen && commitBatch && <DatabaseAI snapshot={{name:database.name,titleName:primaryField.name,fields:visibleFields,rows:rows.filter(row=>!hiddenPageIds?.has(row.pageId)).map(row=>({row,title:titleOf(pages.get(row.pageId))})),viewId:view.id,sort:JSON.stringify(activeSorts),search:query}} close={()=>setAiOpen(false)} apply={plan=>{
+    {aiOpen && commitBatch && <DatabaseAI snapshot={{name:database.name,titleName:primaryField.name,fields:visibleFields,rows:rows.filter(row=>!hiddenPageIds?.has(row.pageId)).map(row=>({row,title:pages.get(row.pageId)?.title ?? ''})),viewId:view.id,sort:JSON.stringify(activeSorts),filter:JSON.stringify([filters,groups,view.filterMode,view.filtersEnabled]),search:query}} close={()=>setAiOpen(false)} apply={plan=>{
       const batches = new Map<string,RecordBatch>()
+      let renamed=0
       for (const edit of plan.edits) {
+        if (edit.isTitle) { renameRow(edit.row.row.pageId,String(edit.after)); renamed++; continue }
         const batch=batches.get(edit.field.id) ?? {fieldId:edit.field.id,kind:edit.field.kind,changes:[]}
         batch.changes.push({rowId:edit.row.row.id,before:edit.before,after:edit.after}); batches.set(edit.field.id,batch)
       }
       const edited=[...batches.values()].reduce((total,batch)=>total+commitBatch(batch).length,0)
       let added=0
       for (const row of plan.add) if (addRow(row.cells,row.title)) added++
-      setAiNotice('ChatGPT: изменено ячеек '+edited+'/'+plan.edits.length+', создано записей '+added+'/'+plan.add.length)
+      setAiNotice('ChatGPT: изменено ячеек '+(edited+renamed)+'/'+plan.edits.length+', создано записей '+added+'/'+plan.add.length)
       if (plan.search!==undefined) setQuery(plan.search)
       if (plan.sort!==undefined) updateView({sort:undefined,sortsEnabled:true,sorts:plan.sort.map(rule=>({...rule,id:crypto.randomUUID()}))})
+      if (plan.filter!==undefined) updateView({filter:undefined,filterGroups:[],filterMode:'all',filtersEnabled:true,filters:plan.filter.map(rule=>({...rule,id:crypto.randomUUID()}))})
     }}/>}
     {aiNotice && <div className="record-batch-notice" role="status"><span>{aiNotice}</span><button type="button" className="icon-button" aria-label="Закрыть уведомление" onClick={()=>setAiNotice('')}><X size={14}/></button></div>}
     {settings && <ViewSettings key={view.id + settingsTab} initialTab={settingsTab} view={{ ...view, endFieldId }} resolvedDisplayId={displayField?.id} fields={database.fields} candidates={candidates}

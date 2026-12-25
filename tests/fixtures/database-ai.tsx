@@ -19,9 +19,9 @@ function Fixture(){
  <DatabaseTable database={db} databases={workspace.databases} pages={new Map(workspace.pages.map(p=>[p.id,p]))} scope="local" viewId="view" selectView={noop} openPage={noop} rename={noop}
  updateViews={fn=>update(d=>({...d,views:fn(d.views)}))} copyView={noop}
  addRow={(cells,title)=>{setWorkspace(w=>({...w,pages:[...w.pages,page('new',title??'')],databases:[{...w.databases[0],rows:[...w.databases[0].rows,{id:'newrow',pageId:'new',cells:cells??{}}]},w.databases[1]]}));return 'new'}}
- renameRow={noop} updateTitleIcon={noop} updateTitleName={noop} addField={()=>''} recordAction={noop} trashRecords={noop} duplicateRecords={noop} deleteField={noop} optionActions={{} as any} removeOption={noop} updateField={noop} updateCell={noop} moveRow={noop}
+ renameRow={(id,title)=>setWorkspace(w=>({...w,pages:w.pages.map(p=>p.id===id?{...p,title}:p)}))} updateTitleIcon={noop} updateTitleName={noop} addField={()=>''} recordAction={noop} trashRecords={noop} duplicateRecords={noop} deleteField={noop} optionActions={{} as any} removeOption={noop} updateField={noop} updateCell={noop} moveRow={noop}
  commitBatch={batch=>{setWorkspace(w=>changeRecordBatch(w,'db',batch,false).workspace);return batch.changes}}/>
- <button id="mutate" onClick={()=>update(d=>({...d,rows:d.rows.map(r=>r.id==='one'?{...r,cells:{...r.cells,text:'changed'}}:r)}))}>External update</button><output id="data">{JSON.stringify(db)}</output>
+ <button id="large" onClick={()=>setWorkspace(w=>({...w,pages:[...w.pages,...Array.from({length:1001},(_,i)=>page('large'+i,'PRIVATE ROW '+i))],databases:[{...w.databases[0],rows:[...w.databases[0].rows,...Array.from({length:1001},(_,i)=>({id:'large'+i,pageId:'large'+i,cells:{num:10}}))]},w.databases[1]]}))}>Large dataset</button><button id="mutate"  onClick={()=>update(d=>({...d,rows:d.rows.map(r=>r.id==='one'?{...r,cells:{...r.cells,text:'changed'}}:r)}))}>External update</button><output id="data">{JSON.stringify(db)}</output><output id="titles">{JSON.stringify(workspace.pages.map(p=>p.title))}</output>
  </main>
 }
 createRoot(document.getElementById('root')!).render(<Fixture/>)
