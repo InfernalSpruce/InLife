@@ -359,6 +359,11 @@ internal sealed class InLifeWindow : Form
             ShowSupabaseUsage(usage.Groups[2].Value, usage.Groups[3].Value, usage.Groups[4].Value, usage.Groups[1].Value == "connect");
             return;
         }
+        if (value.StartsWith("inlife:bookmark-preview:", StringComparison.Ordinal))
+        {
+            await ReceiveBookmarkPreview(value.Substring("inlife:bookmark-preview:".Length));
+            return;
+        }
         if (value.StartsWith("inlife:chatgpt:", StringComparison.Ordinal))
         {
             await ReceiveChatGPT(value.Substring("inlife:chatgpt:".Length));
@@ -663,6 +668,19 @@ internal sealed class InLifeWindow : Form
             !uri.IsDefaultPort || !String.IsNullOrEmpty(uri.UserInfo)) return false;
         return uri.IdnHost == "supabase.com" || uri.IdnHost == "api.supabase.com" || uri.IdnHost == "auth.supabase.io" ||
             uri.IdnHost == "github.com" || uri.IdnHost == "accounts.google.com";
+    }
+
+    private async System.Threading.Tasks.Task ReceiveBookmarkPreview(string value)
+    {
+        if (value.Length > 8192) return;
+        var codec = new JavaScriptSerializer { MaxJsonLength = 8192 };
+        BookmarkPreview.Request request;
+        try { request = codec.Deserialize<BookmarkPreview.Request>(value); }
+        catch (ArgumentException) { return; }
+        if (request == null || request.id == null || !Regex.IsMatch(request.id, "^[a-f0-9-]{36}$")) return;
+        var data = await BookmarkPreview.Get(RemoteHome, request.url);
+        if (!IsDisposed && web.CoreWebView2 != null && web.Source != null && OnSite(web.Source.AbsoluteUri))
+            web.CoreWebView2.PostWebMessageAsJson(codec.Serialize(new { type = "inlife:bookmark-preview", id = request.id, data }));
     }
 
     private async System.Threading.Tasks.Task ReceiveChatGPT(string value)

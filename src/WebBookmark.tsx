@@ -19,6 +19,29 @@ export function previewImage(value: string) {
   return url.href
 }
 
+type PreviewBridge = EventTarget & { postMessage: (value: string) => void }
+function fetchBookmarkPreview(url: string, signal: AbortSignal): Promise<Partial<BookmarkData>> {
+  const host = window as Window & { inlifePortableUpdates?: boolean; chrome?: { webview?: PreviewBridge } }
+  const bridge = host.inlifePortableUpdates && host.chrome?.webview
+  if (!bridge) return fetch('/api/bookmark-preview', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }), signal,
+  }).then(async response => response.ok && response.status !== 204 ? await response.json() as Partial<BookmarkData> : {})
+  return new Promise(resolve => {
+    if (signal.aborted) { resolve({}); return }
+    const id = crypto.randomUUID()
+    const finish = (data: Partial<BookmarkData> = {}) => {
+      signal.removeEventListener('abort', abort); bridge.removeEventListener('message', listen); resolve(data)
+    }
+    const abort = () => finish()
+    const listen = (event: Event) => {
+      const result = (event as MessageEvent).data
+      if (result?.type === 'inlife:bookmark-preview' && result.id === id) finish(result.data ?? {})
+    }
+    signal.addEventListener('abort', abort, { once: true }); bridge.addEventListener('message', listen)
+    try { bridge.postMessage('inlife:bookmark-preview:' + JSON.stringify({ id, url })) } catch { abort() }
+  })
+}
+
 export function BookmarkDialog({ value, pasted, save, keepLink, close, saveInline }: {
   value: BookmarkData; pasted?: boolean; save: (value: BookmarkData) => void; close: () => void; keepLink?: () => void; saveInline?: (url: string, label: string) => void
 }) {
@@ -40,11 +63,7 @@ export function BookmarkDialog({ value, pasted, save, keepLink, close, saveInlin
     if (previewRequest.current?.url === url) return previewRequest.current.promise
     request.current ??= new AbortController()
     const signal = AbortSignal.any([request.current.signal, AbortSignal.timeout(7200)])
-    const promise = fetch('/api/bookmark-preview', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url }), signal,
-    }).then(async response => response.ok && response.status !== 204 ? await response.json() as Partial<BookmarkData> : {})
-      .catch(() => ({} as Partial<BookmarkData>))
+    const promise = fetchBookmarkPreview(url, signal).catch(() => ({} as Partial<BookmarkData>))
     previewRequest.current = { url, promise }
     return promise
   }

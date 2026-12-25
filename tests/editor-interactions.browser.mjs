@@ -300,6 +300,22 @@ try{
   await wait(150)
   assert.equal(await evaluate("document.querySelector('[data-id=before].bn-block .bn-inline-content a').textContent"),expectedLabel)
  }
+ // Portable Windows has no local API route: metadata must go through its fixed native bridge.
+ await load(); await wait(250)
+ await evaluate(`(()=>{window.inlifePortableUpdates=true; window.__nativePreview=[]; const bridge=new EventTarget(); bridge.postMessage=value=>{if(!value.startsWith('inlife:bookmark-preview:'))return;const req=JSON.parse(value.slice('inlife:bookmark-preview:'.length));window.__nativePreview.push(req);setTimeout(()=>bridge.dispatchEvent(new MessageEvent('message',{data:{type:'inlife:bookmark-preview',id:req.id,data:{title:'Native preview title'}}})),50)};if(!window.chrome)Object.defineProperty(window,'chrome',{value:{}});Object.defineProperty(window.chrome,'webview',{value:bridge,configurable:true});const original=window.fetch;window.__nativePreviewFetch=0;window.fetch=(...args)=>{if(String(args[0]).includes('/api/bookmark-preview'))window.__nativePreviewFetch++;return original(...args)}})()`)
+ await evaluate("(()=>{const el=document.querySelector('[data-id=before].bn-block .bn-inline-content');document.querySelector('.bn-editor').focus();const r=document.createRange();r.setStart(el.firstChild,8);r.collapse(true);getSelection().removeAllRanges();getSelection().addRange(r)})()")
+ await wait(150)
+ await evaluate("(()=>{const data=new DataTransfer();data.setData('text/plain','https://example.com/native');document.querySelector('.bn-editor').dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}))})()")
+ await wait(150)
+ await evaluate("Array.from(document.querySelectorAll('dialog[open] button')).find(e=>e.textContent.includes('В тексте')).click()")
+ await wait(250)
+ assert.equal(await evaluate("document.querySelector('dialog[open] input[placeholder]').value"),'Native preview title')
+ assert.equal(await evaluate("window.__nativePreview[0].url"),'https://example.com/native')
+ assert.equal(await evaluate("window.__nativePreview.length"),1)
+ assert.equal(await evaluate("window.__nativePreviewFetch"),0)
+ await evaluate("document.querySelector('dialog[open] button[type=submit]').click()")
+ await wait(150)
+ assert.equal(await evaluate("document.querySelector('[data-id=before].bn-block .bn-inline-content a').textContent"),'Native preview title')
  // The creation menu has the shortened dictionary labels too.
  await load(); await wait(250)
  await evaluate("(()=>{const el=document.querySelector('[data-id=before].bn-block .bn-inline-content');document.querySelector('.bn-editor').focus();const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r)})()")

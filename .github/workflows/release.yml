@@ -42,6 +42,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check native bookmark preview transport
+        shell: pwsh
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $test = Join-Path $env:RUNNER_TEMP 'inlife-bookmark-preview.exe'
+          & $csc /nologo /codepage:65001 /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll "/out:$test" (Resolve-Path desktop/BookmarkPreview.cs).Path (Resolve-Path tests/bookmark-preview-native.cs).Path
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check ChatGPT native transport
         shell: pwsh
         run: ./tests/chatgpt-native.ps1
