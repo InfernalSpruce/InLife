@@ -15,6 +15,18 @@ internal static class ChatGPTConnectionTest
         Check(ChatGPTConnection.ParseStream("data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\ndata: {\"type\":\"response.completed\"}\n") == "Hello");
         Reject(()=>ChatGPTConnection.ParseStream("data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n"));
         Reject(()=>ChatGPTConnection.ParseStream("data: {\"type\":\"response.failed\"}\n"));
+        var saved=new ChatGPTConnection.Saved();
+        var ready=new ChatGPTConnection.Profile { client="oaiapp_ready", subject="verified", access="fake" };
+        var pending=new ChatGPTConnection.Profile { client="oaiapp_pending" };
+        saved.profiles.Add(ready); Check(ChatGPTConnection.PendingRegistration(saved)==null);
+        saved.profiles.Add(pending); Check(ChatGPTConnection.PendingRegistration(saved)==pending);
+        pending.subject="verified"; Check(ChatGPTConnection.PendingRegistration(saved)==null);
+        var expired=ChatGPTConnection.TokenFailure.FromResponse(400,"{\"error\":\"invalid_grant\"}",true);
+        Check(expired.RefreshInvalid && expired.Message.Contains("HTTP 400") && expired.Message.Contains("invalid_grant"));
+        Check(!ChatGPTConnection.TokenFailure.FromResponse(400,"{\"error\":\"invalid_grant\"}",false).RefreshInvalid);
+        Check(!ChatGPTConnection.TokenFailure.FromResponse(503,"<html>temporary</html>",true).RefreshInvalid);
+        var unknown=ChatGPTConnection.TokenFailure.FromResponse(403,"{\"error\":\"SECRET-should-not-leak\"}",true);
+        Check(!unknown.RefreshInvalid && !unknown.Message.Contains("SECRET"));
         using (var rsa=new RSACryptoServiceProvider(2048,new CspParameters(24))) {
             rsa.PersistKeyInCsp=false;
             var key=rsa.ExportParameters(false);

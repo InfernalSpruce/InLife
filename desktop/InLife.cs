@@ -683,6 +683,19 @@ internal sealed class InLifeWindow : Form
             web.CoreWebView2.PostWebMessageAsJson(codec.Serialize(new { type = "inlife:bookmark-preview", id = request.id, data }));
     }
 
+    private void ReturnFromBrowser()
+    {
+        if (IsDisposed || !IsHandleCreated || smoke) return;
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Show();
+        // Windows may deny foreground activation after a browser has taken focus.
+        bool topMost = TopMost;
+        try { TopMost = true; BringToFront(); Activate(); }
+        finally { TopMost = topMost; }
+        Activate();
+        web.Focus();
+    }
+
     private async System.Threading.Tasks.Task ReceiveChatGPT(string value)
     {
         if (value.Length > 380000) return;
@@ -692,7 +705,10 @@ internal sealed class InLifeWindow : Form
         catch (ArgumentException) { return; }
         if (request == null || request.action == null || request.id == null || !Regex.IsMatch(request.id, "^[a-f0-9-]{36}$")) return;
         object response;
-        try { response = new { type = "inlife:chatgpt", id = request.id, data = await chatGPT.Execute(request.action, request.args) }; }
+        try {
+            response = new { type = "inlife:chatgpt", id = request.id, data = await chatGPT.Execute(request.action, request.args) };
+            if (request.action == "connect" || request.action == "reconnect") ReturnFromBrowser();
+        }
         catch (InvalidOperationException error) { response = new { type = "inlife:chatgpt", id = request.id, error = error.Message }; }
         catch (Exception) { response = new { type = "inlife:chatgpt", id = request.id, error = "Не удалось выполнить запрос ChatGPT. Проверьте подключение и повторите." }; }
         if (!IsDisposed && web.CoreWebView2 != null && web.Source != null && OnSite(web.Source.AbsoluteUri))
@@ -708,7 +724,10 @@ internal sealed class InLifeWindow : Form
         catch (ArgumentException) { return; }
         if (request == null || request.action == null || request.id == null || !Regex.IsMatch(request.id, "^[a-f0-9-]{36}$")) return;
         object response;
-        try { response = new { id = request.id, data = await buildin.Execute(request.action, request.args) }; }
+        try {
+            response = new { id = request.id, data = await buildin.Execute(request.action, request.args) };
+            if (request.action == "connect") ReturnFromBrowser();
+        }
         catch (BuildinConnection.BuildinReadException error) { response = new { id = request.id, error = error.Message, status = error.Status }; }
         catch (Exception error) { response = new { id = request.id, error = error.Message }; }
         if (!IsDisposed && web.CoreWebView2 != null)

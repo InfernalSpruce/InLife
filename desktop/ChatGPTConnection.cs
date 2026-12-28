@@ -55,6 +55,7 @@ internal sealed class ChatGPTConnection
     private Profile Active() { return Load().profiles.FirstOrDefault(p => p.client == saved.selected); }
     private static bool Sharing(Profile p) { return p != null && !String.IsNullOrEmpty(p.access) &&
         (p.scope ?? "").Split(' ').Contains("chatgpt.tokens.use.direct"); }
+    internal static Profile PendingRegistration(Saved s) { return s.profiles.LastOrDefault(p => String.IsNullOrEmpty(p.subject) && String.IsNullOrEmpty(p.access)); }
     private object Session()
     {
         var active = Active();
@@ -72,7 +73,7 @@ internal sealed class ChatGPTConnection
             saved = null;
             Load();
             if (action == "status") return Session();
-            if (action == "connect") { await Authorize(null); return Session(); }
+            if (action == "connect") { await Authorize(PendingRegistration(saved)); return Session(); }
             if (action == "select" || action == "reconnect") {
                 var profile = saved.profiles.FirstOrDefault(p => p.client == Text(args,"profile"));
                 if (profile == null) throw new InvalidOperationException("Unknown account.");
@@ -141,7 +142,14 @@ internal sealed class ChatGPTConnection
         if (!Sharing(p)) throw new InvalidOperationException("Connect ChatGPT and enable plan usage first.");
         if (p.expires > DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 60) return p;
         if (String.IsNullOrEmpty(p.refresh)) throw new InvalidOperationException("Sign in again.");
-        var tokens = await Token(new Dictionary<string,string>{{"grant_type","refresh_token"},{"client_id",p.client},{"refresh_token",p.refresh},{"resource",Resource}});
+        Dictionary<string,object> tokens;
+        try { tokens = await Token(new Dictionary<string,string>{{"grant_type","refresh_token"},{"client_id",p.client},{"refresh_token",p.refresh},{"resource",Resource}}); }
+        catch (TokenFailure failed) {
+            if (failed.RefreshInvalid) {
+                p.access = p.refresh = p.scope = null; p.expires = 0; Save();
+            }
+            throw;
+        }
         var fresh = Credentials(tokens,p.client,p.subject,p.email,p.idToken,p.refresh,p.scope);
         saved.profiles[saved.profiles.IndexOf(p)] = fresh; Save();
         if (!Sharing(fresh)) throw new InvalidOperationException("ChatGPT plan usage is no longer enabled.");
@@ -175,7 +183,10 @@ internal sealed class ChatGPTConnection
             {"ext_agent_host_id",s.host},{"response_type","code"},{"redirect_uri",redirect},{"scope",Scope},
             {"resource",Resource},{"state",state},{"nonce",nonce},{"code_challenge_method","S256"},{"code_challenge",challenge}};
         if (previous == null) query.Add("agent_name_hint","InLife");
-        else if (!String.IsNullOrEmpty(previous.idToken)) query.Add("id_token_hint",previous.idToken);
+        else {
+            if (!String.IsNullOrEmpty(previous.idToken)) query.Add("id_token_hint",previous.idToken);
+            if (!String.IsNullOrEmpty(previous.subject) && !Sharing(previous)) query.Add("prompt","consent");
+        }
         using (var listener = new HttpListener()) {
             listener.Prefixes.Add(prefix); listener.Start();
             Process.Start(new ProcessStartInfo(Issuer + "/api/accounts/authorize?" + String.Join("&", query.Select(x=> Uri.EscapeDataString(x.Key)+"="+Uri.EscapeDataString(x.Value)))) { UseShellExecute = true });
@@ -200,8 +211,9 @@ internal sealed class ChatGPTConnection
                 }
                 if (String.IsNullOrEmpty(client) || !client.StartsWith("oaiapp_",StringComparison.Ordinal) || client.Length > 512) throw new InvalidOperationException("Missing ChatGPT registration.");
                 if (previous == null && !s.profiles.Any(x => x.client == client)) {
-                    s.profiles.Add(new Profile { client=client }); Save();
+                    s.profiles.Add(new Profile { client=client });
                 }
+                s.selected = client; Save();
                 var tokens = await Token(new Dictionary<string,string>{{"grant_type","authorization_code"},{"client_id",client},{"code",code},
                     {"code_verifier",verifier},{"redirect_uri",redirect},{"resource",Resource}});
                 var idToken = Text(tokens,"id_token");
@@ -219,10 +231,37 @@ internal sealed class ChatGPTConnection
     private async Task<Dictionary<string,object>> Token(Dictionary<string,string> form)
     {
         using (var resp = await http.PostAsync(Issuer+"/api/accounts/oauth/token",new FormUrlEncodedContent(form))) {
-            if (!resp.IsSuccessStatusCode) throw new InvalidOperationException("ChatGPT session could not be established. Sign in again.");
+            if (!resp.IsSuccessStatusCode) throw TokenFailure.FromResponse((int)resp.StatusCode, await resp.Content.ReadAsStringAsync(), form["grant_type"] == "refresh_token");
             return json.Deserialize<Dictionary<string,object>>(await resp.Content.ReadAsStringAsync());
         }
     }
+    internal sealed class TokenFailure : InvalidOperationException {
+        internal readonly bool RefreshInvalid;
+        private static readonly HashSet<string> InvalidRefreshCodes = new HashSet<string> {
+            "invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"
+        };
+        internal static TokenFailure FromResponse(int status, string body, bool refresh) { return new TokenFailure(status, ErrorCode(body), refresh); }
+        private TokenFailure(int status, string code, bool refresh)
+            : base("ChatGPT: " + (status == 429 || status >= 500 ? "service temporarily unavailable; retry later" :
+                code == "invalid_client" ? "client registration rejected" :
+                code == "invalid_grant" ? "authorization expired or rejected; reconnect with the saved account" :
+                status == 403 ? "authorization not permitted; check account and workspace access" :
+                "authorization failed") + " (HTTP " + status + (code == null ? "" : ", " + code) + ").") {
+            RefreshInvalid = refresh && status >= 400 && status < 500 && status != 429 && InvalidRefreshCodes.Contains(code);
+        }
+        private static string ErrorCode(string body) {
+            if (String.IsNullOrEmpty(body) || body.Length > 16384) return null;
+            try {
+                var response = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(body);
+                object error;
+                if (response == null || !response.TryGetValue("error",out error)) return null;
+                var code = error as string ?? Text(error as Dictionary<string,object>,"code");
+                return InvalidRefreshCodes.Contains(code) || code == "invalid_client" || code == "access_denied" ||
+                    code == "invalid_request" || code == "unauthorized_client" || code == "invalid_scope" ? code : null;
+            } catch (ArgumentException) { return null; } catch (InvalidOperationException) { return null; }
+        }
+    }
+
     private async Task<Dictionary<string,object>> GetJson(string url)
     {
         return json.Deserialize<Dictionary<string,object>>(await http.GetStringAsync(url));
