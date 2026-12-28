@@ -645,21 +645,29 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
         </div>
       </div>
     </div>
-    {aiOpen && commitBatch && <DatabaseAI snapshot={{databaseId:database.id,name:database.name,titleName:primaryField.name,fields:visibleFields,rows:rowsInVisibleGroups(rowsInVisibleGroups(limitedRows, subgroup, view.boardSubgroup), tableGroup ?? timelineGroup ?? (layout === 'board' ? displayField : undefined), view.boardGroup).filter(row=>!hiddenPageIds?.has(row.pageId)).map(row=>({row,title:pages.get(row.pageId)?.title ?? ''})),viewId:view.id,sort:JSON.stringify(activeSorts),filter:JSON.stringify([filters,groups,view.filterMode,view.filtersEnabled]),search:query}} close={()=>setAiOpen(false)} apply={plan=>{
+    {aiOpen && commitBatch && <DatabaseAI snapshot={{databaseId:database.id,name:database.name,titleName:primaryField.name,fields:visibleFields,allFieldNames:database.fields.map(field=>field.name),rows:rowsInVisibleGroups(rowsInVisibleGroups(limitedRows, subgroup, view.boardSubgroup), tableGroup ?? timelineGroup ?? (layout === 'board' ? displayField : undefined), view.boardGroup).filter(row=>!hiddenPageIds?.has(row.pageId)).map(row=>({row,title:pages.get(row.pageId)?.title ?? ''})),viewId:view.id,sort:JSON.stringify(activeSorts),filter:JSON.stringify([filters,groups,view.filterMode,view.filtersEnabled]),search:query}} close={()=>setAiOpen(false)} apply={plan=>{
+      const fieldIds = new Map<string,string>()
+      for (const field of plan.createFields) {
+        const id=addField(field.name,field.kind)
+        fieldIds.set(field.id,id)
+        if(field.options?.length) updateField(id,existing=>({...existing,options:field.options}))
+      }
+      const resolveId = (id:string) => fieldIds.get(id) ?? id
       const batches = new Map<string,RecordBatch>()
       let renamed=0
       for (const edit of plan.edits) {
         if (edit.isTitle) { renameRow(edit.row.row.pageId,String(edit.after)); renamed++; continue }
-        const batch=batches.get(edit.field.id) ?? {fieldId:edit.field.id,kind:edit.field.kind,changes:[]}
-        batch.changes.push({rowId:edit.row.row.id,before:edit.before,after:edit.after}); batches.set(edit.field.id,batch)
+        const fieldId=resolveId(edit.field.id)
+        const batch=batches.get(fieldId) ?? {fieldId,kind:edit.field.kind,changes:[]}
+        batch.changes.push({rowId:edit.row.row.id,before:edit.before,after:edit.after}); batches.set(fieldId,batch)
       }
       const edited=[...batches.values()].reduce((total,batch)=>total+commitBatch(batch).length,0)
       let added=0
-      for (const row of plan.add) if (addRow(row.cells,row.title)) added++
-      setAiNotice('ChatGPT: изменено ячеек '+(edited+renamed)+'/'+plan.edits.length+', создано записей '+added+'/'+plan.add.length)
+      for (const row of plan.add) if (addRow(Object.fromEntries(Object.entries(row.cells).map(([id,value])=>[resolveId(id),value])),row.title)) added++
+      setAiNotice('ChatGPT: создано свойств '+fieldIds.size+', изменено ячеек '+(edited+renamed)+'/'+plan.edits.length+', создано записей '+added+'/'+plan.add.length)
       if (plan.search!==undefined) setQuery(plan.search)
-      if (plan.sort!==undefined) updateView({sort:undefined,sortsEnabled:true,sorts:plan.sort.map(rule=>({...rule,id:crypto.randomUUID()}))})
-      if (plan.filter!==undefined) updateView({filter:undefined,filterGroups:[],filterMode:'all',filtersEnabled:true,filters:plan.filter.map(rule=>({...rule,id:crypto.randomUUID()}))})
+      if (plan.sort!==undefined) updateView({sort:undefined,sortsEnabled:true,sorts:plan.sort.map(rule=>({...rule,fieldId:resolveId(rule.fieldId),id:crypto.randomUUID()}))})
+      if (plan.filter!==undefined) updateView({filter:undefined,filterGroups:[],filterMode:'all',filtersEnabled:true,filters:plan.filter.map(rule=>({...rule,fieldId:resolveId(rule.fieldId),id:crypto.randomUUID()}))})
     }}/>}
     {aiNotice && <div className="record-batch-notice" role="status"><span>{aiNotice}</span><button type="button" className="icon-button" aria-label="Закрыть уведомление" onClick={()=>setAiNotice('')}><X size={14}/></button></div>}
     {settings && <ViewSettings key={view.id + settingsTab} initialTab={settingsTab} view={{ ...view, endFieldId }} resolvedDisplayId={displayField?.id} fields={database.fields} candidates={candidates}

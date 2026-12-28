@@ -6,7 +6,7 @@
 .chatgpt-dialog :is(select,button) { cursor:pointer; }
 .chatgpt-dialog :is(select,button):disabled { cursor:default; }
 .chatgpt-dialog :is(textarea,select):focus-visible { outline:2px solid var(--focus); outline-offset:1px; }
-.chatgpt-dialog textarea { resize:vertical; line-height:1.55; }
+.chatgpt-dialog textarea { caret-color:var(--ink); cursor:text; resize:vertical; line-height:1.55; }
 .chatgpt-dialog .chatgpt-dialog-tools,.chatgpt-actions,.chatgpt-heading-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
 .chatgpt-dialog-tools { flex-shrink:0; }
 .chatgpt-actions small { color:var(--muted); font-size:12px; }
