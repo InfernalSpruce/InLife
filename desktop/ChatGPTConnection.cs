@@ -56,6 +56,10 @@ internal sealed class ChatGPTConnection
     private static bool Sharing(Profile p) { return p != null && !String.IsNullOrEmpty(p.access) &&
         (p.scope ?? "").Split(' ').Contains("chatgpt.tokens.use.direct"); }
     internal static Profile PendingRegistration(Saved s) { return s.profiles.LastOrDefault(p => String.IsNullOrEmpty(p.subject) && String.IsNullOrEmpty(p.access)); }
+    internal static void RememberRegistration(Saved s, string client) {
+        if (!s.profiles.Any(p => p.client == client)) s.profiles.Add(new Profile { client=client });
+        if (!s.profiles.Any(p => p.client == s.selected && !String.IsNullOrEmpty(p.subject))) s.selected = client;
+    }
     private object Session()
     {
         var active = Active();
@@ -210,10 +214,7 @@ internal sealed class ChatGPTConnection
                     client = previous.client;
                 }
                 if (String.IsNullOrEmpty(client) || !client.StartsWith("oaiapp_",StringComparison.Ordinal) || client.Length > 512) throw new InvalidOperationException("Missing ChatGPT registration.");
-                if (previous == null && !s.profiles.Any(x => x.client == client)) {
-                    s.profiles.Add(new Profile { client=client });
-                }
-                s.selected = client; Save();
+                RememberRegistration(s, client); Save();
                 var tokens = await Token(new Dictionary<string,string>{{"grant_type","authorization_code"},{"client_id",client},{"code",code},
                     {"code_verifier",verifier},{"redirect_uri",redirect},{"resource",Resource}});
                 var idToken = Text(tokens,"id_token");

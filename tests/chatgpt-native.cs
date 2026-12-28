@@ -21,6 +21,9 @@ internal static class ChatGPTConnectionTest
         saved.profiles.Add(ready); Check(ChatGPTConnection.PendingRegistration(saved)==null);
         saved.profiles.Add(pending); Check(ChatGPTConnection.PendingRegistration(saved)==pending);
         pending.subject="verified"; Check(ChatGPTConnection.PendingRegistration(saved)==null);
+        saved.selected=ready.client; ChatGPTConnection.RememberRegistration(saved, "oaiapp_new");
+        Check(saved.selected==ready.client && ChatGPTConnection.PendingRegistration(saved).client=="oaiapp_new");
+        saved.selected=null; ChatGPTConnection.RememberRegistration(saved, "oaiapp_new"); Check(saved.selected=="oaiapp_new");
         var expired=ChatGPTConnection.TokenFailure.FromResponse(400,"{\"error\":\"invalid_grant\"}",true);
         Check(expired.RefreshInvalid && expired.Message.Contains("HTTP 400") && expired.Message.Contains("invalid_grant"));
         Check(!ChatGPTConnection.TokenFailure.FromResponse(400,"{\"error\":\"invalid_grant\"}",false).RefreshInvalid);
