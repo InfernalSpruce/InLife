@@ -184,10 +184,9 @@ export function BackupDialog({ scope, spaceId, currentWorkspace, close, readReco
   return <DismissibleDialog ref={dialog} onClose={close} className="cloud-dialog backup-dialog" aria-labelledby="backup-title"
     onCancel={event => { if (busy) event.preventDefault() }}>
     <div className="dialog-top">
-      <div className="dialog-icon"><Archive size={22} aria-hidden="true" /></div>
+      <div className="dialog-title"><div className="dialog-icon"><Archive size={19} aria-hidden="true" /></div><h2 id="backup-title">Резервная копия</h2></div>
       <button type="button" className="icon-button" disabled={busy} aria-label="Закрыть" onClick={() => dialog.current?.close()}><X size={20} /></button>
     </div>
-    <h2 id="backup-title">Резервная копия</h2>
     <p>ZIP включает страницы, корзину, базы данных и загруженные в «InLife» файлы. Материалы с внешних сайтов сохраняются как ссылки.</p>
     <div className="cloud-actions">
       {settings && directoryPicker && <button type="button" className="button primary small" disabled={busy || !keepValid}

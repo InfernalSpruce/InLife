@@ -28,7 +28,8 @@ export function SettingsSelect({ value, onChange, children, label, icons, displa
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
         event.preventDefault()
         if (!popup.current?.matches(':popover-open')) popup.current?.showPopover({ source: event.currentTarget })
-        popup.current?.querySelector<HTMLButtonElement>('[aria-selected=true]:not(:disabled),button:not(:disabled)')?.focus()
+        const selectedOption = popup.current?.querySelector<HTMLButtonElement>('[aria-selected=true]:not(:disabled)') ?? popup.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')
+        selectedOption?.focus()
       }}>{selected && icons?.[selected.value]}<span>{display ?? selected?.children ?? 'Выбрать'}</span><ChevronDown size={14} /></button>
     <div id={id} ref={popup} className="popup settings-select-options" popover="auto" role="listbox" aria-label={name}
       onKeyDown={event => {

@@ -188,10 +188,9 @@ function CloudDialog({ session, close, status, sync, readRecovery, syncError, se
   }, [signingIn])
   return <dialog ref={setDialog} onClose={close} className="cloud-dialog" aria-labelledby="cloud-title">
     <div className="dialog-top">
-      <div className="dialog-icon"><Cloud size={22} /></div>
+      <div className="dialog-title"><div className="dialog-icon"><Cloud size={19} aria-hidden="true" /></div><h2 id="cloud-title">{showGuide ? 'Настройка синхронизации и веб-доступа' : 'Облачная синхронизация'}</h2></div>
       <button className="icon-button" aria-label="Закрыть" onClick={close}><X size={20} /></button>
     </div>
-    <h2 id="cloud-title">{showGuide ? 'Настройка синхронизации и веб-доступа' : 'Облачная синхронизация'}</h2>
     {showGuide ? <CloudSetup guide settle={settle} back={() => setShowGuide(false)} /> : <>
     {(!cloud || chooseProject) && <CloudSetup settle={settle} existing={chooseProject} back={chooseProject ? () => setChooseProject(false) : undefined} />}
     {cloud && session && <>
@@ -1242,7 +1241,7 @@ function WorkspaceView({ scope, spaceId, switchSpace, pendingCount, session, res
             {page && data && hasChatGPT() && <ChatGPTPageAction onClick={()=>setAiRequest(value=>value+1)}/>}
             {page && !mobile && <SharePageButton key={page.id} page={page} pages={data?.pages ?? []} space={spaceId} scope={scope} enabled={!!session && !copy} settle={settle} />}
             {copy ? <a className="button ghost small" href={location.pathname}>Основное пространство</a>
-              : <button className="button ghost small sync-button" onClick={() => setCloudDialog(true)}>{!session ? <CloudOff size={17} /> : status === 'saving' || status === 'loading' ? <RotateCcw className="sync-progress-icon" size={17} /> : status === 'error' || status === 'offline' ? <CloudAlert size={17} /> : <CloudCheck size={17} />}<span>{session ? status === 'saved' && pendingCount ? 'Другие пространства синхронизируются' : syncLabels[status] : 'Войти'}</span></button>}
+              : <button className="button ghost small sync-button" aria-label={session ? syncLabels[status] : 'Войти в InLife'} onClick={() => setCloudDialog(true)}>{!session ? <CloudOff size={17} /> : status === 'saving' || status === 'loading' ? <RotateCcw className="sync-progress-icon" size={17} /> : status === 'error' || status === 'offline' ? <CloudAlert size={17} /> : <CloudCheck size={17} />}<span>{session ? status === 'saved' && pendingCount ? 'Другие пространства синхронизируются' : syncLabels[status] : 'Войти'}</span></button>}
             {page && data && <>
               {!mobile && <button className="icon-button favorite-button" aria-label={page.favorite ? 'Убрать из избранного' : 'Добавить в избранное'}
                 aria-pressed={!!page.favorite} title={page.favorite ? 'Убрать из избранного' : 'Добавить в избранное'}

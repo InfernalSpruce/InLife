@@ -133,10 +133,10 @@ export function ViewSettings({ view, fields, candidates, resolvedDisplayId, upda
           <option value="landscape">Горизонтальный</option><option value="portrait">Вертикальный</option>
         </SettingsSelect></label>
         <label className="settings-line">Размер карточки
-          {layout === 'board' ? <SettingsSelect value={view.boardCardSize ?? 'normal'}
+          {layout === 'board' ? <SettingsSelect label="Размер карточки" value={view.boardCardSize ?? 'normal'}
             onChange={event => update({ boardCardSize: event.target.value as TableView['boardCardSize'] })}>
             <option value="compact">Маленький</option><option value="normal">Средний</option><option value="wide">Большой</option>
-          </SettingsSelect> : <SettingsSelect value={view.galleryCardSize ?? 'medium'}
+          </SettingsSelect> : <SettingsSelect label="Размер карточки" value={view.galleryCardSize ?? 'medium'}
             onChange={event => update({ galleryCardSize: event.target.value as TableView['galleryCardSize'] })}>
             <option value="small">Маленький</option><option value="medium">Средний</option><option value="large">Большой</option>
           </SettingsSelect>}

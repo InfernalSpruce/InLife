@@ -234,7 +234,7 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
       </button>
     </div>
     {!ready ? <p role="status">Открываем пространство…</p> : <>
-      {step !== 'done' && <p role="status">Шаг {step === 'source' ? 1 : step === 'read' ? 2 : 3} из 3</p>}
+      {step !== 'done' && <div className="buildin-step-progress"><span role="status">Шаг {step === 'source' ? 1 : step === 'read' ? 2 : 3} из 3</span><progress aria-label="Этап импорта" max={3} value={step === 'source' ? 1 : step === 'read' ? 2 : 3}/></div>}
       {step === 'source' && <section className="buildin-import-step" aria-labelledby="buildin-source-label">
       <h3 id="buildin-source-label">Источник</h3>
       {!hasDirectBuildin() && <p>Прямой импорт доступен в актуальном приложении InLife для Windows. Здесь можно загрузить подготовленный архив импорта.</p>}
@@ -319,7 +319,7 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
               }} /><span>{root.name}{root.database && <small>База данных</small>}</span>
             </label></li>)}
           </ul>
-          <button type="button" className="button secondary small" disabled={busy || !roots.size} onClick={() => void prepareDirect()}>
+          <button type="button" className="button primary small" disabled={busy || !roots.size} onClick={() => void prepareDirect()}>
             Прочитать выбранное
           </button>
         <button type="button" className="button ghost small" disabled={busy} onClick={() => { setSource(undefined); setStep('source'); setMessage(''); setError('') }}>Назад</button>

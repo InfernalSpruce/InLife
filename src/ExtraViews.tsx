@@ -54,17 +54,17 @@ function preview(page: Page | undefined, includeText: boolean) {
 
 function Cards({ rows, pages, fields, view, scope, openPage, fieldValue, recordActions }: Props) {
   const gallery = view.layout === 'gallery'
+  const showCover = gallery && view.cardPreview !== 'none' && rows.some(row => !!pages.get(row.pageId)?.cover)
   return <div className={'view-cards view-cards-' + view.layout} data-card-size={gallery ? view.galleryCardSize ?? 'medium' : undefined} data-wrap={view.wrapContent !== false}>{rows.map(row => {
     const page = pages.get(row.pageId)
     const { image, text } = gallery ? { image: '', text: '' } : preview(page, true)
-    const showCover = gallery && view.cardPreview !== 'none'
     const Icon = itemIcon(page?.icon)
     return <article className="view-record" key={row.id} data-export-record={row.pageId}
       onClick={event => {
         if (event.target instanceof Element && !event.target.closest('button,a,input,select,textarea,label,[popover]')) openPage(row.pageId)
       }} data-orientation={view.cardOrientation ?? 'landscape'} data-fit={!!view.fitCardImage}>
       <div className="card-record-actions">{recordActions(row)}</div>
-      {showCover && <div className="gallery-preview">{page?.cover && <PageCoverPreview value={page.cover} position={page.coverPosition}/>}</div>}
+      {showCover && <div className="gallery-preview">{page?.cover ? <PageCoverPreview value={page.cover} position={page.coverPosition}/> : <span className="gallery-empty-cover">Без обложки</span>}</div>}
       <button className="view-record-title" onClick={() => openPage(row.pageId)}>
         {view.showIcons !== false && <Icon size={16} aria-hidden="true" />} {titleOf(page)}
       </button>

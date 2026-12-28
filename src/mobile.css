@@ -57,8 +57,14 @@
   .view-settings-dialog {
     inset: auto 0 0; width: 100%; max-height: min(88dvh, 680px); border-radius: 16px 16px 0 0;
   }
-  .view-config-tabs { flex-wrap: wrap; }
-  .view-config-tabs button { min-height: 38px; }
+  .view-config-tabs { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 2px; padding-bottom: 7px; }
+  .view-config-tabs:has(button:nth-child(5):last-child) { grid-template-columns: repeat(5,minmax(0,1fr)); }
+  .view-config-tabs:has(button:nth-child(6):last-child) { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .view-config-tabs button { position: relative; flex-direction: column; justify-content: center; gap: 3px; min-height: 44px; padding: 4px 1px; font-size: 11px; }
+  .view-config-tabs button > svg { flex: none; }
+  .view-config-tabs button > small { position: absolute; top: 3px; right: 3px; }
+  .cloud-dialog .dialog-top > .icon-button { min-width: 40px; min-height: 40px; }
+  .cloud-dialog .cloud-actions > .button { min-height: 40px; }
 
   .database .calendar-scroll .calendar-days, .database .calendar-scroll .calendar-days[data-workweek=true] { min-width: 0; }
   .calendar-weekday { padding-inline: 0; font-size: 11px; }
