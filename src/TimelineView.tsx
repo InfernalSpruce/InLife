@@ -111,7 +111,7 @@ export function Timeline({ rows, pages, field, groupField, view, openPage, updat
           {item.rows.map(row => {
             const period = periods.get(row.id)
             const when = period && dateLabel.formatRange(period.start, period.end)
-            return <div key={row.id} className="timeline-row">
+            return <div key={row.id} className="timeline-row" data-record-menu={row.pageId}>
               {rowName(row)}
               <div className="timeline-track">
                 {period ? <button className="timeline-bar" type="button" title={when} aria-label={titleOf(pages.get(row.pageId)) + ': ' + when}

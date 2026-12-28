@@ -124,6 +124,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
   const bulkButton = useRef<HTMLButtonElement>(null)
   const [bulkTargets, setBulkTargets] = useState<string[]>()
   const [bulkNotice, setBulkNotice] = useState<{ text: string; undo?: RecordBatch }>()
+  const [recordMenu, setRecordMenu] = useState<{ pageId: string; point: { x: number; y: number }; key: number }>()
   const [rowTools, setRowTools] = useState<{ pageId: string; top: number }>()
   const [draftPage, setDraftPage] = useState('')
   const rowOpenTimer = useRef<number | undefined>(undefined)
@@ -520,7 +521,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
   }
   useEffect(() => {
     rangeStart.current = undefined
-    setPicked(new Set()); setRowTools(undefined)
+    setPicked(new Set()); setRowTools(undefined); setRecordMenu(undefined)
   }, [view.id, needle])
   useEffect(() => { if (!picked.size) rangeStart.current = undefined }, [picked.size])
   function insertAfter(row: Row) {
@@ -528,7 +529,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
     const cells = tableGroup && value !== undefined ? { [tableGroup.id]: value } : undefined
     createRow(cells, defaultTemplate, row.parentRowId, row.id)
   }
-  const renderRecordActions = (row: Row) => <RecordActions name={titleOf(pages.get(row.pageId))} selected={picked.has(row.pageId)}
+  const renderRecordActions = (row: Row, menu?: NonNullable<typeof recordMenu>) => <RecordActions key={menu?.key ?? row.id} point={menu?.point} name={titleOf(pages.get(row.pageId))} selected={picked.has(row.pageId)}
     allows={action => {
       if (action === 'select') return layout !== 'table'
       if (action === 'insert-after') return layout === 'table' && compactRows
@@ -540,7 +541,20 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
       else if (action === 'select') selectRecord(row.pageId, !picked.has(row.pageId), false)
       else recordAction(row, action)
     }}/>
+  const contextRow = recordMenu && visibleRows.find(row => row.pageId === recordMenu.pageId)
   return <section ref={selection.section} className="database" aria-label={database.name}
+    onContextMenu={event => {
+      const target = event.target
+      if (exportMode || !(target instanceof Element) || target.closest('.database') !== event.currentTarget || target.closest('[popover],dialog,[contenteditable=true],.row-title-input')) return
+      if ((target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && target.selectionStart !== target.selectionEnd) return
+      const record = target.closest('[data-record-menu],[data-export-record]')
+      const pageId = record?.getAttribute('data-record-menu') ?? record?.getAttribute('data-export-record')
+      if (!pageId || !visibleRows.some(row => row.pageId === pageId)) return
+      event.preventDefault()
+      event.stopPropagation()
+      window.clearTimeout(rowOpenTimer.current)
+      setRecordMenu(previous => ({ pageId, point: { x: event.clientX, y: event.clientY }, key: (previous?.key ?? 0) + 1 }))
+    }}
     onPointerDown={selection.down} onPointerUp={selection.finish} onPointerCancel={selection.finish}
     onDragStartCapture={event => {
       if (selection.suppress.current || event.shiftKey) event.preventDefault()
@@ -565,6 +579,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
       setRowTools(previous => pageId ? previous?.pageId === pageId && previous.top === top ? previous : { pageId, top } : undefined)
     }} data-export-database={database.id} data-export-view={view.id}
     data-export-fields={JSON.stringify((layout === 'table' ? orderedVisible : visibleFields).map(field => field.id))}>
+    {contextRow && recordMenu && renderRecordActions(contextRow, recordMenu)}
     {selection.box && <div className="database-record-marquee" style={selection.box} data-export-control/>}
     {layout === 'table' && !compactRows && <div className="database-row-gutter" data-export-control aria-hidden="true"/>}
     {layout === 'table' && !compactRows && hoveredRow && rowTools && <div className="database-row-tools" style={{ top: rowTools.top }} data-export-control>

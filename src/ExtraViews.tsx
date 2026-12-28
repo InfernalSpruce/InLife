@@ -114,8 +114,9 @@ function MapView({ rows, pages, displayField, openPage }: Props) {
         || Math.abs(coordinates[0]) > 90 || Math.abs(coordinates[1]) > 180) continue
       const title = document.createElement('span')
       title.textContent = titleOf(pages.get(row.pageId))
-      circleMarker(coordinates as LatLngTuple, { radius: 8, color: '#6746ba' }).bindTooltip(title)
+      const marker = circleMarker(coordinates as LatLngTuple, { radius: 8, color: '#6746ba' }).bindTooltip(title)
         .on('click', () => open.current(row.pageId)).addTo(markers)
+      marker.getElement()?.setAttribute('data-record-menu', row.pageId)
     }
     const bounds = markers.getBounds()
     if (bounds.isValid()) instance.fitBounds(bounds, { padding: [30, 30], maxZoom: 13 })

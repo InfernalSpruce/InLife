@@ -27,7 +27,7 @@ type LayoutProps = RecordsProps & {
 function RecordButton({ row, pages, openPage, showIcons }: Omit<RecordsProps, 'rows'> & { row: Row }) {
   const page = pages.get(row.pageId)
   const Icon = itemIcon(page?.icon)
-  return <button className="record-link" onClick={() => openPage(row.pageId)}>
+  return <button className="record-link" data-record-menu={row.pageId} onClick={() => openPage(row.pageId)}>
     {showIcons && <Icon size={16} aria-hidden="true" />}<span>{titleOf(page)}</span>
   </button>
 }
