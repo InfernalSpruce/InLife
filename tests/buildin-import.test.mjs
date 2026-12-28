@@ -17,7 +17,7 @@ const bundle = await rolldown({
 await bundle.write({ dir: directory, format: 'esm', intro: 'import.meta.env = {};', entryFileNames: '[name].mjs', chunkFileNames: '[name]-[hash].mjs' })
 await bundle.close()
 globalThis.window = globalThis; globalThis.IntersectionObserver = class {}; globalThis.ResizeObserver = class {};
-const { connectBuildin, readBuildinSelection, buildinPageFromLink, directBuildinFileCount, saveDirectBuildinFiles } = await import(pathToFileURL(join(directory, 'direct.mjs')))
+const { connectBuildin, searchBuildinPages, readBuildinSelection, buildinPageFromLink, directBuildinFileCount, saveDirectBuildinFiles } = await import(pathToFileURL(join(directory, 'direct.mjs')))
 const { buildinSpaceId, mergeBuildinWorkspace, readBuildinArchive } = await import(pathToFileURL(join(directory, 'archive.mjs')))
 const { prepareWorkspaceBlocks } = await import(pathToFileURL(join(directory, 'workspace.mjs')))
 test.after(() => rm(directory, { recursive: true, force: true }))
@@ -460,6 +460,7 @@ for (const status of [501, 503, 'malformed']) test('selected-page connection can
   const mock = { id: root, title: 'Разрешённая страница' }
   bridge((action, args) => {
     if (action === 'connect') return { data: { restricted: true } }
+    if (action === 'inlife_buildin_list_roots') return { error: 'Unsupported', status: 501 }
     if (action === 'buildin_search') return status === 'malformed' ? { data: { has_more: false } } : { error: 'Search unavailable', status }
     if (action === 'buildin_get_page' && args.page_id === root) return { data: mock }
     if (action === 'buildin_list_pages' && args.parent_id === root) return { error: 'Unsupported tool', status: 501 }
@@ -1726,7 +1727,7 @@ test('a new connection invalidates a freshly selected direct link', async () => 
   let current = 'original'
   const calls = bridge((action, args) => {
     if (action === 'connect') return { data: { restricted: true } }
-    if (action === 'buildin_search') return { data: list([]) }
+    if (action === 'buildin_search' || action === 'inlife_buildin_list_roots') return { data: list([]) }
     if (action === 'buildin_get_page') return { data: { id: args.page_id, title: current } }
     assert.equal(action, 'buildin_get_block_children')
     return { data: list([fragment(904, 'body')]) }
@@ -1785,4 +1786,26 @@ test('legacy partial import resumes without changing old IDs and leaves unverifi
   assert.equal(result.pages[0].blocks[0].id, old.blocks[0].id)
   assert.equal(result.pages[0].blocks[1].content[0].href, href)
   assert.strictEqual(mergeBuildinWorkspace({ schema: 1, pages: [{ ...old, blocks: [{ ...old.blocks[0], content: 'edited' }] }], databases: [] }, incoming).pages[0].blocks.length, 1)
+})
+
+test('page-scoped empty MCP catalog falls back to documented readable roots without workspace listing', async () => {
+  const calls = bridge((action, args) => {
+    if (action === 'connect') return { data: { id: source.id, credential: { resource_scope: 'pages' } } }
+    if (action === 'buildin_search') { assert.equal(args.query, undefined); return { data: list([]) } }
+    if (action === 'inlife_buildin_list_roots') return { data: list([{ id: root, title: '中文测试' }]) }
+    assert.fail(action)
+  })
+  const result = await connectBuildin()
+  assert.equal(result.restricted, true)
+  assert.deepEqual(result.roots.map(node => node.name), ['中文测试'])
+  assert.deepEqual(calls.map(call => call.action), ['connect','buildin_search','inlife_buildin_list_roots'])
+})
+
+test('restricted catalog supports title lookup even if unfiltered discovery is empty', async () => {
+  bridge((action, args) => {
+    assert.equal(action, 'buildin_search')
+    assert.equal(args.query, '中文测试')
+    return { data: list([{ id: root, title: '中文测试' }]) }
+  })
+  assert.equal((await searchBuildinPages(' 中文测试 '))[0].id, root)
 })

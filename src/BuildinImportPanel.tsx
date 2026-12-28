@@ -2,7 +2,7 @@ import { DismissibleDialog } from './DismissibleDialog'
 import { useEffect, useRef, useState } from 'react'
 import { FolderInput, Link2, X } from 'lucide-react'
 import { buildinSpaceId, canGroupBuildinArchive, mergeBuildinWorkspace, readBuildinArchive, uploadBuildinFiles, type BuildinArchive } from './buildinImport'
-import { buildinPageFromLink, connectBuildin, hasDirectBuildin, isBuildinTemporaryFailure, directBuildinFileCount, readBuildinSelection, saveDirectBuildinFiles, watchBuildinCooldown, type BuildinProgress, type BuildinSource } from './buildinDirect'
+import { buildinPageFromLink, connectBuildin, hasDirectBuildin, isBuildinTemporaryFailure, directBuildinFileCount, readBuildinSelection, searchBuildinPages, saveDirectBuildinFiles, watchBuildinCooldown, type BuildinProgress, type BuildinSource } from './buildinDirect'
 import { createSpace, listSpaces, readCloudSpace, saveCloudSpace, workspaceKey, type Space } from './spaces'
 import { isLocalScope, readLocal, updateWorkspaceCache, uploadFile } from './storage'
 import type { CachedWorkspace, Workspace } from './model'
@@ -41,6 +41,8 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
   const [inputs, setInputs] = useState<{ archive: BuildinArchive; file?: File; name: string }[]>([])
   const [source, setSource] = useState<BuildinSource>()
   const [sourceLink, setSourceLink] = useState('')
+  const [query, setQuery] = useState('')
+  const [step, setStep] = useState<'source' | 'read' | 'destination' | 'done'>('source')
   const [roots, setRoots] = useState<Set<string>>(new Set())
   const [selected, setSelected] = useState<boolean[]>([])
   const [destination, setDestination] = useState(spaceId)
@@ -96,9 +98,12 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
     setError('')
     setMessage('Завершите вход в Buildin в открывшемся браузере.')
     setSource(undefined)
+    setQuery('')
+    setSourceLink('')
     try {
       const selectedSpace = await connectBuildin()
       setSource(selectedSpace)
+      setStep('read')
       setRoots(new Set(selectedSpace.roots.map(root => root.id)))
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Buildin недоступен.') }
     finally { setBusy(false); setMessage('') }
@@ -118,6 +123,7 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
       setInputs(items => [...items, { archive, name: source.name }])
       setSelected(items => [...items, true])
       setSource(undefined)
+      setStep('destination')
       setMessage(archive.warnings?.length ? 'Пространство прочитано с предупреждениями. Проверьте их перед сохранением.' : 'Пространство готово к импорту.')
     } catch (reason) {
       if (controller.signal.aborted) {
@@ -191,6 +197,7 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
         if (destination === spaceId) waitingForCloud = (await merge(readyArchives, repairDates)) === 'device'
         else await mergeInto(destination, readyArchives)
       }
+      setStep('done')
       const pages = chosen.reduce((count, item) => count + item.archive.pages.length, 0)
       setMessage('Импорт завершён. Проверено страниц: ' + pages + (separate ? '. Пространств обработано: ' + saved : '') + '.' +
         (waitingForCloud ? ' Сохранено на устройстве. Облако синхронизируется автоматически.' : '') +
@@ -227,7 +234,8 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
       </button>
     </div>
     {!ready ? <p role="status">Открываем пространство…</p> : <>
-      <section className="buildin-import-step" aria-labelledby="buildin-source-label">
+      {step !== 'done' && <p role="status">Шаг {step === 'source' ? 1 : step === 'read' ? 2 : 3} из 3</p>}
+      {step === 'source' && <section className="buildin-import-step" aria-labelledby="buildin-source-label">
       <h3 id="buildin-source-label">Источник</h3>
       {!hasDirectBuildin() && <p>Прямой импорт доступен в актуальном приложении InLife для Windows. Здесь можно загрузить подготовленный архив импорта.</p>}
       <div className="buildin-source-actions">
@@ -243,19 +251,23 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
               setError('')
               if (!files.length) return
               setBusy(true)
+              setStep('read')
               setMessage('Читаем архивы…')
               try {
                 const failures: string[] = []
+                let loaded = false
                 for (const file of files) {
                   try {
                     const archive = await readBuildinArchive(file)
                     setInputs(items => [...items, { ...archive, name: file.name }])
                     setSelected(items => [...items, true])
+                    loaded = true
                   } catch (reason) {
                     failures.push(file.name + ': ' + (reason instanceof Error ? reason.message : 'Не удалось прочитать архив.'))
                   }
                 }
                 setError(failures.join(' '))
+                setStep(loaded ? 'destination' : 'source')
               } finally {
                 setMessage('')
                 setBusy(false)
@@ -263,11 +275,28 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
             }}/>
         </label>
       </div>
-        {source && <>
+      {inputs.length > 0 && <button type="button" className="button ghost small" disabled={busy} onClick={() => setStep('destination')}>Назад к прочитанным страницам</button>}
+      </section>}
+      {step === 'read' && source && <section className="buildin-import-step" aria-label="Выбор страниц">
           <h3>{source.name}</h3>
-          {source.searchIncomplete ? <p role="status">Buildin не вернул полный список. Недостающую страницу можно добавить по ссылке.</p>
-            : source.restricted && !source.roots.length && <p>Buildin подключён, но не раскрыл список выбранных страниц. Вставьте ссылку на страницу, к которой вы дали доступ.</p>}
-          {!source.restricted && !source.roots.length && <p>В каталоге нет доступных страниц. Можно добавить страницу Buildin по ссылке.</p>}
+          <p>Выберите страницы, которые нужно прочитать.</p>
+          {source.searchIncomplete && <p role="status">Buildin вернул неполный список доступных страниц.</p>}
+          {!source.roots.length && <p>Buildin не вернул страницы автоматически. Найдите страницу по её названию или вставьте ссылку. Доступ ко всему пространству не нужен.</p>}
+          {!source.roots.length && <form onSubmit={async event => {
+            event.preventDefault(); setError(''); setBusy(true)
+            try {
+              const found = await searchBuildinPages(query)
+              setSource(current => current && ({ ...current, roots: found }))
+              setRoots(new Set(found.map(item => item.id)))
+              if (!found.length) setError('По этому названию доступных страниц не найдено.')
+            } catch (reason) { setError(reason instanceof Error ? reason.message : 'Поиск недоступен.') }
+            finally { setBusy(false) }
+          }}>
+            <label>Название страницы<input value={query} disabled={busy} onChange={event => setQuery(event.target.value)} required /></label>
+            <button type="submit" className="button secondary small" disabled={busy || !query.trim()}>Найти страницу</button>
+          </form>}
+          <details open={!source.roots.length || undefined}>
+            <summary>{source.roots.length ? 'Добавить страницу по ссылке' : 'Указать ссылку на страницу'}</summary>
           <form onSubmit={async event => {
             event.preventDefault(); setError(''); setBusy(true)
             try {
@@ -280,6 +309,7 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
             <label>Ссылка на страницу или базу Buildin<input value={sourceLink} disabled={busy} onChange={event => setSourceLink(event.target.value)} required /></label>
             <button type="submit" className="button secondary small" disabled={busy || !sourceLink.trim()}>Добавить страницу</button>
           </form>
+          </details>
           <ul className="buildin-import-sources">
             {source.roots.map(root => <li key={root.id}><label>
               <input type="checkbox" checked={roots.has(root.id)} disabled={busy} onChange={event => {
@@ -292,8 +322,9 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
           <button type="button" className="button secondary small" disabled={busy || !roots.size} onClick={() => void prepareDirect()}>
             Прочитать выбранное
           </button>
-        </>}
-      </section>
+        <button type="button" className="button ghost small" disabled={busy} onClick={() => { setSource(undefined); setStep('source'); setMessage(''); setError('') }}>Назад</button>
+      </section>}
+      {step === 'destination' && <>
       {!!inputs.length && <section className="buildin-import-step" aria-labelledby="buildin-selection-title">
         <h3 id="buildin-selection-title">Данные к переносу</h3>
         <ul className="buildin-import-sources">
@@ -321,7 +352,15 @@ export function BuildinImport({ scope, spaceId, ready, merge, open, onOpenChange
           onChange={event => setRepairDates(event.target.checked)} /> Восстановить пустые даты в ранее импортированных записях</label>
         <button type="button" className="button primary small" disabled={busy || !selected.some(Boolean) || separate && !canSeparate}
           onClick={() => void importSelected()}>Импортировать выбранное</button>
+        <button type="button" className="button ghost small" disabled={busy} onClick={() => { setStep('source'); setMessage(''); setError('') }}>Добавить ещё источник</button>
       </section>
+      </>}
+      {step === 'done' && <div className="cloud-actions">
+        <button type="button" className="button primary small" onClick={() => dialog?.close()}>Готово</button>
+        <button type="button" className="button ghost small" onClick={() => {
+          setInputs([]); setSelected([]); setSource(undefined); setStep('source'); setMessage(''); setError(''); setDestination(spaceId)
+        }}>Новый импорт</button>
+      </div>}
     </>}
     {bar}
     {readState && <button type="button" className="button ghost small" disabled={readState === 'pausing'} onClick={() => {

@@ -85,6 +85,8 @@ internal sealed class BuildinConnection
                 await Rpc("notifications/initialized", new {}, true);
                 return await DiscoverSource();
             }
+            if (action == "inlife_buildin_list_roots")
+                return await ListReadableRoots(args ?? new Dictionary<string, object>());
             return await Tool(action, args ?? new Dictionary<string, object>());
         }
         finally { gate.Release(); }
@@ -230,6 +232,36 @@ internal sealed class BuildinConnection
     internal static object FindPropertyAttachment(Dictionary<string, object> response, string key, out string cursor)
     {
         return PropertyAttachments(response, out cursor).FirstOrDefault(candidate => Text(candidate, "oss_name") == key);
+    }
+
+    private async Task<object> ListReadableRoots(Dictionary<string, object> args)
+    {
+        if (available == null || String.IsNullOrEmpty(token))
+            throw new BuildinReadException("inlife_buildin_list_roots", 401);
+        var cursor = Text(args, "start_cursor");
+        if (cursor != null && cursor.Length > 256)
+            throw new BuildinReadException("inlife_buildin_list_roots", 400);
+        var url = Origin + "/v2/pages?page_size=100" +
+            (String.IsNullOrEmpty(cursor) ? "" : "&start_cursor=" + Uri.EscapeDataString(cursor));
+        var now = DateTimeOffset.UtcNow;
+        if (blockedUntil > now) throw new BuildinReadException("inlife_buildin_list_roots", 429);
+        if (nextToolCall > now) await Task.Delay(nextToolCall - now);
+        nextToolCall = DateTimeOffset.UtcNow.AddMilliseconds(850);
+        try
+        {
+            using (var request = new HttpRequestMessage(HttpMethod.Get, url))
+            {
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                using (var response = await http.SendAsync(request))
+                {
+                    if (!response.IsSuccessStatusCode)
+                        throw new BuildinReadException("inlife_buildin_list_roots", (int)response.StatusCode);
+                    return json.DeserializeObject(await response.Content.ReadAsStringAsync());
+                }
+            }
+        }
+        catch (OperationCanceledException) { throw new BuildinReadException("inlife_buildin_list_roots", 408); }
+        catch (HttpRequestException) { throw new BuildinReadException("inlife_buildin_list_roots", 503); }
     }
 
     internal async Task<object> DiscoverSource()

@@ -304,8 +304,40 @@ internal sealed class BuildinBridgeFixture : HttpMessageHandler
         Console.WriteLine("Passed: three record attachments use one authorized property read; expiry, retry, page/property boundaries and cache miss checked.");
     }
 
+    private sealed class RootListFixture : HttpMessageHandler
+    {
+        internal int Calls;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
+        {
+            if (req.Method != HttpMethod.Get || req.RequestUri.Host != "api.buildin.ai" ||
+                req.RequestUri.AbsolutePath != "/v2/pages" || req.Headers.Authorization.Parameter != "synthetic" ||
+                req.RequestUri.Query != (Calls == 0 ? "?page_size=100" : "?page_size=100&start_cursor=a%26b"))
+                throw new Exception("Unexpected root-list request");
+            Calls++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+                Content = new StringContent("{\"results\":[]}", Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    private static void VerifyRootList()
+    {
+        var bridge = new BuildinConnection();
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var mock = new RootListFixture();
+        typeof(BuildinConnection).GetField("available", flags).SetValue(bridge, new HashSet<string>());
+        typeof(BuildinConnection).GetField("token", flags).SetValue(bridge, "synthetic");
+        typeof(BuildinConnection).GetField("http", flags).SetValue(bridge, new HttpClient(mock));
+        var result = (Dictionary<string, object>)bridge.Execute("inlife_buildin_list_roots", new Dictionary<string, object>()).GetAwaiter().GetResult();
+        if (!result.ContainsKey("results")) throw new Exception("Root list missing");
+        bridge.Execute("inlife_buildin_list_roots", new Dictionary<string, object> { { "start_cursor", "a&b" } }).GetAwaiter().GetResult();
+        if (mock.Calls != 2) throw new Exception("Root list pagination failed");
+        Console.WriteLine("Passed: scoped root-list endpoint and encoded cursor.");
+    }
+
     private static void Main()
     {
+        VerifyRootList();
         DiscoveryFixture.Verify();
         VerifyParallelMedia().GetAwaiter().GetResult();
         VerifyRecordFileReads().GetAwaiter().GetResult();

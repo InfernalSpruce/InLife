@@ -26,7 +26,8 @@ webview.postMessage=value=>{
  const {id,action,args}=JSON.parse(value.slice('inlife:buildin:'.length));calls.push({action,args})
  let data:unknown
  if(action==='connect') data={restricted:true}
- else if(action==='buildin_search') data=list([page(root,sourceTitle)])
+ else if(action==='buildin_search') data=list([])
+ else if(action==='inlife_buildin_list_roots') data=list([page(root,sourceTitle)])
  else if(action==='buildin_get_page') data=args.page_id===root?page(root,sourceTitle):args.page_id===child?page(child,childTitle,root):record
  else if(action==='buildin_list_pages') data=list(args.parent_id===root?[page(child,childTitle,root)]:[])
  else if(action==='buildin_get_database') data=database

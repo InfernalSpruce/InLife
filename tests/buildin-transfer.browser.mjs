@@ -9,10 +9,18 @@ async function button(label){const query=`[...document.querySelectorAll('button'
 const imported=()=>ev('JSON.parse(document.querySelector("#imported").textContent)')
 try{
  await call('Network.enable');await call('Network.setBlockedURLs',{urls:['https://*']});await call('Page.navigate',{url:'http://127.0.0.1:'+vitePort+'/tests/fixtures/buildin-transfer.html'})
- await button('Подключить Buildin');await button('Прочитать выбранное');await button('Импортировать выбранное');await until('JSON.parse(document.querySelector("#imported").textContent).pages.length===3')
+ await until('!!document.querySelector("#buildin-source-label")');assert.equal(await ev('!!document.querySelector("#buildin-destination-title")'),false)
+ await button('Подключить Buildin');
+ await until('!!document.querySelector(".buildin-import-sources")');
+ assert.equal(await ev('!!document.querySelector("#buildin-source-label")'),false);assert.equal(await ev('!!document.querySelector("#buildin-destination-title")'),false);
+ await button('Прочитать выбранное');await until('!!document.querySelector("#buildin-destination-title")');
+ assert.equal(await ev('!!document.querySelector("#buildin-source-label")'),false);
+ assert.equal(await ev('[...document.querySelectorAll("button")].some(b=>b.textContent.trim()==="Прочитать выбранное")'),false);
+ await button('Импортировать выбранное');await until('JSON.parse(document.querySelector("#imported").textContent).pages.length===3')
  const result=await imported(), owner=result.pages.find(p=>p.title==='副本 Project 中文研究笔记'), child=result.pages.find(p=>p.title==='副本 研究笔记'), record=result.pages.find(p=>p.title==='副本 Sample 记录')
  assert.ok(owner&&child&&record);assert.equal(child.parentId,owner.id);assert.equal(result.databases.length,1);assert.equal(result.databases[0].name,'中文数据库');assert.equal(result.databases[0].rows[0].pageId,record.id);assert.equal(result.databases[0].rows[0].cells.num,1.75);assert.equal(result.databases[0].rows[0].cells.priority,'High')
  assert.ok(owner.blocks.some(b=>b.type==='checkListItem'&&b.props.checked));assert.ok(owner.blocks.some(b=>b.type==='toggleListItem'&&b.children[0].content[0].text==='Вложенный абзац'));assert.ok(owner.blocks.some(b=>b.type==='table'));assert.ok(owner.blocks.some(b=>b.type==='paragraph'&&b.content.some(part=>part.type==='listvaPageLink'&&part.props.pageId===child.id)))
+ await button('Новый импорт')
  await button('Подключить Buildin');await button('Прочитать выбранное');await button('Импортировать выбранное');await until('[...document.querySelectorAll("p[role=status]")].some(p=>p.textContent.includes("Импорт завершён"))')
  assert.deepEqual(await imported(),result)
  await ev('document.querySelector(".buildin-import .dialog-top button").click()');await until('document.querySelector(".bn-editor")?.innerText.includes("Форматированный заголовок")')

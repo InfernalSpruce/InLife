@@ -17,7 +17,7 @@ class BuildinReadError extends Error {
 export function isBuildinTemporaryFailure(error: unknown) {
   return error instanceof BuildinReadError && [408, 429, 502, 503, 504].includes(Number(error.status))
 }
-const catalogListActions = new Set(['buildin_search', 'buildin_list_team_pages', 'buildin_list_share_pages', 'buildin_list_private_pages'])
+const catalogListActions = new Set(['buildin_search', 'buildin_list_team_pages', 'buildin_list_share_pages', 'buildin_list_private_pages', 'inlife_buildin_list_roots'])
 const asObject = (value: unknown): Dict => value && typeof value === 'object' && !Array.isArray(value) ? value as Dict : {}
 const entries = (value: unknown): Dict[] => Array.isArray(value) ? value.map(asObject) : []
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
@@ -164,13 +164,23 @@ export async function connectBuildin(): Promise<BuildinSource> {
   if (restricted) {
     const found: Dict[] = []
     try {
-      await remaining('buildin_search', { query: '' }, undefined, undefined, found)
+      await remaining('buildin_search', {}, undefined, undefined, found)
       searchIncomplete = false
     } catch (error) {
       if (isBuildinTemporaryFailure(error)) searchIncomplete = true
       else if (!unavailable(error)) throw error
     }
     add(found)
+    if (!readable.size) {
+      // The direct API retains the root listing even when MCP requires a parent ID.
+      const granted: Dict[] = []
+      try { await remaining('inlife_buildin_list_roots', {}, undefined, undefined, granted) }
+      catch (error) {
+        if (isBuildinTemporaryFailure(error)) searchIncomplete = true
+        else if (!unavailable(error) && !(error instanceof BuildinReadError && [400, 401].includes(Number(error.status)))) throw error
+      }
+      add(granted)
+    }
   }
   const checked = new Set<string>()
   let catalogCycle = false
@@ -193,6 +203,12 @@ export async function connectBuildin(): Promise<BuildinSource> {
   return { id: validId(spaceId) ? spaceId : SELECTED_BUILDIN_PAGES,
     name: title(space.name) || (restricted ? 'Выбранные страницы Buildin' : 'Buildin'),
     roots, catalog, restricted, catalogCycle, searchIncomplete }
+}
+
+export async function searchBuildinPages(query: string): Promise<BuildinSource['roots']> {
+  const found = await remaining('buildin_search', { query: query.trim() })
+  const nodes = found.map(item => nodeOf(item)).filter((node): node is BuildinNode => !!node)
+  return [...new Map(nodes.map(node => [node.id, node])).values()]
 }
 
 export async function buildinPageFromLink(raw: string): Promise<BuildinSource['roots'][number]> {
