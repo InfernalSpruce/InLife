@@ -545,7 +545,10 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
   return <section ref={selection.section} className="database" aria-label={database.name}
     onContextMenu={event => {
       const target = event.target
-      if (exportMode || !(target instanceof Element) || target.closest('.database') !== event.currentTarget || target.closest('[popover],dialog,[contenteditable=true],.row-title-input')) return
+      if (exportMode || !(target instanceof Element) || target.closest('.database') !== event.currentTarget || target.closest('.row-title-input') ||
+        target.closest('[contenteditable]')?.getAttribute('contenteditable') === 'true') return
+      const popup = target.closest('[popover],dialog')
+      if (popup && event.currentTarget.contains(popup)) return
       if ((target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && target.selectionStart !== target.selectionEnd) return
       const record = target.closest('[data-record-menu],[data-export-record]')
       const pageId = record?.getAttribute('data-record-menu') ?? record?.getAttribute('data-export-record')

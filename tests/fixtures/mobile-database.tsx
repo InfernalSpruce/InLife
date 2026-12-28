@@ -26,6 +26,7 @@ function Fixture(){
   const [theme,setTheme]=useState<'dark'|'light'>('dark')
   const [view,setView]=useState('v1')
   const [preview,setPreview]=useState(false)
+  const [action,setAction]=useState('')
   const [database,setDatabase]=useState<Database>({
     id:'db',name:'Calendar fixture',fields,
     rows:[{id:'row',pageId:'record',cells:{status:'Высокий',tags:['Работа']}}],
@@ -43,9 +44,10 @@ function Fixture(){
       <Editor page={page} scope="local" theme={theme} onChange={blocks=>setPage(old=>({...old,blocks}))} onError={console.error}
         renderDatabase={()=> <DatabaseTable database={database} databases={[database]} pages={pages} scope="local" viewId={view}
           selectView={setView} openPage={()=>setPreview(true)} rename={noop} updateViews={update=>setDatabase(old=>({...old,views:update(old.views)}))}
-          copyView={noop} addRow={()=>''} renameRow={noop} updateTitleIcon={noop} updateTitleName={noop} addField={()=>''} recordAction={noop}
+          copyView={noop} addRow={()=>''} renameRow={noop} updateTitleIcon={noop} updateTitleName={noop} addField={()=>''} recordAction={(row,action)=>setAction(action+':'+row.pageId)}
           trashRecords={noop} duplicateRecords={noop} deleteField={noop} optionActions={opts} removeOption={noop} updateField={noop}
           updateCell={(_,field,value)=>updateCell(field.id,value)} moveRow={noop}/>}/>
+      <output id="action">{action}</output>
       <output id="data">{JSON.stringify({view,cells:database.rows[0].cells})}</output>
       {preview && <RecordPreview page={record} row={database.rows[0]} fields={fields} hiddenIds={[]} scope="local" theme={theme} mode="center"
         context={{row:database.rows[0],page:record,fields,databases:[database],pages,scope:'local'}}
