@@ -23,7 +23,7 @@ export function RecordActions({ name, run, allows, selected, point }: { name: st
     ['open', 'Открыть запись', ExternalLink], ['side', 'Открыть справа', PanelRight], ['tab', 'Открыть во вкладке', ExternalLink],
     ['insert-after', 'Вставить снизу', Plus],
     ['select', selected ? 'Снять выделение с записи' : 'Выделить запись', CheckSquare],
-    ['copy', 'Копировать ссылку', Link2], ['duplicate', 'Создать копию', Copy], ['trash', 'В корзину', Trash2],
+    ['copy', 'Копировать ссылку', Link2], ['duplicate', 'Создать копию', Copy], ['trash', 'Удалить', Trash2],
   ] as const
   return <>
     {!point && <button ref={trigger} type="button" className="icon-button record-actions-trigger" popoverTarget={id}

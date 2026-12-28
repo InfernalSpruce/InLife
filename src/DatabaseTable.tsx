@@ -726,7 +726,7 @@ export function DatabaseTable({ database, exportMode, databases, pages, hiddenPa
         const targets = shownSelection()
         if (targets.length) trashRecords(targets)
         setPicked(new Set())
-      }}>В корзину</button>
+      }}>Удалить</button>
     </div>}
     {bulkTargets && commitBatch && <BulkRecordEditor fields={bulkFields} count={bulkTargets.length} close={closeBulk}
       save={(field, mode, value) => {

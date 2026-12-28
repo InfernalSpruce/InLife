@@ -5,7 +5,7 @@ import { titleOf, type Page } from './model'
 
 const actions = [
   ['favorite', 'В избранное', Star], ['duplicate', 'Создать копию', Copy], ['copy', 'Копировать ссылку', Link2],
-  ['rename', 'Переименовать', Pencil], ['move', 'Переместить', ArrowDownRight], ['trash', 'В корзину', Trash2],
+  ['rename', 'Переименовать', Pencil], ['move', 'Переместить', ArrowDownRight], ['trash', 'Удалить', Trash2],
   ['side', 'Открыть сбоку', PanelRight], ['new-tab', 'Открыть в новой вкладке', ArrowUpRight],
 ] as const
 export type PageAction = typeof actions[number][0]
